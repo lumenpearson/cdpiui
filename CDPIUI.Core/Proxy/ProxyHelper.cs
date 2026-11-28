@@ -81,14 +81,55 @@ public static class ProxyHelper
             && global::System.Net.IPAddress.IsLoopback(address);
     }
 
-    /// <summary>
-    /// Whether <paramref name="port"/> is a TCP port number. Any text was accepted and
-    /// written into the system proxy settings and app-config.json.
-    /// </summary>
-    public static bool IsValidPort(string? port) =>
-        int.TryParse((port ?? string.Empty).Trim(), global::System.Globalization.NumberStyles.None,
-            global::System.Globalization.CultureInfo.InvariantCulture, out int value) &&
-        value is >= 1 and <= 65535;
+    /// <summary>Whether the configured value is a TCP port in the supported range.</summary>
+    public static bool IsValidPort(string? port) => TryNormalizePort(port, out _);
+
+    /// <summary>Accepts surrounding whitespace and returns an invariant decimal port for consumers.</summary>
+    public static bool TryNormalizePort(string? port, out string normalizedPort)
+    {
+        var culture = global::System.Globalization.CultureInfo.InvariantCulture;
+        if (int.TryParse(port?.Trim(), global::System.Globalization.NumberStyles.None, culture, out int value)
+            && value is >= 1 and <= 65535)
+        {
+            normalizedPort = value.ToString(culture);
+            return true;
+        }
+
+        normalizedPort = string.Empty;
+        return false;
+    }
+
+    /// <summary>Matches a stored endpoint to a canonical endpoint without changing how the address is compared.</summary>
+    public static bool HasSameProxyEndpoint(string? storedEndpoint, string canonicalEndpoint)
+    {
+        int separator = canonicalEndpoint.LastIndexOf(':');
+        if (separator < 0 || storedEndpoint == null
+            || !storedEndpoint.StartsWith(canonicalEndpoint[..(separator + 1)], StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return TryNormalizePort(storedEndpoint[(separator + 1)..], out string normalizedPort)
+            && canonicalEndpoint.AsSpan(separator + 1).SequenceEqual(normalizedPort);
+    }
+
+    /// <summary>Prefers an exact match, then the group that supplied the current form.</summary>
+    public static string? FindConfiguredProxyEndpoint(
+        IEnumerable<string?> endpoints,
+        string originalEndpoint,
+        string canonicalEndpoint,
+        string? selectedEndpoint)
+    {
+        if (endpoints.Contains(originalEndpoint, StringComparer.Ordinal))
+            return originalEndpoint;
+        if (HasSameProxyEndpoint(selectedEndpoint, canonicalEndpoint)
+            && endpoints.Contains(selectedEndpoint, StringComparer.Ordinal))
+        {
+            return selectedEndpoint;
+        }
+
+        return endpoints.FirstOrDefault(endpoint => HasSameProxyEndpoint(endpoint, canonicalEndpoint));
+    }
 
     public static List<string> ProxyLikeComponents = [
         HardcodedItemIds.ComponentIds[Components.ByeDPI],
@@ -102,13 +143,16 @@ public static class ProxyHelper
         string? port,
         string componentId)
     {
+        if (!TryNormalizePort(port, out string normalizedPort))
+            throw new ArgumentOutOfRangeException(nameof(port), "The proxy port must be in the range 1 to 65535.");
+
         string finalArgs = ReplaceIp(args);
         if (componentId == "CSSIXC048")
-            finalArgs = $"-addr={ip} -port={port} " + finalArgs;
+            finalArgs = $"-addr={ip} -port={normalizedPort} " + finalArgs;
         else if (componentId == "CSNIG9025")
-            finalArgs = $"--host={ip} --port={port} " + finalArgs;
+            finalArgs = $"--host={ip} --port={normalizedPort} " + finalArgs;
         else
-            finalArgs = $"--ip={ip} --port={port} " + finalArgs;
+            finalArgs = $"--ip={ip} --port={normalizedPort} " + finalArgs;
         return finalArgs;
 
     }

@@ -35,6 +35,7 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
     private ProxiFyreModeOption _selectedMode;
     private string _ipAddress = string.Empty;
     private string _port = string.Empty;
+    private string? _selectedProxyEndpoint;
     private string _whiteListDescription;
     private string _blackListDescription;
 
@@ -115,8 +116,6 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
 
     private static string GetProxyIpString(string ip, string port)
     {
-        if (!ProxyHelper.IsValidPort(port))
-            return string.Empty;
         if (IPAddress.TryParse(ip, out var address))
         {
             return address.AddressFamily switch
@@ -147,12 +146,17 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
         }
         else
         {
-            string readyToCompareIpAddr = GetProxyIpString(
-                SettingsManager.Instance.GetValue<string>("PROXY", "IPAddress"), SettingsManager.Instance.GetValue<string>("PROXY", "port"));
+            string savedIp = SettingsManager.Instance.GetValue<string>("PROXY", "IPAddress");
+            string savedPort = SettingsManager.Instance.GetValue<string>("PROXY", "port");
+            string canonicalEndpoint = ProxyHelper.TryNormalizePort(savedPort, out string normalizedPort)
+                ? GetProxyIpString(savedIp, normalizedPort)
+                : string.Empty;
+            string originalEndpoint = canonicalEndpoint.Length > 0 ? GetProxyIpString(savedIp, savedPort) : string.Empty;
 
             ProxiFyreSettings? settings = TryLoadSettings(settingsFile);
-            ProxiFyreProxyGroup? proxyGroup = settings?.proxies?.FirstOrDefault(x => x?.socks5ProxyEndpoint == readyToCompareIpAddr)
-                ?? settings?.proxies?.FirstOrDefault(x => x != null);
+            ProxiFyreProxyGroup? proxyGroup = FindProxyGroup(settings, originalEndpoint, canonicalEndpoint)
+                ?? settings?.proxies?.FirstOrDefault(group => group != null);
+            _selectedProxyEndpoint = proxyGroup?.socks5ProxyEndpoint;
 
             foreach (string app in proxyGroup?.appNames ?? [])
             {
@@ -193,6 +197,20 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
         UpdateDescriptions();
     }
 
+    private ProxiFyreProxyGroup? FindProxyGroup(
+        ProxiFyreSettings? settings,
+        string originalEndpoint,
+        string canonicalEndpoint)
+    {
+        var groups = settings?.proxies;
+        if (groups == null)
+            return null;
+
+        string? endpoint = ProxyHelper.FindConfiguredProxyEndpoint(
+            groups.Select(group => group?.socks5ProxyEndpoint), originalEndpoint, canonicalEndpoint, _selectedProxyEndpoint);
+        return endpoint == null ? null : groups.FirstOrDefault(group => group?.socks5ProxyEndpoint == endpoint);
+    }
+
     private static ProxiFyreSettings? TryLoadSettings(string settingsFile)
     {
         try
@@ -222,30 +240,43 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
         }
         settings.proxies ??= [];
 
-        string readyToCompareIpAddr = GetProxyIpString(IpAddress, Port);
-
-        if (string.IsNullOrEmpty(readyToCompareIpAddr))
+        if (!ProxyHelper.TryNormalizePort(Port, out string normalizedPort))
             return false;
 
-        SettingsManager.Instance.SetValue("PROXY", "IPAddress", IpAddress);
-        SettingsManager.Instance.SetValue("PROXY", "port", Port);
+        string canonicalEndpoint = GetProxyIpString(IpAddress, normalizedPort);
+        if (canonicalEndpoint.Length == 0)
+            return false;
 
-        bool flag = false;
+        string originalEndpoint = GetProxyIpString(IpAddress, Port);
+        string? matchedEndpoint = FindProxyGroup(settings, originalEndpoint, canonicalEndpoint)?.socks5ProxyEndpoint;
+
+        string endpointToSave = canonicalEndpoint;
+        string portToSave = normalizedPort;
+        // The saved port identifies the selected row when a separate row already uses the canonical endpoint.
+        if (matchedEndpoint != null && matchedEndpoint != canonicalEndpoint
+            && settings.proxies.Any(group => group?.socks5ProxyEndpoint == canonicalEndpoint))
+        {
+            endpointToSave = matchedEndpoint;
+            portToSave = matchedEndpoint[(matchedEndpoint.LastIndexOf(':') + 1)..];
+        }
+
+        bool updatedGroup = false;
         settings.proxies.RemoveAll(group => group == null);
         foreach (var proxyGroup in settings.proxies)
         {
-            if (proxyGroup.socks5ProxyEndpoint == readyToCompareIpAddr)
+            if (matchedEndpoint != null && proxyGroup.socks5ProxyEndpoint == matchedEndpoint)
             {
+                proxyGroup.socks5ProxyEndpoint = endpointToSave;
                 proxyGroup.supportedProtocols = GetProtocols(SelectedMode.Mode);
                 proxyGroup.appNames = GetAppNames(_whiteList);
-                flag = true;
+                updatedGroup = true;
             }
         }
-        if (!flag)
+        if (!updatedGroup)
         {
             settings.proxies.Add(new()
             {
-                socks5ProxyEndpoint = readyToCompareIpAddr,
+                socks5ProxyEndpoint = endpointToSave,
                 appNames = GetAppNames(_whiteList),
                 supportedProtocols = GetProtocols(SelectedMode.Mode)
             });
@@ -263,7 +294,10 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
         Logger.Instance.CreateDebugLog(LogSource, jsonString);
         File.WriteAllText(settingsFile, jsonString);
 
+        SettingsManager.Instance.SetValue("PROXY", "IPAddress", IpAddress);
+        SettingsManager.Instance.SetValue("PROXY", "port", portToSave);
         SettingsManager.Instance.SetValue("PROXY", "proxyType", ProxySetupTypes.ProxiFyre.ToString());
+        _selectedProxyEndpoint = endpointToSave;
 
         return true;
     }

@@ -87,6 +87,7 @@ public sealed partial class SetupProxyForSystem : TemplatePage
     private bool SaveSettings()
     {
         string proxyServer = "";
+        bool validPort = ProxyHelper.TryNormalizePort(PortValue.Text, out string port);
 
         try
         {
@@ -95,15 +96,15 @@ public sealed partial class SetupProxyForSystem : TemplatePage
             {
                 proxyServer = address.AddressFamily switch
                 {
-                    System.Net.Sockets.AddressFamily.InterNetwork => $"socks={IPValue.Text}:{PortValue.Text}",
-                    System.Net.Sockets.AddressFamily.InterNetworkV6 => $"socks=[{IPValue.Text}]:{PortValue.Text}",
+                    System.Net.Sockets.AddressFamily.InterNetwork => $"socks={IPValue.Text}:{port}",
+                    System.Net.Sockets.AddressFamily.InterNetworkV6 => $"socks=[{IPValue.Text}]:{port}",
                     _ => "",
                 };
             }
 
             if (string.IsNullOrEmpty(proxyServer))
                 throw new ArgumentOutOfRangeException("ERR_INVALID_IP");
-            if (!ProxyHelper.IsValidPort(PortValue.Text))
+            if (!validPort)
                 throw new ArgumentOutOfRangeException("ERR_INVALID_PORT");
 
             string proxyOverride = WhiteListTextBox.Text.Replace(" ", "");
@@ -117,7 +118,7 @@ public sealed partial class SetupProxyForSystem : TemplatePage
             WindowsNativeProxySettingsService.SaveProxySettings(proxyServer, proxyOverride, 0);
 
             SettingsManager.Instance.SetValue("PROXY", "IPAddress", IPValue.Text);
-            SettingsManager.Instance.SetValue("PROXY", "port", PortValue.Text);
+            SettingsManager.Instance.SetValue("PROXY", "port", port);
             SettingsManager.Instance.SetValue("PROXY", "proxyType", ProxySetupTypes.AllSystem.ToString());
 
             return true;

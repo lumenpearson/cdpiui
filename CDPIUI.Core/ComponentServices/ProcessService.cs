@@ -175,6 +175,11 @@ public partial class ProcessService : IProcessService
         string? port = SettingsManager.Instance.GetValue<string>("PROXY", "port");
 
         string proxyType = SettingsManager.Instance.GetValue<string>("PROXY", "proxyType");
+        bool usesConfiguredPort = proxyType == ProxySetupTypes.ProxiFyre.ToString()
+            || proxyType == ProxySetupTypes.AllSystem.ToString()
+            || proxyType == ProxySetupTypes.NoActions.ToString();
+        if (usesConfiguredPort && !ProxyHelper.TryNormalizePort(port, out port))
+            throw new ArgumentOutOfRangeException(nameof(port), "The proxy port must be in the range 1 to 65535.");
 
         if (proxyType == ProxySetupTypes.ProxiFyre.ToString())
         {
