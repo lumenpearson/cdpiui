@@ -94,6 +94,7 @@
     <Compile Include="..\CDPIUI\Helper\CreateConfigHelper\IConfigMakerVariableActionsHost.cs" Link="Presentation\IConfigMakerVariableActionsHost.cs" />
     <Compile Include="..\CDPIUI\Helper\CreateConfigHelper\ConfigMakerVariableActions.cs" Link="Presentation\ConfigMakerVariableActions.cs" />
     <Compile Include="..\CDPIUI\ViewModels\ConfigMaker\ConfigMakerVariableEditResult.cs" Link="Presentation\Models\ConfigMakerVariableEditResult.cs" />
+    <Compile Include="..\CDPIUI\Helper\CreateConfigHelper\ConfigImportFileSelection.cs" Link="Presentation\ConfigImportFileSelection.cs" />
     <Compile Include="..\CDPIUI\Helper\CreateConfigHelper\ConfigMakerPresetFileActions.cs" Link="Presentation\ConfigMakerPresetFileActions.cs" />
     <Compile Include="..\CDPIUI\Helper\CreateConfigHelper\IConfigMakerPresetFileActionsHost.cs" Link="Presentation\IConfigMakerPresetFileActionsHost.cs" />
     <Compile Include="..\CDPIUI\Helper\CreateConfigHelper\IConfigMakerPresetFileActionsBackend.cs" Link="Presentation\IConfigMakerPresetFileActionsBackend.cs" />
