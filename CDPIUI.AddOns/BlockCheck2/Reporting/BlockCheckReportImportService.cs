@@ -1,4 +1,3 @@
-using System.Text;
 using CDPIUI.AddOns.BlockCheck2.Catalog;
 using CDPIUI.AddOns.BlockCheck2.Models;
 using CDPIUI.AddOns.BlockCheck2.Presentation;
@@ -14,7 +13,6 @@ public sealed class BlockCheckReportImportResult
 
 public sealed class BlockCheckReportImportService
 {
-    private const long MaximumReportBytes = 64L * 1024L * 1024L;
     private readonly BlockCheckReportSerializer _serializer;
 
     public BlockCheckReportImportService(BlockCheckReportSerializer? serializer = null)
@@ -28,20 +26,7 @@ public sealed class BlockCheckReportImportService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         string fullPath = Path.GetFullPath(filePath);
-        FileInfo file = new(fullPath);
-        if (!file.Exists)
-        {
-            throw new FileNotFoundException("The BlockCheck2 report was not found.", fullPath);
-        }
-        if (file.Length <= 0 || file.Length > MaximumReportBytes)
-        {
-            throw new InvalidDataException("The BlockCheck2 report is empty or exceeds 64 MiB.");
-        }
-
-        string json = await File.ReadAllTextAsync(
-                fullPath,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
-                cancellationToken)
+        string json = await BlockCheckReportInput.ReadAsync(fullPath, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         BlockCheckReport report = json.AsSpan().TrimStart().StartsWith("{".AsSpan(), StringComparison.Ordinal)
             ? _serializer.DeserializeJson(json)
