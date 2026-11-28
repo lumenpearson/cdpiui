@@ -489,6 +489,8 @@ The import restores at most 1 000 000 probe attempts across the baseline and str
 
 The service checks the site-list scope before it starts to assign lists. It permits at most 1 000 000 target and path pairs. For explicit scope, it adds the product of the target and path counts for each profile. For inferred text scope, it multiplies the target count by the number of distinct nonblank paths. A report that exceeds a limit cannot be imported.
 
+The input file stays open during the length check and read. To infer the legacy text scope, the importer reads at most 32 MiB in total from distinct site-list paths. It skips site-list contents when the report has no targets.
+
 The service also checks `PresetArguments` with `ConfigShareService.EnsureNoOutsideWrites`. The tray runs the preset of a report with administrator rights. Thus the service rejects a report with options that write files: `--debug=@…`, `--wf-save`, `--hostlist-auto` and `--hostlist-auto-debug`. The synthesis never writes these options.
 
 During the import, the service:
