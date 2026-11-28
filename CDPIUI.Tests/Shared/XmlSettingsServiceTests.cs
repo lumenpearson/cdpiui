@@ -131,6 +131,72 @@ public class XmlSettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void InitializationDoesNotWriteWhileSettingsLockIsHeld()
+    {
+        Directory.CreateDirectory(_directory);
+        XMLSettingsService settings;
+        using (new FileStream(SettingsPath + ".lock", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            settings = new XMLSettingsService(SettingsPath);
+
+            Assert.False(File.Exists(SettingsPath));
+            Assert.Equal("System", settings.GetValueOrDefault("APPEARANCE", "Theme", defaultValue: "System"));
+            Assert.Equal("System", settings.GetValue<string>("APPEARANCE", "Theme"));
+            Assert.False(File.Exists(SettingsPath));
+        }
+
+        settings.Reload();
+
+        Assert.True(File.Exists(SettingsPath));
+    }
+
+    [Fact]
+    public void RecoveryDoesNotWriteWhileSettingsLockIsHeld()
+    {
+        new XMLSettingsService(SettingsPath).SetValue("APPEARANCE", "Theme", "Dark");
+        string backupPath = SettingsPath + ".bak";
+        byte[] expectedBackup = File.ReadAllBytes(SettingsPath);
+        File.WriteAllBytes(backupPath, expectedBackup);
+        File.WriteAllText(SettingsPath, "<Settings>");
+        byte[] damagedSettings = File.ReadAllBytes(SettingsPath);
+        XMLSettingsService settings;
+
+        using (new FileStream(SettingsPath + ".lock", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            settings = new XMLSettingsService(SettingsPath);
+
+            Assert.Equal(damagedSettings, File.ReadAllBytes(SettingsPath));
+            Assert.Equal(expectedBackup, File.ReadAllBytes(backupPath));
+            Assert.Empty(Directory.EnumerateFiles(_directory, "Settings.xml.corrupt-*"));
+            Assert.False(File.Exists(settings.RecoveryNoticePath));
+            Assert.Equal("Dark", settings.GetValue<string>("APPEARANCE", "Theme"));
+        }
+
+        settings.Reload();
+
+        Assert.Equal("Dark", new XMLSettingsService(SettingsPath).GetValue<string>("APPEARANCE", "Theme"));
+        Assert.Equal(expectedBackup, File.ReadAllBytes(backupPath));
+        Assert.Equal(damagedSettings, File.ReadAllBytes(Assert.Single(
+            Directory.EnumerateFiles(_directory, "Settings.xml.corrupt-*"))));
+    }
+
+    [Fact]
+    public void SavePreservesLastGoodBackupWhenPrimaryIsDamaged()
+    {
+        var settings = new XMLSettingsService(SettingsPath);
+        settings.SetValue("APPEARANCE", "Theme", "Dark");
+        string backupPath = SettingsPath + ".bak";
+        byte[] expectedBackup = File.ReadAllBytes(SettingsPath);
+        File.WriteAllBytes(backupPath, expectedBackup);
+        File.WriteAllText(SettingsPath, "<Settings>");
+
+        settings.SetValue("APPEARANCE", "Theme", "Light");
+
+        Assert.Equal("Light", new XMLSettingsService(SettingsPath).GetValue<string>("APPEARANCE", "Theme"));
+        Assert.Equal(expectedBackup, File.ReadAllBytes(backupPath));
+    }
+
+    [Fact]
     public void ListItemsWithSeparatorsRoundTrip()
     {
         List<string> items = [@"C:\Lists\a;b.txt", "100%.txt", "%3B literal", ""];

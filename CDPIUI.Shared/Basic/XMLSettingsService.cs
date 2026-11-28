@@ -42,24 +42,48 @@ public class XMLSettingsService
         lock (_reloadLock)
         {
             _persistenceUnavailable = false;
-            try
+            if (ReloadPrimary() is null)
+                return;
+
+            using IDisposable? settingsLock = SettingsFileStore.AcquireLock(SettingsFilePath);
+            // Another process may have initialized or repaired the file while we waited.
+            Exception? loadError = ReloadPrimary();
+            if (loadError is null)
+                return;
+
+            bool canPersist = settingsLock is not null;
+            if (!canPersist)
+                Trace.WriteLine("[XMLSettingsService] Cannot acquire the settings file lock. Settings initialization or repair is in memory only.");
+
+            if (loadError is FileNotFoundException or DirectoryNotFoundException)
             {
-                _xDocument = SettingsFileStore.Load(SettingsFilePath);
+                if (canPersist || _xDocument is null)
+                    _xDocument = new XDocument(new XElement("Settings"));
+                if (canPersist)
+                    SaveSettings();
             }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            else
             {
-                _xDocument = new XDocument(new XElement("Settings"));
-                SaveSettings();
-            }
-            catch (Exception ex) when (SettingsFileStore.IsReadFailure(ex))
-            {
-                RecoverFromDamagedFile(ex);
+                RecoverFromDamagedFile(loadError, canPersist);
             }
         }
     }
 
-    // The caller holds _reloadLock.
-    private void RecoverFromDamagedFile(Exception loadError)
+    private Exception? ReloadPrimary()
+    {
+        try
+        {
+            _xDocument = SettingsFileStore.Load(SettingsFilePath);
+            return null;
+        }
+        catch (Exception ex) when (SettingsFileStore.IsReadFailure(ex))
+        {
+            return ex;
+        }
+    }
+
+    // The caller holds _reloadLock. Persistent repair also requires the settings file lock.
+    private void RecoverFromDamagedFile(Exception loadError, bool canPersist)
     {
         LoadError = loadError.Message;
         try
@@ -75,6 +99,9 @@ public class XMLSettingsService
             HasUnrecoverableLoadError = _xDocument == null;
             _xDocument ??= new XDocument(new XElement("Settings"));
         }
+
+        if (!canPersist)
+            return;
 
         SettingsFileStore.KeepDamagedCopy(SettingsFilePath);
 
@@ -103,20 +130,15 @@ public class XMLSettingsService
                     return;
                 }
 
+                bool keepBackup = true;
                 if (!_persistenceUnavailable && File.Exists(SettingsFilePath))
                 {
-                    try
-                    {
-                        _xDocument = SettingsFileStore.Load(SettingsFilePath);
-                    }
-                    catch (Exception ex) when (SettingsFileStore.IsReadFailure(ex))
-                    {
-                        // Keep the copy in memory; saving it replaces the unreadable file.
-                    }
+                    // Keep the last good backup if a save replaces an unreadable primary.
+                    keepBackup = ReloadPrimary() is null;
                 }
 
                 SettingsXmlTree.ApplySetting(_xDocument!.Root!, groupPath, key, type, valueString);
-                SaveSettings();
+                SaveSettings(keepBackup);
             }
         }
     }
