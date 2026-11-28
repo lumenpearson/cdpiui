@@ -130,38 +130,12 @@ public static class FileSystemLinksManager
         }
     }
 
-    /// <summary>
-    /// Creates the link under a temporary name first and replaces the file only when that
-    /// worked: the original was deleted before the link was created, so a failed
-    /// CreateSymbolicLink (no privilege without developer mode) left nothing in its place.
-    /// </summary>
     private static void ReplaceWithLink(string itemId, string linkTo, Action<string> createLink)
     {
-        string temporaryPath = $"{linkTo}.{Guid.NewGuid():N}.link";
-        createLink(temporaryPath);
-        try
-        {
-            bool isExistingLink = IsFileLinked(itemId, linkTo) != null ||
-                (File.Exists(linkTo) && (File.GetAttributes(linkTo) & FileAttributes.ReparsePoint) != 0);
-            if (isExistingLink && File.Exists(linkTo))
-            {
-                // Linking again: the backup of the original file is already there.
-                File.Delete(linkTo);
-            }
-            else if (File.Exists(linkTo))
-            {
-                string backupFilePath = $"{linkTo}.bak";
-                File.Move(linkTo, backupFilePath, overwrite: true);
-                SettingsManager.Instance.SetValue(
-                    ["HARDLINKS", itemId, linkTo], "backupFile", backupFilePath);
-            }
-            File.Move(temporaryPath, linkTo);
-        }
-        finally
-        {
-            if (File.Exists(temporaryPath))
-                File.Delete(temporaryPath);
-        }
+        bool hasRecordedLink = IsFileLinked(itemId, linkTo) is not null;
+        string? originalBackup = LinkFilePublication.Publish(linkTo, hasRecordedLink, createLink);
+        if (originalBackup is not null)
+            SettingsManager.Instance.SetValue(["HARDLINKS", itemId, linkTo], "backupFile", originalBackup);
     }
 
     #region WINAPI
