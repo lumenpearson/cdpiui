@@ -1,5 +1,4 @@
 using System;
-using System.Web;
 using CDPIUI.Shared.Extensions;
 
 namespace CDPIUI.Shared.Pipe.Models;
@@ -11,7 +10,9 @@ public class PipeModelConvertor()
         if (!Uri.TryCreate(str, UriKind.Absolute, out Uri result))
             return null;
 
-        var parameters = HttpUtility.ParseQueryString(result.Query);
+        var parameters = PipeScalarFields.Parse(result.Query);
+        if (parameters is null)
+            return null;
 
         var messageType = result.AbsolutePath.Replace("/", "");
 
