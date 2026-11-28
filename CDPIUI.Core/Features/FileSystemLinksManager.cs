@@ -59,16 +59,25 @@ public static class FileSystemLinksManager
             string? backupFile = SettingsManager.Instance.GetValue<string>(
                 ["HARDLINKS", itemId, linkTo], "backupFile");
             bool hadOriginal = !string.IsNullOrEmpty(backupFile) && backupFile != "NaN";
-            if (hadOriginal && !File.Exists(backupFile))
-            {
-                throw new FileNotFoundException(
-                    $"Backup file \"{backupFile}\" not found. Hardlink remove cannot be complete.");
-            }
-            File.Delete(linkTo);
-            // Without an original file the link is only removed.
-            // hadOriginal is true only for a non-empty backupFile.
             if (hadOriginal)
-                File.Move(backupFile!, linkTo);
+            {
+                string? retained = LinkFileRestoration.Restore(backupFile!, linkTo);
+                if (retained is not null)
+                {
+                    try
+                    {
+                        File.Delete(retained);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Trace.TraceWarning($"Original file restored. Could not remove retained link '{retained}': {ex.Message}");
+                    }
+                }
+            }
+            else
+            {
+                File.Delete(linkTo);
+            }
 
             SettingsManager.Instance.SetValue(["HARDLINKS", itemId, linkTo], "backupFile", "NaN");
             SettingsManager.Instance.SetValue(["HARDLINKS", itemId, linkTo], "targetFile", "NaN");
