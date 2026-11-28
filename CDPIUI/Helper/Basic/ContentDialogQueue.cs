@@ -18,16 +18,19 @@ public static class ContentDialogQueue
     /// <summary>
     /// Shows the dialog once the dialogs opened before it in the same window are closed
     /// </summary>
-    public static async Task<ContentDialogResult> ShowQueuedAsync(this ContentDialog dialog)
+    public static Task<ContentDialogResult> ShowQueuedAsync(this ContentDialog dialog) =>
+        ShowQueuedAsync(dialog, static () => true);
+
+    internal static async Task<ContentDialogResult> ShowQueuedAsync(this ContentDialog dialog, Func<bool> shouldShow)
     {
         if (dialog.XamlRoot == null)
-            return await dialog.ShowAsync();
+            return shouldShow() ? await dialog.ShowAsync() : ContentDialogResult.None;
 
         SemaphoreSlim gate = Gates.GetValue(dialog.XamlRoot, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync();
         try
         {
-            return await dialog.ShowAsync();
+            return shouldShow() ? await dialog.ShowAsync() : ContentDialogResult.None;
         }
         finally
         {

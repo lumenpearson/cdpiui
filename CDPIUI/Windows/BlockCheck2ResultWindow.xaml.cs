@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Controls.Primitives;
 using CDPIUI.AddOns.BlockCheck2.Presentation;
@@ -10,6 +11,7 @@ using CDPIUI.Default;
 using CDPIUI.Helper.UserExperience;
 using CDPIUI.Helper.WindowHelper;
 using CDPIUI.ViewModels;
+using CDPIUI.ViewModels.BlockCheck2;
 using CDPIUI.Views.BlockCheck2;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -29,6 +31,7 @@ public sealed partial class BlockCheck2ResultWindow : TemplateWindow
     private bool _modeChoiceShown;
     private IStatusNotificationSource? _notificationSource;
     private readonly BlockCheckReportImportService _importService = new();
+    private readonly BlockCheck2ReportWindowRequests<BlockCheckResultSession> _reportRequests;
 
     private readonly ObservableCollection<string> _statusBarItems = [];
 
@@ -44,8 +47,10 @@ public sealed partial class BlockCheck2ResultWindow : TemplateWindow
 
         WindowsPositionHelper.TrySetMicaBackdrop(true, this, MainGrid);
 
+        _reportRequests = new(ImportReportAsync, SetReportLoading, PresentSession, ShowReportOpenError);
+        MainGrid.Loaded += MainGrid_Loaded;
+        Closed += ResultWindow_Closed;
         ContentFrame.Navigated += ContentFrame_Navigated;
-        ContentFrame.Loaded += ContentFrame_Loaded;
         _viewModel.ManualAssignments.CollectionChanged += (_, _) => UpdateChrome();
         _viewModel.Draft.PropertyChanged += (_, _) => UpdateChrome();
         ContentFrame.Navigate(typeof(ResultPage), _viewModel);
@@ -57,90 +62,133 @@ public sealed partial class BlockCheck2ResultWindow : TemplateWindow
     {
         ArgumentNullException.ThrowIfNull(report);
 
-        _viewModel.Load(report);
-        OpenBuilder();
-        QueueModeChoice();
+        long request = _reportRequests.BeginRequest();
+        if (_reportRequests.IsCurrent(request))
+        {
+            SetReportLoading(false);
+            _viewModel.Load(report);
+            OpenBuilder(request);
+        }
     }
 
-    private bool _reportOpenRequested = false;
-    private string _reportUri = string.Empty;
-
-    public void ShowReport(string filePath)
-    {
-        LoadingGrid.Visibility = Visibility.Visible;
-        ContentFrame.Visibility = Visibility.Collapsed;
-        _reportOpenRequested = true;
-        _reportUri = filePath;
-    }
+    public void ShowReport(string filePath) =>
+        _ = ObserveReportTaskAsync(_reportRequests.OpenFileAsync(filePath));
 
     public void ShowSession(BlockCheckResultSession session)
     {
         ArgumentNullException.ThrowIfNull(session);
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => ShowSession(session));
+            return;
+        }
+
+        long request = _reportRequests.BeginRequest();
+        if (!_reportRequests.IsCurrent(request))
+        {
+            return;
+        }
+
         DispatcherQueue.TryEnqueue(() =>
         {
-            _viewModel.Load(session);
-            OpenBuilder();
-            QueueModeChoice();
+            if (_reportRequests.IsCurrent(request))
+            {
+                SetReportLoading(false);
+                PresentSession(session, request);
+            }
         });
     }
 
-    private void OpenBuilder()
+    private void PresentSession(BlockCheckResultSession session, long request)
     {
+        if (_reportRequests.IsCurrent(request))
+        {
+            _viewModel.Load(session);
+            OpenBuilder(request);
+        }
+    }
+
+    private void OpenBuilder(long request)
+    {
+        if (!_reportRequests.IsCurrent(request))
+        {
+            return;
+        }
+
         _modeChoiceShown = false;
         ContentFrame.BackStack.Clear();
         if (ContentFrame.Content is ResultPage page)
         {
             page.LoadViewModel(_viewModel);
             UpdateChrome();
-            return;
         }
-        ContentFrame.Navigate(typeof(ResultPage), _viewModel);
-    }
-
-    private void QueueModeChoice()
-    {
-        DispatcherQueue.TryEnqueue(async () => await ShowModeChoiceAsync());
-    }
-
-    private void ContentFrame_Loaded(object sender, RoutedEventArgs e)
-    {
-        if (_reportOpenRequested)
+        else
         {
-            _ = Load(); // Load catches and logs its own errors.
+            ContentFrame.Navigate(typeof(ResultPage), _viewModel);
         }
+        QueueModeChoice(request);
+    }
 
-        if (!_modeChoiceShown && _viewModel.HasReport)
+    private void QueueModeChoice(long request) =>
+        DispatcherQueue.TryEnqueue(() => _ = ObserveReportTaskAsync(ShowModeChoiceAsync(request)));
+
+    private void MainGrid_Loaded(object sender, RoutedEventArgs e)
+    {
+        MainGrid.Loaded -= MainGrid_Loaded;
+        if (_reportRequests.MarkReady() is { } pending)
         {
-            QueueModeChoice();
+            _ = ObserveReportTaskAsync(pending);
+        }
+        else if (_viewModel.HasReport)
+        {
+            QueueModeChoice(_reportRequests.Current);
         }
     }
 
-    private async Task Load()
+    private void ResultWindow_Closed(object sender, WindowEventArgs e)
     {
-        string filePath = _reportUri;
-        _reportOpenRequested = false;
+        _reportRequests.Close();
+        MainGrid.Loaded -= MainGrid_Loaded;
+        ContentFrame.Navigated -= ContentFrame_Navigated;
+        if (_notificationSource != null)
+        {
+            _notificationSource.StatusNotificationRequested -= StatusNotificationSource_Requested;
+        }
+    }
+
+    private Task<BlockCheckResultSession> ImportReportAsync(string path, CancellationToken cancellationToken) =>
+        Task.Run(async () => (await _importService.LoadAsync(path, cancellationToken)).Session, cancellationToken);
+
+    private void SetReportLoading(bool isLoading)
+    {
+        LoadingGrid.Visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+        ContentFrame.Visibility = isLoading ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowReportOpenError(Exception exception)
+    {
+        LogReportError(exception);
+        NotificationCenter.Show(InfoBarSeverity.Error, Text("BlockCheck2ReportOpenFailedTitle"), exception.Message);
+    }
+
+    private static async Task ObserveReportTaskAsync(Task task)
+    {
         try
         {
-            // Only the import runs on the pool; the error is shown back on the UI thread,
-            // NotificationCenter.Show from the pool thread threw a COMException.
-            BlockCheckReportImportResult imported = await Task.Run(() => _importService.LoadAsync(filePath));
-            ShowSession(imported.Session);
+            await task;
         }
         catch (Exception exception)
         {
-            CDPIUI.Core.Basic.Logger.Instance.CreateWarningLog(nameof(BlockCheck2ResultWindow), exception.ToString());
-            NotificationCenter.Show(InfoBarSeverity.Error, Text("BlockCheck2ReportOpenFailedTitle"), exception.Message);
-        }
-        finally
-        {
-            LoadingGrid.Visibility = Visibility.Collapsed;
-            ContentFrame.Visibility = Visibility.Visible;
+            LogReportError(exception);
         }
     }
 
-    private async System.Threading.Tasks.Task ShowModeChoiceAsync()
+    private static void LogReportError(Exception exception) =>
+        CDPIUI.Core.Basic.Logger.Instance.CreateWarningLog(nameof(BlockCheck2ResultWindow), exception.ToString());
+
+    private async Task ShowModeChoiceAsync(long request)
     {
-        if (_modeChoiceShown || ContentFrame.XamlRoot == null)
+        if (!_reportRequests.IsCurrent(request) || _modeChoiceShown || ContentFrame.XamlRoot == null)
         {
             return;
         }
@@ -158,8 +206,8 @@ public sealed partial class BlockCheck2ResultWindow : TemplateWindow
                 : ContentDialogButton.Secondary,
             IsPrimaryButtonEnabled = _viewModel.CanUseConfig,
         };
-        ContentDialogResult result = await dialog.ShowQueuedAsync();
-        if (result == ContentDialogResult.Primary)
+        ContentDialogResult result = await dialog.ShowQueuedAsync(() => _reportRequests.IsCurrent(request));
+        if (result == ContentDialogResult.Primary && _reportRequests.IsCurrent(request))
         {
             OpenPresetReview();
         }
