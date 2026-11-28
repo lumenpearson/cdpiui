@@ -351,27 +351,22 @@ public class ConfigPackMakeHelper
 
         try
         {
+            ConfigPackResourceCopy copies = new(targetDirectory);
             foreach (Tuple<string, string> idFilePair in usedFiles)
             {
-                if (File.Exists(idFilePair.Item2))
+                if (!File.Exists(idFilePair.Item2))
+                    continue;
+
+                string relativePath = Path.GetRelativePath(
+                    ConfigurationService.GetItemFolderFromPackId(idFilePair.Item1), idFilePair.Item2);
+                if (!copies.TryAdd(idFilePair.Item2, relativePath))
                 {
-                    string dir = Path.GetRelativePath(
-                        ConfigurationService.GetItemFolderFromPackId(idFilePair.Item1), idFilePair.Item2);
-
-                    // A file of another item gives "..\..\" here, and the copy would land
-                    // outside the pack being built.
-                    if (Path.IsPathRooted(dir) || dir == ".." ||
-                        dir.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                    {
-                        Logger.Instance.CreateWarningLog(nameof(ConfigPackMakeHelper),
-                            $"\"{idFilePair.Item2}\" is outside the pack {idFilePair.Item1} and is not copied.");
-                        continue;
-                    }
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(targetDirectory, dir))!);
-                    await FileSystemService.CopyFileAsync(idFilePair.Item2, Path.Combine(targetDirectory, dir));
+                    Logger.Instance.CreateWarningLog(nameof(ConfigPackMakeHelper),
+                        $"\"{idFilePair.Item2}\" is outside the pack {idFilePair.Item1} and is not copied.");
                 }
             }
+
+            await copies.CopyAsync();
         }
         catch (Exception ex)
         {

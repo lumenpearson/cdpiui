@@ -177,6 +177,7 @@ Other configuration types:
 - `ConfigCommandLine`: tokenizes and quotes command lines. It does not run them.
 - `ConfigFileReferences`: finds and rewrites file arguments in a command line.
 - `ConfigPackMakeHelper.CreateConfigPack`: copies presets, used files and localization files into a pack. It writes a ZIP file, or registers the pack in the database (`autoImport`).
+  Resource copies keep nested paths and use the last selected source for a shared path. The copy checks the staging root and destination parts before it creates a file. An existing file causes the copy to fail.
 - `ConfigurationService.LoadConfigFromFile`: reads a `.json` preset, an old preset with `custom_parameters`, or a `.bat`/`.cmd` file.
 - `Autocorrector.FindAutoCorrectPath`: finds a file of a preset in the pack, the component and other installed items.
 
