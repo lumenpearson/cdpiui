@@ -1,11 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using CDPIUI.Core;
@@ -13,8 +11,8 @@ using CDPIUI.Core.Basic;
 using CDPIUI.Core.ComponentServices.Configuration;
 using CDPIUI.Core.ComponentServices.Helpers.Configuration;
 using CDPIUI.Core.ComponentServices.Helpers.Configuration.Helpers;
+using CDPIUI.Helper.CreateConfigHelper;
 using CDPIUI.Shared;
-using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.ViewModels;
 using CDPIUI.Views.CreateConfigHelper;
 using Microsoft.UI.Xaml;
@@ -41,7 +39,8 @@ public enum CreateConfigResult
 {
     Selected,
     Canceled,
-    Nothing
+    Nothing,
+    ImportIncomplete
 }
 public class FileSelectModel
 {
@@ -55,8 +54,7 @@ public sealed partial class SelectUsedFilesForConfigContentDialog : ContentDialo
 
     public Dictionary<string, string> Files = [];
 
-    private List<string> _files;
-    private string _configName;
+    private readonly ConfigImportFileSelection _selection;
     private string _configPath;
     private AskAutoFillMode _askAutoFillMode;
     private ConfigItem _configItem;
@@ -71,15 +69,24 @@ public sealed partial class SelectUsedFilesForConfigContentDialog : ContentDialo
         this.DataContext = this;
         this.Loaded += SelectUsedFilesForConfigContentDialog_Loaded;
 
-        _files = files;
         _askAutoFillMode = askAutoFillMode;
-        _configName = configName;
         _configPath = configPath;
         _configItem = configItem;
 
-        ChangeFilePathCommand = new RelayCommand(p => ChangeFilePath((Tuple<string, string>)p));
+        _selection = new ConfigImportFileSelection(
+            ConfigurationService.GetItemFolderFromPackId(SharedConstants.LocalUserItemsId),
+            SharedConstants.LocalUserItemSiteListsFolder,
+            SharedConstants.LocalUserItemBinsFolder,
+            $"converted_{GetSafeFolderName(configName)}_{Guid.NewGuid():N}");
+        ChangeFilePathCommand = new RelayCommand(p =>
+        {
+            if (p is ConfigImportFileChoice choice)
+            {
+                StageFileChoice(choice);
+            }
+        });
 
-        CreateModels();
+        CreateModels(files);
         FilesListView.ItemsSource = _models;
 
 
@@ -87,11 +94,11 @@ public sealed partial class SelectUsedFilesForConfigContentDialog : ContentDialo
 
     private void SelectUsedFilesForConfigContentDialog_Loaded(object sender, RoutedEventArgs e)
     {
+        Loaded -= SelectUsedFilesForConfigContentDialog_Loaded;
         if (_askAutoFillMode == AskAutoFillMode.Quiet)
         {
-            Result = CreateConfigResult.Selected;
-            AutoCorrectActions();
-            this.Hide();
+            CommitSelections();
+            Hide();
         }
     }
 
@@ -106,51 +113,19 @@ public sealed partial class SelectUsedFilesForConfigContentDialog : ContentDialo
         return value.Length == 0 ? "config" : value;
     }
 
-    private void CreateModels()
+    private void CreateModels(IEnumerable<string> files)
     {
-
-        bool flag = true;
-
-        TimeSpan t = DateTime.UtcNow - new DateTime(1970, 1, 1);
-        int secondsSinceEpoch = (int)t.TotalSeconds;
-        string folderName = $"{GetSafeFolderName(_configName)}_converted_{secondsSinceEpoch}";
-
-        foreach (var file in _files)
+        foreach (string file in files)
         {
-            string convDir;
-
-            if (Path.GetExtension(file).Equals(".txt", StringComparison.OrdinalIgnoreCase))
+            _models.Add(new FileSelectModel
             {
-                convDir = Path.Combine(
-                    ConfigurationService.GetItemFolderFromPackId(SharedConstants.LocalUserItemsId),
-                    SharedConstants.LocalUserItemSiteListsFolder,
-                    folderName);
-            }
-            else
-            {
-                convDir = Path.Combine(
-                    ConfigurationService.GetItemFolderFromPackId(SharedConstants.LocalUserItemsId),
-                    SharedConstants.LocalUserItemBinsFolder,
-                    folderName);
-            }
-            // The folder is created when a file is copied into it, not before the user confirms.
-            string autoCorrectPath = FindAutoCorrectPath(file);
-            _models.Add(new FileSelectModel()
-            {
-                ConvertDirectoryPath = convDir,
+                ConvertDirectoryPath = _selection.GetDestinationFolder(file),
                 FilePath = file,
-                AutoCorrectFilePath = autoCorrectPath
+                AutoCorrectFilePath = FindAutoCorrectPath(file),
             });
-
-            if (string.IsNullOrEmpty(autoCorrectPath))
-            {
-                flag = false;
-            }
         }
 
-        IsPrimaryButtonEnabled = flag;
-
-
+        UpdatePrimaryAvailability();
     }
 
     private string FindAutoCorrectPath(string filePath)
@@ -158,29 +133,25 @@ public sealed partial class SelectUsedFilesForConfigContentDialog : ContentDialo
         return Autocorrector.FindAutoCorrectPath(filePath, _configItem, _configPath);
     }
 
-    private void ChangeFilePath(Tuple<string, string> tuple)
+    private void StageFileChoice(ConfigImportFileChoice choice)
     {
-        var _m = _models.FirstOrDefault(m => m.FilePath == tuple.Item1);
-        if (_m != null)
-            _models.Remove(_m);
-
-        _files.Remove(tuple.Item1);
-        Files.Add(tuple.Item1, tuple.Item2);
-
-        if (_models.Count == 0)
+        var model = _models.FirstOrDefault(m => m.FilePath == choice.OriginalPath);
+        if (model == null)
         {
-            IsPrimaryButtonEnabled = true;
+            return;
         }
+
+        _selection.Stage(choice);
+        _models.Remove(model);
+        UpdatePrimaryAvailability();
     }
 
-    private void RootDialog_PrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
-    {
-        Result = CreateConfigResult.Selected;
-        if (_models.Count != 0)
-        {
-            AutoCorrectActions();
-        }
-    }
+    private void UpdatePrimaryAvailability() =>
+        IsPrimaryButtonEnabled = _models.All(model => !string.IsNullOrEmpty(model.AutoCorrectFilePath));
+
+    private void RootDialog_PrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args) =>
+        CommitSelections();
+
     private ILocalizer _localizer = Localizer.Get();
     private async Task ShowDialog(string message)
     {
@@ -196,42 +167,26 @@ public sealed partial class SelectUsedFilesForConfigContentDialog : ContentDialo
         }
     }
 
-    private void AutoCorrectActions()
+    private void CommitSelections()
     {
-        foreach (var model in _models)
+        try
         {
-            try
+            foreach (FileSelectModel model in _models)
             {
-                string filepath = Regex.Replace(model.FilePath, @"%(?<name>[A-Za-z0-9_]+)%", "");
-                Logger.Instance.CreateDebugLog(nameof(SelectUsedFilesForConfigContentDialog), $"{filepath}");
-
-                Debug.WriteLine(model.AutoCorrectFilePath);
-
-                if (!string.Equals(Path.GetFileNameWithoutExtension(model.AutoCorrectFilePath), "autohostlist", StringComparison.OrdinalIgnoreCase))
-                {
-                    Directory.CreateDirectory(model.ConvertDirectoryPath);
-                    File.Copy(model.AutoCorrectFilePath, Path.Combine(model.ConvertDirectoryPath, Path.GetFileName(filepath)), true);
-                }
-
-                Files.Add(
-                    model.FilePath,
-                    "$GETCURRENTDIR()/" +
-                    Path.Combine(
-                        FileSystemService.GetFolderNamesUpTo(
-                            model.ConvertDirectoryPath, SharedConstants.LocalUserItemsId), Path.GetFileName(filepath)
-                            )
-                    );
-
-                Logger.Instance.CreateDebugLog(nameof(SelectUsedFilesForConfigContentDialog), $"{model.FilePath}");
-
+                _selection.Stage(new ConfigImportFileChoice(
+                    model.FilePath, model.AutoCorrectFilePath, IsAutomatic: true));
             }
-            catch (Exception ex)
-            {
-                // ShowDialog catches and logs its own errors.
-                _ = ShowDialog($"{ErrorsHelper.Convertor.GetPrettyErrorCode("AUTOCORRECT", ex)}:\n" + ex.Message);
-                Result = CreateConfigResult.Canceled;
-                return;
-            }
+
+            Files = _selection.Commit();
+            Result = CreateConfigResult.Selected;
+        }
+        catch (Exception ex)
+        {
+            bool incomplete = ex is ConfigImportIncompleteException;
+            Result = incomplete ? CreateConfigResult.ImportIncomplete : CreateConfigResult.Canceled;
+            string operation = incomplete ? "AUTOCORRECT_INCOMPLETE" : "AUTOCORRECT";
+            // ShowDialog catches and logs its own errors.
+            _ = ShowDialog($"{ErrorsHelper.Convertor.GetPrettyErrorCode(operation, ex)}:\n" + ex.Message);
         }
     }
 }

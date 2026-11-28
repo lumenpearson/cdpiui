@@ -3,14 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Windows.Input;
 using CDPIUI.Core;
 using CDPIUI.Core.System;
+using CDPIUI.Helper.CreateConfigHelper;
 using CDPIUI.Shared;
-using CDPIUI.Shared.Basic.Filesystem;
-using CDPIUI.Views.CreateConfigHelper;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -21,10 +19,7 @@ using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using Windows.Foundation;
 using Windows.Foundation.Collections;
-using Windows.UI.Popups;
-using WinRT.Interop;
 using WinUI3Localizer;
-using Application = Microsoft.UI.Xaml.Application;
 using UserControl = Microsoft.UI.Xaml.Controls.UserControl;
 
 // To learn more about WinUI, the WinUI project structure,
@@ -109,79 +104,41 @@ public sealed partial class FileConfigInspectUserControl : UserControl
         ShellHelper.OpenFileInDefaultApp(AutoCorrectFilePath);
     }
 
-    private ILocalizer _localizer = Localizer.Get();
-    private async Task ShowDialog(string message)
-    {
-        try
-        {
-            var dlg = new MessageDialog(message, _localizer.GetLocalizedString("AutoCorrectError"));
-            InitializeWithWindow.Initialize(dlg, WindowNative.GetWindowHandle(await ((App)Application.Current).SafeCreateNewWindow<CreateConfigHelperWindow>()));
-            await dlg.ShowAsync();
-        }
-        catch (Exception exception)
-        {
-            CDPIUI.Core.Basic.Logger.Instance.CreateWarningLog(nameof(FileConfigInspectUserControl), exception.ToString());
-        }
-    }
+    private readonly ILocalizer _localizer = Localizer.Get();
 
-    private void ApplyAutoCorrectButton_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            File.Copy(AutoCorrectFilePath, Path.Combine(ConvertFolderPath, Path.GetFileName(FilePath)), true);
-        }
-        catch (Exception ex)
-        {
-            _ = ShowDialog("ERR_AUTOCORRECT_IO:\n" + ex.Message); // ShowDialog catches and logs its own errors.
-            return;
-        }
-        string lastSegment = FileSystemService.GetFolderNamesUpTo(ConvertFolderPath, SharedConstants.LocalUserItemsId);
-
-        ChangeFilePathCommandParameter = Tuple.Create(FilePath, $"$GETCURRENTDIR()/{lastSegment}/{Path.GetFileName(FilePath)}");
-        if (ChangeFilePathCommand != null && ChangeFilePathCommand.CanExecute(ChangeFilePathCommandParameter))
-        {
-            ChangeFilePathCommand.Execute(ChangeFilePathCommandParameter);
-            return;
-        }
-    }
+    private void ApplyAutoCorrectButton_Click(object sender, RoutedEventArgs e) =>
+        StageFileChoice(AutoCorrectFilePath, isAutomatic: true);
 
     private void SelectNewFile_Click(object sender, RoutedEventArgs e)
     {
-        using (OpenFileDialog openFileDialog = new())
+        using OpenFileDialog openFileDialog = new();
+        openFileDialog.Title = _localizer.GetLocalizedString("FileDialogChooseFileTitle");
+        openFileDialog.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        openFileDialog.FilterIndex = 0;
+
+        string extension = Path.GetExtension(FilePath);
+        openFileDialog.Filter = string.Equals(extension, ".txt", StringComparison.OrdinalIgnoreCase) ? "TXT files (*.txt)|*.txt" :
+            string.Equals(extension, ".bin", StringComparison.OrdinalIgnoreCase) ? "BIN files (*.bin)|*.bin" : "All files (*.*)|*.*";
+        openFileDialog.RestoreDirectory = true;
+
+        if (openFileDialog.ShowDialog() == DialogResult.OK)
         {
-            openFileDialog.Title = _localizer.GetLocalizedString("FileDialogChooseFileTitle");
-            openFileDialog.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-            openFileDialog.FilterIndex = 0;
+            StageFileChoice(openFileDialog.FileName, isAutomatic: false);
+        }
+    }
 
-            string extension = Path.GetExtension(FilePath);
-            openFileDialog.Filter = string.Equals(extension, ".txt", StringComparison.OrdinalIgnoreCase) ? "TXT files (*.txt)|*.txt" :
-                string.Equals(extension, ".bin", StringComparison.OrdinalIgnoreCase) ? "BIN files (*.bin)|*.bin" : "All files (*.*)|*.*";
-            openFileDialog.RestoreDirectory = false;
+    private void StageFileChoice(string sourcePath, bool isAutomatic)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            return;
+        }
 
-            if (openFileDialog.ShowDialog() == DialogResult.OK)
-            {
-                try
-                {
-                    File.Copy(openFileDialog.FileName, Path.Combine(ConvertFolderPath, Path.GetFileName(FilePath)), true);
-                }
-                catch (Exception ex)
-                {
-                    _ = ShowDialog("ERR_AUTOCORRECT_IO:\n" + ex.Message); // ShowDialog catches and logs its own errors.
-                    return;
-                }
-                string lastSegment = FileSystemService.GetFolderNamesUpTo(ConvertFolderPath, SharedConstants.LocalUserItemsId);
-
-                ChangeFilePathCommandParameter = Tuple.Create(FilePath, $"$GETCURRENTDIR()/{lastSegment}/{Path.GetFileName(openFileDialog.FileName)}");
-                if (ChangeFilePathCommand != null && ChangeFilePathCommand.CanExecute(ChangeFilePathCommandParameter))
-                {
-                    ChangeFilePathCommand.Execute(ChangeFilePathCommandParameter);
-                    return;
-                }
-            }
-            else
-            {
-                return;
-            }
+        var choice = new ConfigImportFileChoice(FilePath, sourcePath, isAutomatic);
+        ChangeFilePathCommandParameter = choice;
+        if (ChangeFilePathCommand?.CanExecute(choice) == true)
+        {
+            ChangeFilePathCommand.Execute(choice);
         }
     }
 }
