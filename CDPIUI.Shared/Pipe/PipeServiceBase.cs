@@ -69,7 +69,7 @@ public class PipeServiceBase : IDisposable
             }
             catch (EndOfStreamException)
             {
-                continue;
+                break;
             }
 
             Logger?.CreateDebugLog(nameof(PipeServiceBase), $"Received message: {RedactSecrets(message)}");
