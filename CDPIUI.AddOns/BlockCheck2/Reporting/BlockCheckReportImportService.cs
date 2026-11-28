@@ -190,7 +190,7 @@ public sealed class BlockCheckReportImportService
     {
         int status = probe.HttpStatusCodes.FirstOrDefault();
         string failure = probe.FailureCodes.FirstOrDefault() ?? "imported-probe-failed";
-        List<ProbeAttempt> attempts = [];
+        List<ProbeAttempt> attempts = new(probe.AttemptCount);
         for (int index = 0; index < probe.SuccessCount; index++)
         {
             attempts.Add(new ProbeAttempt

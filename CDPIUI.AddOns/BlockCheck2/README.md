@@ -485,6 +485,10 @@ The service checks the schema version (only `2`), the collections, the enum valu
 | `Profiles` | 20 000 |
 | `AttemptCount` of one probe record | 0–1 000 |
 
+The import restores at most 1 000 000 probe attempts across the baseline and strategy rows. It keeps the other probe rows as report data. Before it matches profiles to targets in a text report, the parser limits the product of those counts to 4 000 000.
+
+The service checks the site-list scope before it starts to assign lists. It permits at most 1 000 000 target and path pairs. For explicit scope, it adds the product of the target and path counts for each profile. For inferred text scope, it multiplies the target count by the number of distinct nonblank paths. A report that exceeds a limit cannot be imported.
+
 The service also checks `PresetArguments` with `ConfigShareService.EnsureNoOutsideWrites`. The tray runs the preset of a report with administrator rights. Thus the service rejects a report with options that write files: `--debug=@…`, `--wf-save`, `--hostlist-auto` and `--hostlist-auto-debug`. The synthesis never writes these options.
 
 During the import, the service:

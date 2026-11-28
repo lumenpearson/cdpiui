@@ -13,8 +13,11 @@ internal static class BlockCheckReportValidator
     private const int MaximumProbes = 200_000;
     private const int MaximumProfiles = 20_000;
     private const int MaximumProbeAttempts = 1_000;
+    private const int MaximumRestoredAttempts = 1_000_000;
 
-    public static void Validate(BlockCheckReport report)
+    public static void Validate(
+        BlockCheckReport report,
+        int maximumRestoredAttempts = MaximumRestoredAttempts)
     {
         if (report.SchemaVersion != 2)
         {
@@ -40,9 +43,25 @@ internal static class BlockCheckReportValidator
         HashSet<string> targetIds = report.Targets
             .Select(target => target.Id)
             .ToHashSet(StringComparer.Ordinal);
-        if (report.Probes.Any(probe => !IsValidProbe(probe, targetIds)))
+        int remainingRestoredAttempts = maximumRestoredAttempts;
+        foreach (BlockCheckReportProbe probe in report.Probes)
         {
-            throw new InvalidDataException("The BlockCheck2 report contains invalid probe evidence.");
+            if (!IsValidProbe(probe, targetIds))
+            {
+                throw new InvalidDataException("The BlockCheck2 report contains invalid probe evidence.");
+            }
+
+            // Other kinds, including preset validation, remain report data only.
+            if (string.Equals(probe.Kind, "baseline", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(probe.Kind, "strategy", StringComparison.OrdinalIgnoreCase))
+            {
+                remainingRestoredAttempts -= probe.AttemptCount;
+                if (remainingRestoredAttempts < 0)
+                {
+                    throw new InvalidDataException(
+                        "The BlockCheck2 report exceeds the total restored probe attempt limit.");
+                }
+            }
         }
         if (report.Profiles.Any(profile => !IsValidProfile(profile, targetIds)))
         {
