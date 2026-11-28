@@ -8,16 +8,23 @@ namespace CDPIUI.AddOns.BlockCheck2.Reporting;
 internal static class BlockCheckReportHostListScope
 {
     private const int MaximumTargetListChecks = 1_000_000;
+    // Leave room for ordinary site lists and keep their combined input within one ConfigShare resource allowance.
+    private const long MaximumInferredSiteListBytes = 32L * 1024L * 1024L;
 
     public static Dictionary<string, IReadOnlyList<string>> BuildByTarget(
         BlockCheckReport report,
-        int maximumTargetListChecks = MaximumTargetListChecks)
+        int maximumTargetListChecks = MaximumTargetListChecks,
+        long maximumSiteListBytes = MaximumInferredSiteListBytes)
     {
         bool inferredTextScope = report.Issues.Any(issue =>
             string.Equals(issue.Code, "REPORT_TEXT_SCOPE_INFERRED", StringComparison.Ordinal));
         if (!inferredTextScope)
         {
             return BuildExplicitScope(report, maximumTargetListChecks);
+        }
+        if (report.Targets.Count == 0)
+        {
+            return new(StringComparer.Ordinal);
         }
 
         // The legacy text export omits profile target IDs. Recover the scope from
@@ -31,10 +38,12 @@ internal static class BlockCheckReportHostListScope
             .ToArray();
         EnsureTargetListBudget((long)report.Targets.Count * paths.Length, maximumTargetListChecks);
 
-        Dictionary<string, HashSet<string>?> domainsByPath = paths.ToDictionary(
-            path => path,
-            TryReadHostList,
-            StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, HashSet<string>?> domainsByPath = new(StringComparer.OrdinalIgnoreCase);
+        long remainingBytes = maximumSiteListBytes;
+        foreach (string path in paths)
+        {
+            domainsByPath.Add(path, TryReadHostList(path, ref remainingBytes));
+        }
 
         return report.Targets.ToDictionary(
             target => target.Id,
@@ -88,18 +97,23 @@ internal static class BlockCheckReportHostListScope
         }
     }
 
-    private static HashSet<string>? TryReadHostList(string path)
+    private static HashSet<string>? TryReadHostList(string path, ref long remainingBytes)
     {
         try
         {
             string fullPath = Path.GetFullPath(path);
-            if (!File.Exists(fullPath))
+            using FileStream input = File.OpenRead(fullPath);
+            long length = input.Length;
+            if (length > remainingBytes)
             {
-                return null;
+                // InvalidDataException propagates to the importer. A missing or unreadable file has no scope.
+                throw new InvalidDataException("The BlockCheck2 report exceeds the inferred site-list byte limit.");
             }
+            remainingBytes -= length;
 
+            using StreamReader reader = new(input);
             HashSet<string> domains = new(StringComparer.OrdinalIgnoreCase);
-            foreach (string source in File.ReadLines(fullPath))
+            while (reader.ReadLine() is { } source)
             {
                 string line = source.Trim().TrimStart('\uFEFF');
                 if (line.Length == 0 || line.StartsWith('#'))
