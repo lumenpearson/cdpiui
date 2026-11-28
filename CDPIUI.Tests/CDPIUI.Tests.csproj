@@ -54,6 +54,7 @@
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ManualTestSession.cs" Link="Presentation\BlockCheck2ManualTestSession.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\IBlockCheck2ManualTestHost.cs" Link="Presentation\IBlockCheck2ManualTestHost.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ReportExport.cs" Link="Presentation\BlockCheck2ReportExport.cs" />
+    <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ReportWindowRequests.cs" Link="Presentation\BlockCheck2ReportWindowRequests.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2SelectedStrategyTest.cs" Link="Presentation\BlockCheck2SelectedStrategyTest.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ReportSummaryPresenter.cs" Link="Presentation\BlockCheck2ReportSummaryPresenter.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2RunCompletionPresenter.cs" Link="Presentation\BlockCheck2RunCompletionPresenter.cs" />
