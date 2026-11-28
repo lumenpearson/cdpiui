@@ -7,7 +7,11 @@ namespace CDPIUI.AddOns.BlockCheck2.Reporting;
 
 internal static partial class BlockCheckTextReportParser
 {
-    public static BlockCheckReport Parse(string text)
+    private const int MaximumProfileTargetChecks = 4_000_000;
+
+    public static BlockCheckReport Parse(
+        string text,
+        int maximumProfileTargetChecks = MaximumProfileTargetChecks)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
         string[] lines = text.Replace("\r\n", "\n", StringComparison.Ordinal)
@@ -40,6 +44,11 @@ internal static partial class BlockCheckTextReportParser
             .Where(target => targetByDisplay.TryAdd(DisplayKey(TargetUrl(target), TargetConnection(target)), target))
             .ToList();
         List<TemporaryProfile> temporaryProfiles = ParseProfiles(lines);
+        if ((long)temporaryProfiles.Count * targets.Count > maximumProfileTargetChecks)
+        {
+            throw new InvalidDataException("The BlockCheck2 text report exceeds the profile target check limit.");
+        }
+
         List<BlockCheckReportProfile> profiles = temporaryProfiles
             .Select(profile => profile.ToReportProfile(targets))
             .ToList();
@@ -404,6 +413,9 @@ internal static partial class BlockCheckTextReportParser
 
         public BlockCheckReportProfile ToReportProfile(IReadOnlyList<BlockCheckReportTarget> targets)
         {
+            HashSet<string>? domains = Domains.Count == 0
+                ? null
+                : Domains.ToHashSet(StringComparer.OrdinalIgnoreCase);
             string[] targetIds = targets
                 .Where(target =>
                     target.IpVersion == IpVersion &&
@@ -415,7 +427,7 @@ internal static partial class BlockCheckTextReportParser
                             : target.Protocol == BlockCheckProtocol.Quic ? "quic" : "tls",
                         Layer7,
                         StringComparison.OrdinalIgnoreCase) &&
-                    (Domains.Count == 0 || Domains.Contains(target.Host, StringComparer.OrdinalIgnoreCase)))
+                    (domains == null || domains.Contains(target.Host)))
                 .Select(target => target.Id)
                 .ToArray();
             return new BlockCheckReportProfile(
