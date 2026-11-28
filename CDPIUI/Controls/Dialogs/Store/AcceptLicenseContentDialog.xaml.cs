@@ -1,25 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
-using System.IO;
-using System.Linq;
-using System.Runtime.InteropServices.WindowsRuntime;
+using System.Diagnostics;
+using CDPIUI.Core.Basic;
+using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.ViewModels;
 using CDPIUI.Core.System;
-using CDPIUI.Helper.LScript;
+using CDPIUI.Helper;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Data;
-using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Navigation;
-using Windows.Foundation;
-using Windows.Foundation.Collections;
-using static CDPIUI.Core.Store.StoreHelper;
-
-// To learn more about WinUI, the WinUI project structure,
-// and more about our project templates, see: http://aka.ms/winui-project-info.
 
 namespace CDPIUI.Controls.Dialogs.Store;
 
@@ -31,23 +19,30 @@ public sealed partial class AcceptLicenseContentDialog : ContentDialog
     {
         InitializeComponent();
         this.DataContext = this;
-
-
     }
 
     private void HyperlinkButton_Click(object sender, RoutedEventArgs e)
     {
-        HyperlinkButton _sender = sender as HyperlinkButton;
-        string url = _sender.Tag.ToString();
-
-        if (url.StartsWith("$OPENINBROWSER"))
+        if (sender is HyperlinkButton { Tag: string target })
         {
-            _ = global::CDPIUI.Helper.UrlOpenHelper.LaunchUrl(LScriptLangHelper.GetArgumentsFromScript(url));
+            _ = StoreLicenseLink.OpenAsync(
+                target, Directories.StoreRepoCacheDirectory, Directories.StoreItemsDirectory,
+                UrlOpenHelper.LaunchUrl, OpenLicenseText);
         }
-        else
+    }
+
+    private static void OpenLicenseText(string path)
+    {
+        try
         {
-            string _url = LScriptLangHelper.ExecuteScriptUnsafe(url);
-            ShellHelper.OpenFileInDefaultApp(_url);
+            // Pass the local license to the known text viewer as a literal file argument.
+            var startInfo = new ProcessStartInfo(ShellHelper.NotepadPath) { UseShellExecute = false };
+            startInfo.ArgumentList.Add(path);
+            using var process = Process.Start(startInfo);
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateErrorLog(nameof(AcceptLicenseContentDialog), ex.ToString());
         }
     }
 }

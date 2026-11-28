@@ -3,7 +3,7 @@ using System.Threading.Tasks;
 
 namespace CDPIUI.Helper;
 
-public static class UrlOpenHelper
+public static partial class UrlOpenHelper
 {
     public const string MainRepoUrl = "https://github.com/Storik4pro/cdpiui";
     public const string LicenseUrl = "https://github.com/Storik4pro/cdpiui/blob/main/LICENSE.txt";
@@ -29,7 +29,7 @@ public static class UrlOpenHelper
     {
         try
         {
-            if (!TryGetWebUri(uri, out Uri webUri))
+            if (!TryGetWebUri(uri, out Uri? webUri))
             {
                 Core.Basic.Logger.Instance.CreateWarningLog(nameof(UrlOpenHelper), $"Refused to open \"{uri}\"");
                 return;
@@ -42,12 +42,6 @@ public static class UrlOpenHelper
         }
     }
 
-    public static bool TryGetWebUri(string uri, out Uri webUri)
-    {
-        return Uri.TryCreate(uri?.Trim(), UriKind.Absolute, out webUri) &&
-            (webUri.Scheme == Uri.UriSchemeHttps || webUri.Scheme == Uri.UriSchemeHttp ||
-             webUri.Scheme == Uri.UriSchemeMailto || webUri.Scheme == "tg");
-    }
     public static async Task LaunchReportUrl()
     {
         try

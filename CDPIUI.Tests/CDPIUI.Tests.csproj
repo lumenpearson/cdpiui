@@ -41,6 +41,8 @@
   <ItemGroup>
     <Compile Include="..\CDPIUI.ElevatedLauncher\LaunchPolicy.cs" Link="Tools\ElevatedLauncher\LaunchPolicy.cs" />
     <Compile Include="..\CDPIUI\Helper\Basic\EmergencyRecovery.cs" Link="UI\EmergencyRecovery.cs" />
+    <Compile Include="..\CDPIUI\Helper\UrlOpenHelper.UriPolicy.cs" Link="UI\UrlOpenHelper.UriPolicy.cs" />
+    <Compile Include="..\CDPIUI\Helper\Items\StoreLicenseLink.cs" Link="UI\StoreLicenseLink.cs" />
     <Compile Include="..\CDPIUI\Helper\Basic\StartupInitialization.cs" Link="UI\StartupInitialization.cs" />
     <Compile Include="..\CDPIUI\ViewModels\LanguageSelectModel.cs" Link="UI\LanguageSelectModel.cs" />
     <Compile Include="..\CDPIUI\Converters\StringToUpperConverter.cs" Link="UI\StringToUpperConverter.cs" />
