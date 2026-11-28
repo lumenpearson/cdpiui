@@ -343,10 +343,24 @@ public partial class ProcessService : IProcessService
     }
     private const int MaxOutputLength = 2 * 1024 * 1024;
 
-    private static void TrimToLimit(StringBuilder buffer)
+    private static void AppendWithRetention(StringBuilder buffer, ReadOnlySpan<char> output)
     {
-        if (buffer.Length > MaxOutputLength)
-            buffer.Remove(0, buffer.Length - MaxOutputLength / 2);
+        if (output.Length > MaxOutputLength - buffer.Length)
+        {
+            const int retainedLength = MaxOutputLength / 2;
+            if (output.Length >= retainedLength)
+            {
+                buffer.Clear();
+                output = output[^retainedLength..];
+            }
+            else
+            {
+                int retainedFromBuffer = retainedLength - output.Length;
+                buffer.Remove(0, buffer.Length - retainedFromBuffer);
+            }
+        }
+
+        buffer.Append(output);
     }
 
     public void ChangeProcName(string name)
@@ -369,11 +383,8 @@ public partial class ProcessService : IProcessService
             string chunk = _pendingEscape + output;
             _pendingEscape = OutputCleanupHelper.TakeIncompleteTail(ref chunk);
             prettyOutput = OutputCleanupHelper.ReplaceSymbols(chunk);
-            _outputDefaultBuffer.Append(output);
-            _outputBuffer.Append(prettyOutput);
-            // A component running with --debug for hours filled memory: only the end is kept.
-            TrimToLimit(_outputDefaultBuffer);
-            TrimToLimit(_outputBuffer);
+            AppendWithRetention(_outputDefaultBuffer, output);
+            AppendWithRetention(_outputBuffer, prettyOutput);
         }
 
         OutputReceived?.Invoke(prettyOutput);
@@ -389,9 +400,9 @@ public partial class ProcessService : IProcessService
         lock (_outputLock)
         {
             ++_outputSequence;
-            _outputDefaultBuffer.Clear().Append(output);
+            AppendWithRetention(_outputDefaultBuffer.Clear(), output);
             _pendingEscape = string.Empty;
-            _outputBuffer.Clear().Append(OutputCleanupHelper.ReplaceSymbols(output));
+            AppendWithRetention(_outputBuffer.Clear(), OutputCleanupHelper.ReplaceSymbols(output));
         }
         OutputReset?.Invoke();
     }
