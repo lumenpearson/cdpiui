@@ -4,14 +4,16 @@ namespace CDPIUI.AddOns.GoodCheck;
 
 /// <summary>
 /// Reads the progress and the strategy results from the GoodCheck log, line by line. A strategy
-/// result spans several lines, so the parser keeps the lines since its first one.
+/// result spans several lines, so the parser keeps the pending counts until the terminator.
 /// </summary>
 internal sealed class GoodCheckOutputParser
 {
     private const string GetProgressRegex = @"Launching '[a-zA-Z]{1,}', strategy (\d{1,})/(\d{1,}): \[(.*?)\]";
-    private const string GetStrategyCountRegex = @"worst result for this strategy: (\d{1,})/(\d{1,})\n{1,}Terminating program\.\.\.";
+    private const string StrategyCountPrefix = "worst result for this strategy:";
+    private const string GetStrategyCountRegex = StrategyCountPrefix + @" (\d+)/(\d+)\z";
+    private const string StrategyTerminator = "Terminating program...";
 
-    private string? _goodStrategyCountString;
+    private Tuple<int, int>? _pendingStrategyCount;
 
     public GoodCheckOutputLine Parse(string output)
     {
@@ -28,30 +30,25 @@ internal sealed class GoodCheckOutputParser
 
         bool hasNoSuccesses = output.Contains("This strategy has no successes");
 
-        if (output.Contains("worst result for this strategy:"))
-        {
-            _goodStrategyCountString = output;
-        }
-
         Tuple<int, int>? strategyResult = null;
-        if (!string.IsNullOrEmpty(_goodStrategyCountString))
+        if (output.Contains(StrategyCountPrefix, StringComparison.Ordinal))
         {
-            _goodStrategyCountString += $"\n{output}";
-            Match resultMatch = Regex.Match(_goodStrategyCountString, GetStrategyCountRegex);
-            if (resultMatch.Success)
+            _pendingStrategyCount = null;
+            Match count = Regex.Match(output, GetStrategyCountRegex);
+            if (count.Success)
             {
-                string current = resultMatch.Groups[1].Value;
-                string all = resultMatch.Groups[2].Value;
-
-                int currentInt = 0;
-                int allInt = 1;
-
-                int.TryParse(current, out currentInt);
-                int.TryParse(all, out allInt);
-
-                strategyResult = Tuple.Create(currentInt, allInt);
-                _goodStrategyCountString = null;
+                int.TryParse(count.Groups[1].Value, out int current);
+                int.TryParse(count.Groups[2].Value, out int all);
+                _pendingStrategyCount = Tuple.Create(current, all);
             }
+        }
+        else if (output.Length > 0)
+        {
+            // Only empty lines can separate the summary and its terminator.
+            if (output.StartsWith(StrategyTerminator, StringComparison.Ordinal))
+                strategyResult = _pendingStrategyCount;
+
+            _pendingStrategyCount = null;
         }
 
         return new GoodCheckOutputLine(progress, hasNoSuccesses, strategyResult);
