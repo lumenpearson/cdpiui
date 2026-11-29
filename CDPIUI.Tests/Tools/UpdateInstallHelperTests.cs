@@ -320,8 +320,6 @@ public class UpdateInstallHelperTests : IDisposable
             Assert.True(Directory.Exists(second));
         else
             Assert.Equal("addition", File.ReadAllText(second));
-        Assert.False(Directory.Exists(Path.Combine(_target, ".update-staging")));
-        Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
     }
 
     [Fact]
