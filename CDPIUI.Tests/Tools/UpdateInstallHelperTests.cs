@@ -304,15 +304,12 @@ public class UpdateInstallHelperTests : IDisposable
         WriteArchive(("CDPIUI/first.txt", "replacement"), ("CDPIUI/second.txt", "addition"));
 
         var helper = CreateHelper();
+        List<string> staged = await helper.StageAsync();
         var markerDuringApply = new List<bool>();
-        helper.InstallationStateChanged = state =>
-        {
-            if (state == InstallState.Copy)
-                helper.ProgressChanged = _ => markerDuringApply.Add(File.Exists(ApplyMarker));
-        };
+        helper.ProgressChanged = _ => markerDuringApply.Add(File.Exists(ApplyMarker));
 
-        // The fixture has no application executable, so the normal launch branch starts no process.
-        await helper.RunInstallAsync(() => true);
+        // The file apply seam covers marker completion without initializing WinForms.
+        Assert.Equal(!rollBack, helper.ApplyStaged(staged));
 
         Assert.NotEmpty(markerDuringApply);
         Assert.All(markerDuringApply, present => Assert.True(present));
