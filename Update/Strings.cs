@@ -20,6 +20,7 @@ internal static class Strings
     public static string ErrorMessage => ReswLocalizer.Get("Update", nameof(ErrorMessage), Language);
     public static string RecoveryRequired => ReswLocalizer.Get("Update", nameof(RecoveryRequired), Language);
     public static string UpdateAlreadyRunning => ReswLocalizer.Get("Update", nameof(UpdateAlreadyRunning), Language);
+    public static string UnsafeUpdatePath => ReswLocalizer.Get("Update", nameof(UnsafeUpdatePath), Language);
     public static string StartedWithoutArgumentsTitle => ReswLocalizer.Get("Update", nameof(StartedWithoutArgumentsTitle), Language);
     public static string StartedWithoutArgumentsMessage => ReswLocalizer.Get("Update", nameof(StartedWithoutArgumentsMessage), Language);
 }

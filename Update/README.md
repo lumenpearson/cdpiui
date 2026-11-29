@@ -48,7 +48,7 @@ The project has no manifest of its own. The .NET SDK embeds the default manifest
 
 `Update/InstallHelper.cs` contains all the logic. The procedure starts when the window opens. The tool holds a named lock for the normalized installation path until the file operation finishes. If an update already holds that lock, a second invocation stops.
 
-Before stopping the application, the tool checks `<install>\.update-backup`. A nonempty backup or a backup path the tool cannot inspect stops the new update. The message shows the recovery path. The tool leaves the backup, staging folder and installed files in place.
+Before stopping the application, the tool checks `<install>\.update-backup`. A nonempty backup or a backup path the tool cannot inspect stops the new update. The message shows the recovery path. The tool leaves the backup, staging folder and installed files in place. The tool also checks the existing staging tree before stopping the application.
 
 1. **Stop the application.**
    - The tool sets the `Global\CDPIUI_TrayShutdown` event. The tray then exits as from its menu: it stops the components and restores the proxy settings.
@@ -56,7 +56,7 @@ Before stopping the application, the tool checks `<install>\.update-backup`. A n
    - The tool stops all remaining `goodbyeDPI`, `CDPIUI` and `CDPIUI_TrayIcon` processes (`Process.Kill`).
    - The tool waits a maximum of 10 s for each process name. If a process continues to run, the tool does not change files.
 2. **Stage the files.**
-   - The tool deletes the old `<install>\.update-staging` folder.
+   - The tool checks the selected installation and staging paths for links. It checks the old `<install>\.update-staging` tree before removing it. If the old staging tree cannot be removed, staging stops.
    - Before it extracts a file, the tool checks the archive limits of the tray (`ArchivePaths.EnsureWithinLimits`): a maximum of 20000 entries, a maximum of 1 GiB of data and a maximum compression ratio of 200 for an entry of 1 MiB or more. If the archive is not within the limits, the tool stops the update. The tray does this check before it starts the tool. The tool does it again, because a package can reach the tool in a different way.
    - The tool extracts the package into a new `.update-staging` folder.
    - The tool stops the update if an entry gives more data than its header says (`ArchivePaths.ExtractToFileBounded`).
@@ -66,11 +66,11 @@ Before stopping the application, the tool checks `<install>\.update-backup`. A n
    - The tool stops the update if an entry has a rooted path, a `:`, or a path outside the target folder.
    - The tool stops the update if the archive contains no files.
 3. **Apply the files.**
-   - The tool moves each staged file into the installation folder.
+   - The tool checks every target, staging and backup path before the first move. It checks each set again before moving the corresponding file into the installation folder.
    - Before this, the tool moves the existing file to the same relative path in `<install>\.update-backup`.
    - The tool does not remove installed files. A patch is differential: it contains only the files that changed. Thus a file that is not in the patch stays in the installation folder.
 4. **Roll back after a failure.**
-   - If a move fails, the tool restores the applied files from the backup folder in reverse sequence.
+   - If a move fails, the tool checks the recovery paths and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
    - If the restore is incomplete, the status becomes `NoOldVersion`.
    - In that case, an error message tells the user to install the application again. The tool keeps the backup folder for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.

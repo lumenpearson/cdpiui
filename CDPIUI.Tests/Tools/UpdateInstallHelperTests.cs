@@ -269,6 +269,65 @@ public class UpdateInstallHelperTests : IDisposable
     }
 
     [Fact]
+    public async Task StagingResetFailureKeepsPreviouslyStagedFiles()
+    {
+        // Only Windows holds the file against deletion through this sharing mode.
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        WriteArchive(("CDPIUI/new.txt", "new stage"));
+        string prior = Staged("prior.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(prior)!);
+        File.WriteAllText(prior, "prior stage");
+        using var held = File.OpenRead(prior);
+
+        Assert.Null(await CreateHelper().StageAsync());
+
+        Assert.Equal("prior stage", File.ReadAllText(prior));
+        Assert.False(File.Exists(Staged("new.txt")));
+    }
+
+    [Fact]
+    public async Task ApplyChecksAllPathsBeforeChangingAnOrdinaryFile()
+    {
+        string path = Path.Combine(_target, "report.txt");
+        File.WriteAllText(path, "old report");
+        WriteArchive(("CDPIUI/report.txt", "new report"));
+        var helper = CreateHelper();
+        List<string> staged = await helper.StageAsync();
+        staged.Add(_target);
+
+        Assert.False(helper.ApplyStaged(staged));
+
+        Assert.Equal("old report", File.ReadAllText(path));
+        Assert.Equal("new report", File.ReadAllText(Staged("report.txt")));
+        Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
+    }
+
+    [Fact]
+    public async Task RollbackKeepsTheCurrentFileWhenItsBackupIsUnavailable()
+    {
+        string first = Path.Combine(_target, "a.txt");
+        File.WriteAllText(first, "old a");
+        WriteArchive(("CDPIUI/a.txt", "new a"), ("CDPIUI/b.txt", "new b"));
+        var helper = CreateHelper();
+        List<string> staged = await helper.StageAsync();
+        File.Move(Staged("b.txt"), Path.Combine(_root, "unused-staged.txt"));
+        string retainedBackup = Path.Combine(_root, "retained-a.txt");
+        helper.CurrentFileChanged = change =>
+        {
+            if (change == "Copying b.txt")
+                File.Move(Path.Combine(_target, ".update-backup", "a.txt"), retainedBackup);
+        };
+
+        Assert.False(helper.ApplyStaged(staged));
+
+        Assert.Equal(InstallError.NoOldVersion, helper.FinishStatus);
+        Assert.Equal("new a", File.ReadAllText(first));
+        Assert.Equal("old a", File.ReadAllText(retainedBackup));
+    }
+
+    [Fact]
     public async Task FailedApplyRestoresThePreviousFiles()
     {
         File.WriteAllText(Path.Combine(_target, "a.txt"), "old a");

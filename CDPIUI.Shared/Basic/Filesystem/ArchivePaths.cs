@@ -101,12 +101,24 @@ static class ArchivePaths
         string? current = Path.GetFullPath(destination);
         while (current != null && current.Length >= fullRoot.Length)
         {
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+            if (ReadExistingAttributes(current) is FileAttributes attributes &&
+                (attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"\"{current}\" is a link; the archive is not extracted through links.");
             if (string.Equals(current, fullRoot, StringComparison.OrdinalIgnoreCase))
                 break;
             current = Path.GetDirectoryName(current);
+        }
+    }
+
+    internal static FileAttributes? ReadExistingAttributes(string path)
+    {
+        try
+        {
+            return File.GetAttributes(path);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
         }
     }
 }

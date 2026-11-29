@@ -34,6 +34,7 @@ public class InstallHelper
     private string _targetFolder;
     private string _targetExecutable;
     private bool _ownsBackup;
+    private bool _ownsStaging;
     private readonly List<string> _skipFiles = new List<string> { "Update.exe", "catalog.cat" };
 
     public Action<InstallState> InstallationStateChanged;
@@ -53,6 +54,7 @@ public class InstallHelper
         _targetFolder = targetFolder;
         _targetExecutable = targetExecutable;
         _ownsBackup = false;
+        _ownsStaging = false;
         FinishStatus = InstallError.None;
     }
 
@@ -114,7 +116,7 @@ public class InstallHelper
     internal async Task RunInstallAsync(Func<bool> stopApplication)
     {
         InstallationStateChanged?.Invoke(InstallState.Prepare);
-        if (!CheckBackup())
+        if (!CheckWorkingPaths(inspectStaging: true))
         {
             InstallationStateChanged?.Invoke(InstallState.Error);
             return;
@@ -134,7 +136,7 @@ public class InstallHelper
             applied = ApplyStaged(stagedFiles);
         }
 
-        if (FinishStatus == InstallError.RecoveryRequired)
+        if (FinishStatus is InstallError.RecoveryRequired or InstallError.UnsafeUpdatePath)
         {
             InstallationStateChanged?.Invoke(InstallState.Error);
             return;
@@ -189,12 +191,54 @@ public class InstallHelper
     // update) deleted files that an earlier patch had brought and this one did not change.
     private string ObsoleteManifestPath => Path.Combine(_targetFolder, ".update-manifest");
 
+    private sealed class UnsafeUpdatePathException(string path, Exception inner = null)
+        : IOException($"Cannot use the update path {path}.", inner)
+    {
+        public string UpdatePath { get; } = path;
+    }
+
+    private void EnsureUpdatePath(string path)
+    {
+        try
+        {
+            ArchivePaths.EnsureNoReparsePoints(_targetFolder, path);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            throw new UnsafeUpdatePathException(path, exception);
+        }
+    }
+
+    private void ReportUnsafePath(UnsafeUpdatePathException exception)
+    {
+        FinishStatus = InstallError.UnsafeUpdatePath;
+        Log(exception.ToString());
+        ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.UnsafeUpdatePath, exception.UpdatePath));
+    }
+
+    private bool CheckWorkingPaths(bool inspectStaging = false)
+    {
+        try
+        {
+            // This check includes the selected installation root.
+            EnsureUpdatePath(StagingFolder);
+            if (inspectStaging)
+                InspectWorkingDirectory(StagingFolder);
+            return CheckBackup();
+        }
+        catch (UnsafeUpdatePathException exception)
+        {
+            ReportUnsafePath(exception);
+            return false;
+        }
+    }
+
     private bool CheckBackup()
     {
         string backup = Path.GetFullPath(BackupFolder);
         try
         {
-            FileAttributes? attributes = ReadBackupAttributes(backup);
+            FileAttributes? attributes = ArchivePaths.ReadExistingAttributes(backup);
             if (attributes is null
                 || ((attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory
                     && !Directory.EnumerateFileSystemEntries(backup).Any()))
@@ -211,25 +255,13 @@ public class InstallHelper
         return false;
     }
 
-    private static FileAttributes? ReadBackupAttributes(string backup)
-    {
-        try
-        {
-            return File.GetAttributes(backup);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-    }
-
     /// <summary>
     /// Extracts the update into the staging folder without touching the installed files.
     /// </summary>
     /// <returns>Relative paths of the staged files, or null if the update cannot be applied</returns>
     internal async Task<List<string>> StageAsync()
     {
-        if (!CheckBackup())
+        if (!CheckWorkingPaths())
             return null;
 
         try
@@ -243,8 +275,9 @@ public class InstallHelper
             if (!Directory.Exists(_targetFolder))
                 Directory.CreateDirectory(_targetFolder);
 
-            DeleteDirectory(StagingFolder);
+            DeleteWorkingDirectory(StagingFolder);
             Directory.CreateDirectory(StagingFolder);
+            _ownsStaging = true;
 
             using (var zip = ZipFile.OpenRead(_archiveFilePath))
             {
@@ -287,7 +320,8 @@ public class InstallHelper
                     }
 
                     CurrentFileChanged?.Invoke($"Extracting {relativePath}");
-                    await ExtractEntryAsync(entry, stagedPath);
+                    EnsureUpdatePath(destPath);
+                    await Task.Run(() => ExtractEntry(entry, stagedPath));
 
                     if (stagedSet.Add(relativePath))
                         staged.Add(relativePath);
@@ -296,6 +330,11 @@ public class InstallHelper
 
                 return staged;
             }
+        }
+        catch (UnsafeUpdatePathException exception)
+        {
+            ReportUnsafePath(exception);
+            return null;
         }
         catch (UnauthorizedAccessException uaEx)
         {
@@ -323,11 +362,12 @@ public class InstallHelper
             .ToList();
     }
 
-    private static Task ExtractEntryAsync(ZipArchiveEntry entry, string stagedPath)
+    private void ExtractEntry(ZipArchiveEntry entry, string stagedPath)
     {
+        EnsureUpdatePath(stagedPath);
         Directory.CreateDirectory(Path.GetDirectoryName(stagedPath));
         // An entry that gives more data than its header says stops the update, as in the tray.
-        return Task.Run(() => ArchivePaths.ExtractToFileBounded(entry, stagedPath));
+        ArchivePaths.ExtractToFileBounded(entry, stagedPath);
     }
 
     /// <summary>
@@ -344,22 +384,21 @@ public class InstallHelper
     /// </summary>
     internal bool ApplyStaged(List<string> stagedFiles)
     {
-        if (!CheckBackup())
+        if (!CheckWorkingPaths())
             return false;
 
         // Relative path and whether an installed file was moved to the backup folder.
         var applied = new List<KeyValuePair<string, bool>>();
         try
         {
+            foreach (string path in stagedFiles)
+                GetApplyPaths(path);
+
             for (int i = 0; i < stagedFiles.Count; i++)
             {
                 string relativePath = stagedFiles[i];
-                string destPath, stagedPath, backupPath;
-                TryGetDestination(_targetFolder, relativePath, out destPath);
-                TryGetDestination(StagingFolder, relativePath, out stagedPath);
-                TryGetDestination(BackupFolder, relativePath, out backupPath);
-
                 CurrentFileChanged?.Invoke($"Copying {relativePath}");
+                var (destPath, stagedPath, backupPath) = GetApplyPaths(relativePath);
                 Directory.CreateDirectory(Path.GetDirectoryName(destPath));
 
                 bool backedUp = false;
@@ -387,11 +426,25 @@ public class InstallHelper
             if (!Rollback(applied))
             {
                 FinishStatus = InstallError.NoOldVersion;
-                ErrorOccurred?.Invoke(FinishStatus, ex.Message);
+                ErrorOccurred?.Invoke(FinishStatus, ex.Message + Environment.NewLine + Path.GetFullPath(BackupFolder));
             }
+            else if (ex is UnsafeUpdatePathException unsafePath)
+                ReportUnsafePath(unsafePath);
             return false;
         }
     }
+
+    private string GetCheckedDestination(string root, string relativePath)
+    {
+        string path = ArchivePaths.GetDestinationOrThrow(root, relativePath);
+        EnsureUpdatePath(path);
+        return path;
+    }
+
+    private (string Destination, string Staged, string Backup) GetApplyPaths(string relativePath) =>
+        (GetCheckedDestination(_targetFolder, relativePath),
+         GetCheckedDestination(StagingFolder, relativePath),
+         GetCheckedDestination(BackupFolder, relativePath));
 
     private bool Rollback(List<KeyValuePair<string, bool>> applied)
     {
@@ -399,18 +452,16 @@ public class InstallHelper
         for (int i = applied.Count - 1; i >= 0; i--)
         {
             string relativePath = applied[i].Key;
-            string destPath, backupPath;
-            TryGetDestination(_targetFolder, relativePath, out destPath);
-            TryGetDestination(BackupFolder, relativePath, out backupPath);
             try
             {
-                if (File.Exists(destPath))
-                    File.Delete(destPath);
-
+                string destPath = GetCheckedDestination(_targetFolder, relativePath);
                 if (applied[i].Value)
                 {
-                    File.Move(backupPath, destPath);
+                    string backupPath = GetCheckedDestination(BackupFolder, relativePath);
+                    File.Move(backupPath, destPath, overwrite: true);
                 }
+                else if (File.Exists(destPath))
+                    File.Delete(destPath);
                 CurrentFileChanged?.Invoke($"Restored {relativePath}");
             }
             catch (Exception ex)
@@ -429,9 +480,11 @@ public class InstallHelper
         // Remove only the backup used by this apply or its completed rollback.
         if (_ownsBackup && FinishStatus != InstallError.NoOldVersion)
             DeleteDirectory(BackupFolder);
-        DeleteDirectory(StagingFolder);
+        if (_ownsStaging)
+            DeleteDirectory(StagingFolder);
         try
         {
+            EnsureUpdatePath(ObsoleteManifestPath);
             if (File.Exists(ObsoleteManifestPath))
                 File.Delete(ObsoleteManifestPath);
         }
@@ -445,12 +498,49 @@ public class InstallHelper
     {
         try
         {
-            if (Directory.Exists(path))
-                Directory.Delete(path, true);
+            DeleteWorkingDirectory(path);
         }
         catch (Exception ex)
         {
             Log($"Failed to delete {path}: {ex.Message}");
+        }
+    }
+
+    private void DeleteWorkingDirectory(string path)
+    {
+        EnsureUpdatePath(path);
+        if (InspectWorkingDirectory(path))
+            Directory.Delete(path, true);
+    }
+
+    private static bool InspectWorkingDirectory(string path)
+    {
+        try
+        {
+            if (ArchivePaths.ReadExistingAttributes(path) is not FileAttributes rootAttributes)
+                return false;
+            if ((rootAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new UnsafeUpdatePathException(path);
+
+            var pending = new Stack<string>();
+            pending.Push(path);
+            while (pending.TryPop(out string directory))
+            {
+                foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    FileAttributes attributes = File.GetAttributes(entry);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new UnsafeUpdatePathException(entry);
+                    if ((attributes & FileAttributes.Directory) != 0)
+                        pending.Push(entry);
+                }
+            }
+            return true;
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException ||
+            (exception is IOException && exception is not UnsafeUpdatePathException))
+        {
+            throw new UnsafeUpdatePathException(path, exception);
         }
     }
 
@@ -496,20 +586,9 @@ public class InstallHelper
 
     internal static bool TryGetDestination(string root, string relativePath, out string destination)
     {
-        destination = null;
-        if (string.IsNullOrEmpty(relativePath) || Path.IsPathRooted(relativePath) || relativePath.IndexOf(':') >= 0)
-            return false;
-
-        string fullRoot = Path.GetFullPath(root);
-        if (!fullRoot.EndsWith(Path.DirectorySeparatorChar.ToString()))
-            fullRoot += Path.DirectorySeparatorChar;
-
-        string fullPath = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
-        if (!fullPath.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        destination = fullPath;
-        return true;
+        bool valid = ArchivePaths.TryGetDestination(root, relativePath, out string resolved);
+        destination = valid ? resolved : null;
+        return valid;
     }
 
     private static void Log(string text) => UpdateLog.Write(text);

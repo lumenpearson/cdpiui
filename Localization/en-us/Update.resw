@@ -49,6 +49,9 @@ ERROR CODE: {0}</value>
   <data name="UpdateAlreadyRunning" xml:space="preserve">
     <value>An update is already in progress for this installation.</value>
   </data>
+  <data name="UnsafeUpdatePath" xml:space="preserve">
+    <value>The update stopped because it cannot safely use this path. {0}</value>
+  </data>
   <data name="StartedWithoutArgumentsTitle" xml:space="preserve">
     <value>CDPI UI Update</value>
   </data>
