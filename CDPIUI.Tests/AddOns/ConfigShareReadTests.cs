@@ -199,6 +199,49 @@ public sealed class ConfigShareReadTests : IDisposable
         Assert.True(!File.Exists(second) || new FileInfo(second).Length <= 5);
     }
 
+    [Fact]
+    public async Task CanceledPreviewDoesNotOpenItsSource()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        string missingArchive = Path.Combine(_directory, "not-created.cdpiconfig");
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new ConfigShareService().ReadAsync(missingArchive, cancellation.Token));
+
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+        Assert.False(File.Exists(missingArchive));
+    }
+
+    [Fact]
+    public void CancellationStopsEntryReadingBetweenOrdinaryChunks()
+    {
+        using var cancellation = new CancellationTokenSource();
+        byte[] bytes = Encoding.UTF8.GetBytes("ordinary resource text");
+        using var input = new CancelAfterFirstReadStream(bytes, cancellation);
+
+        var exception = Assert.Throws<OperationCanceledException>(() =>
+            ConfigShareService.ReadEntryContents(input, bytes.Length, cancellation.Token));
+
+        Assert.Equal(cancellation.Token, exception.CancellationToken);
+        Assert.Equal(1, input.ReadCalls);
+        Assert.Equal(3L, input.Position);
+    }
+
+    private sealed class CancelAfterFirstReadStream(byte[] bytes, CancellationTokenSource cancellation)
+        : MemoryStream(bytes)
+    {
+        internal int ReadCalls { get; private set; }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int count = base.Read(buffer[..Math.Min(buffer.Length, 3)]);
+            ReadCalls++;
+            cancellation.Cancel();
+            return count;
+        }
+    }
+
     private static void AssertRejected(string archivePath, string code)
     {
         var exception = Assert.Throws<ConfigShareException>(() => new ConfigShareService().Read(archivePath));

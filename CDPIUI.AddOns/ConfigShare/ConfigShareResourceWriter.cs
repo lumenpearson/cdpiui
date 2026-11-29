@@ -31,9 +31,11 @@ internal sealed class ConfigShareResourceWriter(
         File.Copy(source, destination, overwrite: false);
     }
 
-    internal void Rewrite(string source, string destination)
+    internal void Rewrite(string source, string destination, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string text = ReadSource(source);
+        cancellationToken.ThrowIfCancellationRequested();
         using var output = File.Create(destination);
         long limit = RemainingBytes;
         long bytesWritten = 0;
@@ -49,6 +51,7 @@ internal sealed class ConfigShareResourceWriter(
             var searchTime = Stopwatch.StartNew();
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 bool found = matches.MoveNext();
                 searchTime.Stop();
                 // The enumerator restarts the regex timeout for each search. Also bound their sum.
@@ -72,6 +75,7 @@ internal sealed class ConfigShareResourceWriter(
             bool completed;
             do
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 encoder.Convert(value, buffer, flush, out int charsUsed, out int bytesUsed, out completed);
                 if (bytesUsed > limit - bytesWritten)
                     throw OutputTooLarge();

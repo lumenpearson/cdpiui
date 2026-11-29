@@ -41,6 +41,8 @@ The limits agree with the content of a preset. A site list or an IP set is usual
 
 Preview and installation also apply the 32 MiB and 64 MiB limits to their resource files after reference replacement. Unchanged resources count toward the total. The writer encodes each rewritten resource as UTF-8 without a byte order mark, using a fixed output buffer. If the output exceeds a limit, ConfigShare reports `SHARE_TOO_LARGE` and attempts to remove the folders for the failed operation.
 
+Closing the preview while it loads requests cancellation. The reader checks for cancellation between resource blocks and preparation steps. It closes its streams and attempts to remove the temporary preview files before the window closes.
+
 Before the installation, the reader checks:
 
 - the format version (only `1`);

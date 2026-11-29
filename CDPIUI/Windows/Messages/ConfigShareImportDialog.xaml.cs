@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using CDPIUI.AddOns.ConfigShare;
@@ -22,6 +23,8 @@ public sealed partial class ConfigShareImportDialog : TemplateWindow
 {
     private readonly ConfigShareService _service = new();
     private ConfigSharePackage _package;
+    private CancellationTokenSource _readingCancellation;
+    private bool _closeAfterReading;
     private bool _busy;
     private bool _closed;
     private bool _initialized;
@@ -48,11 +51,30 @@ public sealed partial class ConfigShareImportDialog : TemplateWindow
         ProgressText.Text = _localizer.GetLocalizedString("ConfigShareReading");
 
         DestinationCombo.SelectionChanged += (_, _) => UpdateDestination();
-        Closed += (_, _) => { _closed = true; if (!_busy) _package?.Dispose(); };
+        Closed += OnClosed;
         AppWindow.Closing += (_, args) => args.Cancel = _busy;
         Activated += OnFirstActivated;
 
         _initialized = true;
+    }
+
+    private void OnClosed(object sender, WindowEventArgs args)
+    {
+        if (_readingCancellation != null)
+        {
+            // Keep this window tracked until the read releases its temporary files.
+            args.Handled = true;
+            if (!_closeAfterReading)
+            {
+                _closeAfterReading = true;
+                _readingCancellation.Cancel();
+            }
+            return;
+        }
+
+        _closed = true;
+        if (!_busy)
+            _package?.Dispose();
     }
 
     public void ConfigureForDragDrop(Window owner)
@@ -78,13 +100,15 @@ public sealed partial class ConfigShareImportDialog : TemplateWindow
 
     public async Task SetFileAsync(string path)
     {
-        if (_package != null)
+        if (_closed || _package != null || _readingCancellation != null)
             return;
         SourcePath.Text = string.Format(_localizer.GetLocalizedString("Source"), path);
+        var cancellation = new CancellationTokenSource();
+        _readingCancellation = cancellation;
         try
         {
-            var loaded = await _service.ReadAsync(path);
-            if (_closed)
+            var loaded = await _service.ReadAsync(path, cancellation.Token);
+            if (_closed || _closeAfterReading)
             { loaded.Dispose(); return; }
             _package = loaded;
             PresetName.Text = string.Format(_localizer.GetLocalizedString("StoreSmallAddItemName"), _package.Manifest.Name);
@@ -115,13 +139,23 @@ public sealed partial class ConfigShareImportDialog : TemplateWindow
             UpdateDestination();
             ProgressPanel.Visibility = Visibility.Collapsed;
         }
-        catch (Exception exception) { if (!_closed) ShowError(exception); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception exception) { if (!_closed && !_closeAfterReading) ShowError(exception); }
         finally
         {
-            if (!_closed)
+            _readingCancellation = null;
+            cancellation.Dispose();
+            if (_closeAfterReading && !_closed)
             {
-                ProgressPanel.Visibility = Visibility.Collapsed;
+                // Cancellation can complete as the first Closed handler is still running.
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!_closed)
+                        Close();
+                });
             }
+            else if (!_closed)
+                ProgressPanel.Visibility = Visibility.Collapsed;
         }
     }
 
