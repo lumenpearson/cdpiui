@@ -4,8 +4,10 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace CDPIUI.Shared.Security;
@@ -43,11 +45,19 @@ public static class CatalogVerifier
         if (!File.Exists(catalogFile))
             return CatalogVerification.NoSignature;
 
-        CatalogVerification signature = VerifySignature(File.ReadAllBytes(catalogFile), trustedThumbprints);
+        string catalogPath = Path.GetFullPath(catalogFile);
+        // The membership check opens the catalog by name. Keep the name and bytes stable
+        // from the signature read through that check.
+        using var parents = ExecutableLease.CreateEmpty();
+        using FileStream input = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            ? parents.OpenReadWithHeldParents(catalogPath)
+            : File.OpenRead(catalogPath);
+        using var bytes = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
+        CatalogVerification signature = VerifySignature(bytes.ReadBytes(checked((int)input.Length)), trustedThumbprints);
         if (signature != CatalogVerification.Success)
             return signature;
 
-        return await VerifyFilesAsync(catalogFile, directory, filesToSkip ?? Enumerable.Empty<string>())
+        return await VerifyFilesAsync(catalogPath, directory, filesToSkip ?? Enumerable.Empty<string>())
             ? CatalogVerification.Success
             : CatalogVerification.FilesDoNotMatch;
     }
@@ -116,7 +126,9 @@ public static class CatalogVerifier
         startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-Command");
         startInfo.ArgumentList.Add(
-            "(Test-FileCatalog -CatalogFilePath $env:CDPIUI_CATALOG -Path $env:CDPIUI_CATALOG_DIRECTORY -FilesToSkip ($env:CDPIUI_CATALOG_SKIP -split '\\|')).ToString()");
+            "(Microsoft.PowerShell.Security\\Test-FileCatalog -CatalogFilePath $env:CDPIUI_CATALOG -Path $env:CDPIUI_CATALOG_DIRECTORY -FilesToSkip ($env:CDPIUI_CATALOG_SKIP -split '\\|')).ToString()");
+        // Use modules from the Windows PowerShell installation that runs this command.
+        startInfo.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(powershell)!, "Modules");
         startInfo.Environment["CDPIUI_CATALOG"] = Path.GetFullPath(catalogFile);
         startInfo.Environment["CDPIUI_CATALOG_DIRECTORY"] = Path.GetFullPath(directory);
         // A file name cannot contain "|". Wildcard characters in names are escaped, because
