@@ -211,14 +211,7 @@ public sealed class ExecutableLease : IDisposable
                 throw new UnauthorizedAccessException($"{directory} is a link.");
         }
 
-        if (File.Exists(fullPath))
-        {
-            if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
-                throw new UnauthorizedAccessException($"{fullPath} is a link.");
-            using var file = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (NativeMethods.GetLinkCount(file.SafeFileHandle) > 1)
-                throw new UnauthorizedAccessException($"{fullPath} has more than one name (hard link).");
-        }
+        NativeMethods.ValidateExistingWriteTarget(fullPath);
     }
 
     public static string HashText(string text)
@@ -283,10 +276,15 @@ public sealed class ExecutableLease : IDisposable
         // A handle with attribute access only is exempt from share checks: without data access
         // (listing the folder) its share mode would not stop a rename.
         private const uint FileListDirectory = 0x0001;
+        private const uint GenericRead = 0x80000000;
         private const uint FileShareRead = 0x00000001;
+        private const uint FileShareWrite = 0x00000002;
+        private const uint FileShareDelete = 0x00000004;
+        private const int FileNotFound = 2;
         private const uint OpenExisting = 3;
         private const uint FileFlagBackupSemantics = 0x02000000;
         private const uint FileFlagOpenReparsePoint = 0x00200000;
+        private const uint FileAttributeDirectory = 0x00000010;
         private const uint FileAttributeReparsePoint = 0x00000400;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -317,7 +315,40 @@ public sealed class ExecutableLease : IDisposable
         public static bool IsReparsePoint(SafeFileHandle handle) =>
             (GetInformation(handle).FileAttributes & FileAttributeReparsePoint) != 0;
 
-        public static uint GetLinkCount(SafeFileHandle handle) => GetInformation(handle).NumberOfLinks;
+        public static void ValidateExistingWriteTarget(string path)
+        {
+            // Inspect the selected name itself. The same open supplies its attributes and link count.
+            using SafeFileHandle handle = CreateFileW(
+                ExtendLongPath(path), GenericRead, FileShareRead | FileShareWrite | FileShareDelete,
+                IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                // Only a missing file is an ordinary future output under the already held parent.
+                if (Marshal.GetLastWin32Error() == FileNotFound)
+                    return;
+
+                throw new IOException($"Cannot inspect the output file {path}.", Marshal.GetHRForLastWin32Error());
+            }
+
+            ByHandleFileInformation information = GetInformation(handle);
+            if ((information.FileAttributes & FileAttributeReparsePoint) != 0)
+                throw new UnauthorizedAccessException($"{path} is a link.");
+            if ((information.FileAttributes & FileAttributeDirectory) != 0)
+                throw new IOException($"The output path {path} is a directory.");
+            if (information.NumberOfLinks > 1)
+                throw new UnauthorizedAccessException($"{path} has more than one name (hard link).");
+        }
+
+        private static string ExtendLongPath(string path)
+        {
+            if (path.Length < 260 ||
+                path.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                path.StartsWith(@"\??\", StringComparison.Ordinal) ||
+                path.StartsWith(@"\\.\", StringComparison.Ordinal))
+                return path;
+
+            return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+        }
 
         private static ByHandleFileInformation GetInformation(SafeFileHandle handle)
         {
