@@ -12,13 +12,19 @@ internal static class LocalPackPreviewIcon
     internal static string? GetPackImagePath(string packDirectory, string? icon)
     {
         string? relativePath = GetArgument(icon, "$DYNAMICIMAGE(")?.Replace('\\', '/');
-        if (relativePath is null || relativePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
-            !IsImage(relativePath) || !ArchivePaths.TryGetDestination(packDirectory, relativePath, out string path))
+        if (relativePath is null || relativePath.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || !IsImage(relativePath))
         {
             return null;
         }
 
-        return path;
+        try
+        {
+            return ArchivePaths.TryGetDestination(packDirectory, relativePath, out string path) ? path : null;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
     }
 
     internal static string GetBundledImageUri(string? icon)
@@ -29,7 +35,7 @@ internal static class LocalPackPreviewIcon
         if (relativePath is null || !IsImage(relativePath))
             return DefaultUri;
 
-        string[] segments = relativePath.Replace('\\', '/').Split('/');
+        string[] segments = relativePath.Replace('\\', '/').Split('/').Where(segment => segment != ".").ToArray();
         if (segments.Any(segment =>
             segment.Length == 0 || segment.EndsWith('.') || segment.EndsWith(' ') ||
             segment.Any(character => !char.IsLetterOrDigit(character) && character is not ('.' or '_' or '-' or ' '))))

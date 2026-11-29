@@ -30,6 +30,7 @@ public class LocalPackPreviewIconTests
 
     [Theory]
     [InlineData("$STATICIMAGE(Store/Files/Pack.ico)")]
+    [InlineData("$STATICIMAGE(./Store/Files/Pack.ico)")]
     [InlineData("ms-appx:///Assets/Store/Files/Pack.ico")]
     public void BundledPackImageKeepsItsAssetUri(string icon)
     {
