@@ -64,7 +64,7 @@ GUI не запускает компоненты. GUI отправляет за�
 |---|---|
 | Запустить модульные тесты | `dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj` |
 | Проверить шрифты подписей на настоящих Windows Forms-контролах в Windows | `dotnet test CDPIUI.TrayIcon.Tests/CDPIUI.TrayIcon.Tests.csproj -c Release -p:Platform=x64` |
-| Запустить модульные тесты в Linux или macOS | `dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj -p:EnableWindowsTargeting=true` |
+| Запустить переносимые тесты файловых операций обновлятора в Linux | `dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj -c Release -p:EnableWindowsTargeting=true --filter FullyQualifiedName~UpdateInstallHelperTests` |
 | Собрать раскладку релиза | `pwsh .github/scripts/build_portable.ps1` |
 | Сравнить список файлов установщика с раскладкой релиза | `pwsh .github/scripts/check_setup_files.ps1` |
 | Собрать установщик MSI | `dotnet build NewSetup/NewSetup.wixproj -c Release -p:Platform=x64` |
@@ -83,6 +83,7 @@ Workflow `.github/workflows/ci.yml` выполняет следующие про
 
 - Ищет секреты в файлах и в новых коммитах с помощью gitleaks и `.gitleaks.toml` (задание `secrets`).
 - Собирает библиотеки, запускает модульные тесты и проверяет пакеты NuGet на известные уязвимости (задание (job) `libraries`).
+- Запускает переносимые тесты файловых операций обновлятора в Linux (задание `updater-portable-tests`).
 - Собирает GUI и раскладку релиза, сравнивает список файлов установщика с раскладкой релиза и собирает `Setup.msi` (задание `gui`).
 - Собирает `Update` и `EditHostFile` и публикует каждый инструмент одним файлом. Публикует `CDPIUI.ElevatedLauncher` с Native AOT и завершается с ошибкой при предупреждении обрезки или AOT (задание `tools`).
 
