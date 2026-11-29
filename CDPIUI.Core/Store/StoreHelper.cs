@@ -231,7 +231,7 @@ public partial class StoreHelper :
 
     public async Task<bool> TryRemoveItemAsync(string itemId)
     {
-        if (itemId == null)
+        if (!StoreItemIds.CanRemove(itemId))
             return false;
 
         using IDisposable? ownership = _itemMutations.TryEnter(itemId);
@@ -240,12 +240,15 @@ public partial class StoreHelper :
 
     private async Task<bool> TryRemoveItemWhileOwnedAsync(string itemId)
     {
+        if (!StoreItemIds.CanRemove(itemId))
+            return false;
+
         try
         {
             var item = DatabaseHelper.Instance.GetItemById(itemId);
             if (item == null)
                 return true;
-            if (item.Id == SharedConstants.ApplicationStoreId || item.Id == SharedConstants.LocalUserItemsId)
+            if (!StoreItemIds.CanRemove(item.Id))
                 return false;
 
             if (await StopComponentForFileChanges(item) == null)
