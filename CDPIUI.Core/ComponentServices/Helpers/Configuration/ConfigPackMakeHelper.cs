@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.ComponentServices.Configuration;
 using CDPIUI.Core.ComponentServices.Helpers.Configuration.Helpers;
@@ -159,13 +158,7 @@ public class ConfigPackMakeHelper
     {
         try
         {
-            if (!Directory.Exists(outputDir))
-                Directory.CreateDirectory(Path.GetDirectoryName(outputDir)!);
-
-            if (File.Exists(outputDir))
-                File.Delete(outputDir);
-
-            ZipFile.CreateFromDirectory(inputDir, outputDir, CompressionLevel.Optimal, false);
+            ConfigPackArchiveWriter.Write(inputDir, outputDir);
         }
         catch (Exception ex)
         {
