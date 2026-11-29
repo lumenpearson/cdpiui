@@ -7,7 +7,11 @@ public sealed class ZipServiceTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "cdpiui-zip-" + Guid.NewGuid().ToString("N"));
 
-    public void Dispose() => Directory.Delete(_directory, true);
+    public void Dispose()
+    {
+        if (Directory.Exists(_directory))
+            Directory.Delete(_directory, true);
+    }
 
     [Fact]
     public async Task DomainListsAreMergedByWholeLines()
@@ -39,6 +43,53 @@ public sealed class ZipServiceTests : IDisposable
 
         Assert.Equal(["linked"], File.ReadAllLines(Path.Combine(target, "list.txt")));
         Assert.Equal(["reddit.com", "t.co"], File.ReadAllLines(Path.Combine(target, "list.txt.bak")));
+    }
+
+    [Fact]
+    public async Task DomainListsMergeIntoABackupBelowALongWindowsRoot()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string target = Path.Combine(_directory, new string('a', 85), new string('b', 85), new string('c', 85));
+        Directory.CreateDirectory(target);
+        string active = Path.Combine(target, "list.txt");
+        File.WriteAllText(active, "active");
+        File.WriteAllText(active + ".bak", "existing.example");
+        string archivePath = CreateArchive(("list.txt", "added.example\n"));
+
+        await ZipService.ExtractZip(archivePath, null, target);
+
+        Assert.Equal("active", File.ReadAllText(active));
+        Assert.Equal(["existing.example", "added.example"], File.ReadAllLines(active + ".bak"));
+    }
+
+    [Fact]
+    public async Task DuplicateLinesLeaveAReadOnlyBackupUnchanged()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string target = Path.Combine(_directory, "item");
+        Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, "list.txt"), "active\n");
+        string backup = Path.Combine(target, "list.txt.bak");
+        File.WriteAllText(backup, "existing.example");
+        FileAttributes originalAttributes = File.GetAttributes(backup);
+        File.SetAttributes(backup, originalAttributes | FileAttributes.ReadOnly);
+        string archivePath = CreateArchive(("list.txt", " existing.example \n\n"));
+
+        try
+        {
+            await ZipService.ExtractZip(archivePath, null, target);
+
+            Assert.Equal("existing.example", File.ReadAllText(backup));
+            Assert.Equal("active\n", File.ReadAllText(Path.Combine(target, "list.txt")));
+        }
+        finally
+        {
+            File.SetAttributes(backup, originalAttributes);
+        }
     }
 
     [Fact]

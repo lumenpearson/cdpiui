@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO.Compression;
 using System.Linq;
-using System.Text;
 using System.Threading.Tasks;
 using CDPIUI.Core.Security;
 using CDPIUI.Shared.Basic.Filesystem;
@@ -181,38 +180,76 @@ internal class ZipService
         if (File.Exists(backupPath))
         {
             ArchivePaths.EnsureNoReparsePoints(extractTo, backupPath);
+            if (OperatingSystem.IsWindows())
+            {
+                using var backup = WindowsBackupFile.Open(extractTo, backupPath);
+                await MergeHeldBackupAsync(entry, backup);
+                return;
+            }
             destinationPath = backupPath;
         }
-        // Whole lines are compared: as a substring, "t.co" was dropped because
-        // the list already had "reddit.com".
+
         var destLines = new HashSet<string>(
             File.ReadLines(destinationPath).Select(line => line.Trim()), StringComparer.Ordinal);
-        bool endsWithNewLine = EndsWithNewLine(destinationPath);
+        bool endsWithNewLine;
+        using (var existing = File.OpenRead(destinationPath))
+            endsWithNewLine = EndsWithNewLine(existing);
 
-        var newLines = new List<string>();
-        using (var reader = new StreamReader(entry.Open()))
-        {
-            string? line;
-            while ((line = await reader.ReadLineAsync()) != null)
-            {
-                if (line.Trim().Length > 0 && destLines.Add(line.Trim()))
-                    newLines.Add(line);
-            }
-        }
-
+        List<string> newLines = await ReadNewLinesAsync(entry, destLines);
         if (newLines.Count > 0)
         {
-            using var stream = File.AppendText(destinationPath);
-            if (!endsWithNewLine)
-                await stream.WriteLineAsync();
-            foreach (string line in newLines)
-                await stream.WriteLineAsync(line);
+            using var writer = File.AppendText(destinationPath);
+            await AppendLinesAsync(writer, newLines, endsWithNewLine);
         }
     }
 
-    private static bool EndsWithNewLine(string path)
+    private static async Task MergeHeldBackupAsync(ZipArchiveEntry entry, WindowsBackupFile backup)
     {
-        using var existing = File.OpenRead(path);
+        FileStream stream = backup.Stream;
+        var destLines = new HashSet<string>(StringComparer.Ordinal);
+        using (var reader = new StreamReader(stream, leaveOpen: true))
+        {
+            string? line;
+            while ((line = reader.ReadLine()) != null)
+                destLines.Add(line.Trim());
+        }
+
+        List<string> newLines = await ReadNewLinesAsync(entry, destLines);
+        if (newLines.Count == 0)
+            return;
+
+        bool endsWithNewLine = EndsWithNewLine(stream);
+        stream.Seek(0, SeekOrigin.End);
+        backup.ValidateForAppend();
+        using var writer = new StreamWriter(stream, leaveOpen: true);
+        await AppendLinesAsync(writer, newLines, endsWithNewLine);
+    }
+
+    private static async Task<List<string>> ReadNewLinesAsync(ZipArchiveEntry entry, HashSet<string> destLines)
+    {
+        // Compare whole lines. "t.co" is new even if the list already has "reddit.com".
+        var newLines = new List<string>();
+        using var reader = new StreamReader(entry.Open());
+        string? line;
+        while ((line = await reader.ReadLineAsync()) != null)
+        {
+            string key = line.Trim();
+            if (key.Length > 0 && destLines.Add(key))
+                newLines.Add(line);
+        }
+        return newLines;
+    }
+
+    private static async Task AppendLinesAsync(StreamWriter writer, List<string> lines, bool endsWithNewLine)
+    {
+        if (!endsWithNewLine)
+            await writer.WriteLineAsync();
+        foreach (string line in lines)
+            await writer.WriteLineAsync(line);
+    }
+
+    private static bool EndsWithNewLine(Stream existing)
+    {
         if (existing.Length == 0)
             return true;
         existing.Seek(-1, SeekOrigin.End);
