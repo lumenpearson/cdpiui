@@ -177,6 +177,39 @@ public sealed class ExecutableLeaseTests : IDisposable
         Directory.Move(Path.Combine(_directory, "data", "lists"), Path.Combine(_directory, "data", "moved"));
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(245)]
+    public void ExistingWriteTargetAllowsOrdinaryTruncationAndAppend(int nameLength)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string program = Write("bin/winws.exe", "program");
+        string target = Write($"data/lists/{new string('a', nameLength)}.txt", "old entries");
+        using var lease = ExecutableLease.Open(program);
+
+        lease.GuardWriteTarget(target, [Path.Combine(_directory, "data")]);
+
+        File.WriteAllText(target, "first entry\n");
+        File.AppendAllText(target, "second entry\n");
+        Assert.Equal("first entry\nsecond entry\n", File.ReadAllText(target));
+    }
+
+    [Fact]
+    public void ADirectoryCannotBeUsedAsAWriteTargetFile()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string program = Write("bin/winws.exe", "program");
+        string root = Path.Combine(_directory, "data");
+        string directory = Directory.CreateDirectory(Path.Combine(root, "lists")).FullName;
+        using var lease = ExecutableLease.Open(program);
+
+        Assert.ThrowsAny<IOException>(() => lease.GuardWriteTarget(directory, [root]));
+    }
+
     [Fact]
     public void WriteTargetOutsideTheRootsIsRejected()
     {
