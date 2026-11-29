@@ -10,6 +10,8 @@ namespace CDPIUI.TrayIcon.Helper.Basic;
 internal static class ConPTYNativeMethods
 {
     public const uint PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = 0x00020016;
+    private const uint ProcThreadAttributeJobList = 0x0002000D;
+    private const uint CreateNoWindow = 0x08000000;
     public const int STARTF_USESTDHANDLES = 0x00000100;
     public const int STARTF_USESHOWWINDOW = 0x00000001;
     public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
@@ -153,6 +155,52 @@ internal static class ConPTYNativeMethods
             },
             lpAttributeList = attributeList
         };
+    }
+
+    /// <summary>Starts a hidden process already assigned to one private job.</summary>
+    internal static PROCESS_INFORMATION StartProcessInJob(
+        string executable, string args, string workingDirectory, IntPtr job)
+    {
+        IntPtr size = IntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+        if (size == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot size the GoodCheck startup attributes.");
+
+        IntPtr list = Marshal.AllocHGlobal(size);
+        IntPtr jobList = IntPtr.Zero;
+        bool initialized = false;
+        try
+        {
+            initialized = InitializeProcThreadAttributeList(list, 1, 0, ref size);
+            if (!initialized)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot initialize the GoodCheck startup attributes.");
+
+            jobList = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(jobList, job);
+            if (!UpdateProcThreadAttribute(list, 0, (IntPtr)ProcThreadAttributeJobList, jobList,
+                    (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot assign the GoodCheck job at startup.");
+
+            STARTUPINFOEX startup = new()
+            {
+                StartupInfo = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFOEX>() },
+                lpAttributeList = list
+            };
+            if (!CreateProcess(executable, new StringBuilder($"\"{executable}\" {args}"),
+                    IntPtr.Zero, IntPtr.Zero, false,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CreateNoWindow,
+                    IntPtr.Zero, workingDirectory, ref startup, out PROCESS_INFORMATION process))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot start GoodCheck in its job.");
+
+            return process;
+        }
+        finally
+        {
+            if (initialized)
+                DeleteProcThreadAttributeList(list);
+            Marshal.FreeHGlobal(jobList);
+            Marshal.FreeHGlobal(list);
+        }
     }
 
     /// <summary>
