@@ -127,7 +127,19 @@ class Programm
                 : migrationRequest?.RawArgument ?? string.Empty;
             RunHelper.RunAsDesktopUser(
                 Path.Combine(Utils.GetDataDirectory(), "CDPIUI.exe"),
-                guiCommandLine);
+                guiCommandLine,
+                out bool commandLineTooLong);
+            if (commandLineTooLong)
+            {
+                try
+                {
+                    NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("GuiActivationTooLong"), "SHOW_MAIN_WINDOW");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Instance.CreateWarningLog("Startup", $"Cannot show the activation retry notice: {ex.Message}");
+                }
+            }
         }
     }
 

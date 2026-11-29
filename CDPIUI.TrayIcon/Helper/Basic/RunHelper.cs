@@ -10,6 +10,8 @@ namespace CDPIUI.TrayIcon.Helper;
 
 public class RunHelper
 {
+    private const int DesktopUserCommandLineLimit = 1024;
+
     public static bool IsApplicationRunning(string exe)
     {
         string target = exe;
@@ -48,11 +50,22 @@ public class RunHelper
         return Process.Start(startInfo);
     }
 
-    public static bool RunAsDesktopUser(string fileName, string commandLine)
+    public static bool RunAsDesktopUser(string fileName, string commandLine) =>
+        RunAsDesktopUser(fileName, commandLine, out _);
+
+    internal static bool RunAsDesktopUser(string fileName, string commandLine, out bool commandLineTooLong)
     {
         if (string.IsNullOrWhiteSpace(fileName))
             throw new ArgumentException("Value cannot be null or whitespace.", nameof(fileName));
 
+        string? nativeCommandLine = BuildDesktopUserCommandLine(fileName, commandLine);
+        commandLineTooLong = nativeCommandLine is null;
+        if (nativeCommandLine is null)
+        {
+            Basic.Logger.Instance.CreateWarningLog(nameof(RunHelper),
+                $"Desktop-user launch rejected: the full command line exceeds {DesktopUserCommandLineLimit} UTF-16 code units.");
+            return false;
+        }
 
         var hwnd = GetShellWindow();
         if (hwnd == IntPtr.Zero)
@@ -109,7 +122,7 @@ public class RunHelper
 
             var si = new STARTUPINFO { cb = Marshal.SizeOf<STARTUPINFO>() };
             var pi = new PROCESS_INFORMATION();
-            if (!CreateProcessWithTokenW(hPrimaryToken, 0, null, $"\"{fileName}\" {commandLine}", 0, IntPtr.Zero, Path.GetDirectoryName(fileName), ref si, out pi))
+            if (!CreateProcessWithTokenW(hPrimaryToken, 0, null, nativeCommandLine, 0, IntPtr.Zero, Path.GetDirectoryName(fileName), ref si, out pi))
                 return LogLaunchFailure(nameof(CreateProcessWithTokenW));
 
             CloseHandle(pi.hThread);
@@ -123,6 +136,13 @@ public class RunHelper
             CloseHandle(hShellProcess);
         }
 
+    }
+
+    internal static string? BuildDesktopUserCommandLine(string fileName, string arguments)
+    {
+        // CreateProcessWithTokenW counts the quoted executable and arguments together.
+        string commandLine = $"\"{fileName}\" {arguments}";
+        return commandLine.Length <= DesktopUserCommandLineLimit ? commandLine : null;
     }
 
     private static bool LogLaunchFailure(string operation)
