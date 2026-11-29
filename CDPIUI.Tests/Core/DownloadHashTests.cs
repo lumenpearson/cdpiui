@@ -1,3 +1,4 @@
+using System.Net;
 using CDPIUI.Core.Store.Network;
 
 namespace CDPIUI.Tests.Core;
@@ -27,4 +28,36 @@ public sealed class DownloadHashTests : IDisposable
     [InlineData("ba7816bf-8f01cfea-414140de-5dae2223-b00361a3-96177a9c-b410ff61-f20015ad")]
     [InlineData("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015az")]
     public void HashInAnotherFormatIsInvalid(string hash) => Assert.Null(DownloadWorker.NormalizeSha256(hash));
+
+    [Fact]
+    public async Task MalformedDeclaredHashIsRejectedBeforeRequest()
+    {
+        using var handler = new RecordingDownloadHandler();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        using var worker = new DownloadWorker("hash-preflight", CancellationToken.None, client);
+        string destination = Path.Combine(Path.GetTempPath(), $"cdpiui-preflight-{Guid.NewGuid():N}");
+
+        bool result = await worker.DownloadAndExtractAsync(
+            "https://example.invalid/catalogue-file.txt", destination, expectedSha256: "not-a-sha256");
+
+        Assert.False(result);
+        Assert.Equal("ERR_DOWNLOAD_HASH_MISMATCH", worker.LastError?.ErrorCode);
+        Assert.Equal(0, handler.RequestCount);
+    }
+
+    private sealed class RecordingDownloadHandler : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("ordinary catalogue file")
+            });
+        }
+    }
 }
