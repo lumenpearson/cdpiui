@@ -27,6 +27,9 @@ public static class PackageStaging
         return stagedPath;
     }
 
+    internal static FileStream OpenForInstallerRead(string stagedPath) =>
+        File.Open(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+
     public static void Release(string stagedPath)
     {
         try
