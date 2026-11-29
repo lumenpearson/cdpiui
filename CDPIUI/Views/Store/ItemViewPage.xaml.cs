@@ -153,6 +153,8 @@ public sealed partial class ItemViewPage : TemplatePage, IItemViewPageView
         return await dialog.ShowQueuedAsync() == ContentDialogResult.Primary;
     }
 
+    public Task ShowItemRemovalFailedAsync() => StoreItemRemovalDialog.ShowAsync(this);
+
     public async Task OpenComponentSettingsAsync(string componentId)
     {
         ModernMainWindow window = await ((App)Application.Current).SafeCreateNewWindow<ModernMainWindow>();

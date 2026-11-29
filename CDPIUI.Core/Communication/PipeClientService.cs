@@ -35,6 +35,10 @@ public class PipeClientService : PipeServiceBase
     // The key of the tray start that published the pipe name of this connection.
     private string _sessionKey = string.Empty;
 
+    private static readonly TimeSpan FileChangeStopTimeout = TimeSpan.FromSeconds(20);
+    private readonly ComponentStopConfirmation _componentStops = new();
+    private PipeStream? _fileChangeConnection;
+
     private PipeClientService()
     {
         SettingsManager.Instance.EnumPropertyChanged += SettingsManager_EnumPropertyChanged;
@@ -284,8 +288,89 @@ public class PipeClientService : PipeServiceBase
         await SendMessageAsync(ServiceMessageModel.RequestAuth(_sessionKey).ToString());
     }
 
+    internal async Task<ComponentStopResult?> ConfirmComponentStopAsync(string componentId, CancellationToken cancellationToken)
+    {
+        PipeStream? connection = Volatile.Read(ref _fileChangeConnection);
+        if (connection == null)
+            return null;
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(FileChangeStopTimeout);
+        CancellationToken token = budget.Token;
+
+        try
+        {
+            ComponentStopResult? stopped = await _componentStops.ConfirmAsync(componentId, connection, (requestId, waitToken) =>
+            {
+                var request = new CONPTYMessageModel
+                {
+                    MessageType = CONPTYMessageIds.StopForFileChange,
+                    MessageData = new()
+                    {
+                        { "componentId", componentId },
+                        { "requestId", requestId }
+                    }
+                };
+                return SendMessageOnConnectionAsync(request.ToString(), connection, waitToken);
+            }, token);
+
+            if (stopped == null || !ReferenceEquals(connection, Volatile.Read(ref _fileChangeConnection)))
+                return null;
+
+            // Preserve the driver-stop request on this connection. This confirms only the
+            // component exit and delivery of the request. The driver has its own lifecycle.
+            var stopService = new CONPTYMessageModel { MessageType = CONPTYMessageIds.StopService, MessageData = [] };
+            if (!await SendMessageOnConnectionAsync(stopService.ToString(), connection, token).WaitAsync(token))
+                return null;
+
+            return !token.IsCancellationRequested && ReferenceEquals(connection, Volatile.Read(ref _fileChangeConnection))
+                ? stopped : null;
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    public override void Dispose()
+    {
+        PipeStream? connection = Interlocked.Exchange(ref _fileChangeConnection, null);
+        if (connection != null)
+            _componentStops.Disconnect(connection);
+        base.Dispose();
+    }
+
+    private void ReceiveFileChangeStopResult(CONPTYMessageModel result, PipeStream? connection)
+    {
+        if (connection == null || !ReferenceEquals(connection, Volatile.Read(ref _fileChangeConnection)))
+            return;
+
+        string? requestId = result.MessageData?["requestId"];
+        string? componentId = result.MessageData?["componentId"];
+        if (requestId == null || componentId == null ||
+            !bool.TryParse(result.MessageData?["confirmed"], out bool confirmed) ||
+            !bool.TryParse(result.MessageData?["wasRunning"], out bool wasRunning))
+            return;
+
+        _componentStops.TryComplete(requestId, componentId, connection, confirmed ? new ComponentStopResult(wasRunning) : null);
+    }
+
     protected override async Task RunMessageActions(IPipeMessage model)
     {
+        PipeStream? connection = PipeStream;
+        if (model is CONPTYMessageModel { MessageType: CONPTYMessageIds.FileChangeStopResult } stopResult)
+        {
+            ReceiveFileChangeStopResult(stopResult, connection);
+            return;
+        }
+
+        if (connection != null && model is ServiceMessageModel { MessageType: ServiceMessageIds.AuthOK })
+        {
+            PipeStream? previous = Interlocked.Exchange(ref _fileChangeConnection, connection);
+            if (previous != null && !ReferenceEquals(previous, connection))
+                _componentStops.Disconnect(previous);
+        }
+
         Debug.WriteLine("Message actions");
         await base.RunMessageActions(model);
 

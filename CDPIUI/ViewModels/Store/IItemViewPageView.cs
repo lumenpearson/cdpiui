@@ -13,6 +13,9 @@ public interface IItemViewPageView
     /// <summary>Asks whether to reinstall the item.</summary>
     Task<bool> ConfirmReinstallAsync();
 
+    /// <summary>Shows why a requested Store file change was blocked.</summary>
+    Task ShowItemRemovalFailedAsync();
+
     /// <summary>Opens the settings of an installed component in the main window.</summary>
     Task OpenComponentSettingsAsync(string componentId);
 

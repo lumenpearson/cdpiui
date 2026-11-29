@@ -18,6 +18,8 @@ public class StreamString(Stream ioStream)
     private const int ExtendedLengthMarker = ushort.MaxValue;
     private const int MaxMessageLength = 16 * 1024 * 1024;
 
+    internal bool IsFor(Stream stream) => ReferenceEquals(_ioStream, stream);
+
     public async Task<string> ReadStringAsync(CancellationToken token = default)
     {
         byte[] lenBuffer = new byte[2];

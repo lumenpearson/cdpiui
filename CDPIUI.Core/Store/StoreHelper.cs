@@ -10,6 +10,7 @@ using CDPIUI.Core.Store.ViewModels;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Models;
 using CDPIUI.Shared.PrettyErrorConversionService;
+using Microsoft.Data.Sqlite;
 using TimeSpan = System.TimeSpan;
 
 namespace CDPIUI.Core.Store;
@@ -225,24 +226,36 @@ public partial class StoreHelper :
         _ = RemoveItemAsync(itemId);
     }
 
-    public async Task RemoveItemAsync(string itemId)
+    public Task RemoveItemAsync(string itemId) => TryRemoveItemAsync(itemId);
+
+    public async Task<bool> TryRemoveItemAsync(string itemId)
     {
-        var item = DatabaseHelper.Instance.GetItemById(itemId);
+        try
+        {
+            var item = DatabaseHelper.Instance.GetItemById(itemId);
+            if (item == null)
+                return true;
+            if (item.Id == SharedConstants.ApplicationStoreId || item.Id == SharedConstants.LocalUserItemsId)
+                return false;
 
-        if (item == null ||
-            item.Id == SharedConstants.ApplicationStoreId ||
-            item.Id == SharedConstants.LocalUserItemsId)
-            return;
+            if (await StopComponentForFileChanges(item) == null)
+                return false;
 
-        // The component has to exit before its files can be deleted (issue #37).
-        await StopComponentForFileChanges(item);
+            // A missing directory is harmless. Other file errors must retain the registration.
+            if (item.Directory is string directory && StoreItemIds.IsItemFolder(directory))
+                await StoreItemFolders.DeleteItemDirectoryAsync(directory);
 
-        // The directory comes from the item database; never delete anything outside the item folders.
-        if (Path.Exists(item.Directory) && StoreItemIds.IsItemFolder(item.Directory))
-            await StoreItemFolders.DeleteItemDirectoryAsync(item.Directory);
-        DatabaseHelper.Instance.DeleteItemById(itemId);
+            if (!DatabaseHelper.Instance.TryDeleteItemById(itemId))
+                return false;
+        }
+        catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot remove {itemId}: {error.Message}");
+            return false;
+        }
 
         ItemRemoved?.Invoke(itemId);
+        return true;
     }
 
     public async Task CheckUpdates()

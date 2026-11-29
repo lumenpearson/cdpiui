@@ -1273,6 +1273,9 @@
   <data name="ReinstallWarningMessage" xml:space="preserve">
     <value>Ваши настройки, связанные с этим элементом будут безвозвратно утеряны.</value>
   </data>
+  <data name="StoreItemRemovalFailed" xml:space="preserve">
+    <value>Магазин не смог удалить этот элемент. Если компонент ещё работает, остановите его и повторите попытку.</value>
+  </data>
   <data name="SimilarItemInstallingContentDialog.Title" xml:space="preserve">
     <value>С этим элементом также устанавливают</value>
   </data>

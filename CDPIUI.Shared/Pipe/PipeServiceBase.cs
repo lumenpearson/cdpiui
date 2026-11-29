@@ -99,6 +99,9 @@ public class PipeServiceBase : IDisposable
         return await SendStringMessageToPipe(message);
     }
 
+    protected Task<bool> SendMessageOnConnectionAsync(string message, PipeStream connection, CancellationToken waitToken = default) =>
+        SendStringMessageToPipe(message, connection, waitToken);
+
     /// <summary>
     /// Lets a server hold messages back, for example until the client is authorized.
     /// </summary>
@@ -138,14 +141,18 @@ public class PipeServiceBase : IDisposable
         await Task.CompletedTask;
     }
 
-    private async Task<bool> SendStringMessageToPipe(string message)
+    private async Task<bool> SendStringMessageToPipe(
+        string message, PipeStream? expectedConnection = null, CancellationToken waitToken = default)
     {
         Logger?.CreateDebugLog(nameof(PipeServiceBase), $"Message \"{RedactSecrets(message)}\" added to send queue");
 
-        await _sendLock.WaitAsync();
+        await _sendLock.WaitAsync(waitToken);
 
         try
         {
+            if (waitToken.IsCancellationRequested)
+                return false;
+
             // Checked under the lock: the client can change while the message waits, and the
             // listener clears the streams when the client leaves.
             if (!CanSend(message))
@@ -159,6 +166,11 @@ public class PipeServiceBase : IDisposable
                 return false;
             }
 
+            if (expectedConnection != null &&
+                (!ReferenceEquals(expectedConnection, pipeStream) || !streamString.IsFor(expectedConnection)))
+                return false;
+
+            // Finish a frame once its write begins. Cancellation applies only to admission.
             await streamString.WriteStringAsync(message, default);
             return true;
         }
