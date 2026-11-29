@@ -65,7 +65,8 @@ public partial class StoreHelper
     {
         bool wasInstalled = DatabaseHelper.Instance.IsItemInstalled(qi.ItemId);
         using StoreFirstInstallStage? firstInstall = CreateFirstInstallStage(qi, wasInstalled);
-        var result = await InstallItemWorker(qi, firstInstall);
+        bool localPackPublished = false;
+        var result = await InstallItemWorker(qi, firstInstall, () => localPackPublished = true);
 
         if (_cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
             return false;
@@ -88,9 +89,9 @@ public partial class StoreHelper
 
             try
             {
-                // A failed update keeps the installed version; only a failed first
-                // installation is cleaned up.
-                if (!wasInstalled && firstInstall?.CanUseExistingFailureCleanup != false)
+                // A rejected local pack never acquired the final folder for failure cleanup.
+                bool canClean = string.IsNullOrEmpty(qi.PackFilePath) || localPackPublished;
+                if (!wasInstalled && canClean && firstInstall?.CanUseExistingFailureCleanup != false)
                 {
                     await RemoveItemAsync(qi.ItemId);
                     StoreItemFolders.DeleteFolderWithoutRecord(qi.ItemId);
@@ -122,7 +123,7 @@ public partial class StoreHelper
     }
 
     private async Task<OperationResultModel<EmptyResult>> InstallItemWorker(
-        QueueItemModel qi, StoreFirstInstallStage? firstInstall)
+        QueueItemModel qi, StoreFirstInstallStage? firstInstall, Action onLocalPackPublished)
     {
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath;
@@ -147,9 +148,12 @@ public partial class StoreHelper
             restartAfterUpdate = await StopComponentForFileChanges(installedItem);
         }
 
-        string itemFolder = Path.Combine(Directories.StoreItemsDirectory, qi.ItemId);
+        string itemsDirectory = Directories.StoreItemsDirectory;
+        string itemFolder = Path.Combine(itemsDirectory, id);
+        bool isLocalPack = !string.IsNullOrEmpty(packFilePath);
 
-        if (firstInstall == null)
+        // An ordinary local pack validates its metadata before replacing the entire folder.
+        if (firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
         {
             var createDirResult = StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
             if (createDirResult.ErrorHappens)
@@ -160,7 +164,7 @@ public partial class StoreHelper
         string tag;
         string downloadUrl;
 
-        if (string.IsNullOrEmpty(packFilePath))
+        if (!isLocalPack)
         {
             var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall);
 
@@ -175,11 +179,12 @@ public partial class StoreHelper
         {
             _onlineItemsInstallationService.CreateDownloadWorker(qi.OperationId, _cancellationTokenSource!);
 
-            var offlineCopyResult = LocalPackItemReader.Prepare(qi, GetItemInfoFromStoreId);
+            var offlineCopyResult = LocalPackItemReader.Prepare(qi, GetItemInfoFromStoreId, itemsDirectory);
 
             if (!offlineCopyResult.Success)
                 return offlineCopyResult.ToEmptyResult();
 
+            onLocalPackPublished();
             item = offlineCopyResult.Result.Item3;
             tag = offlineCopyResult.Result.Item1;
             downloadUrl = offlineCopyResult.Result.Item2;
