@@ -38,19 +38,28 @@ internal sealed class ConditionalTaskFolderWatcher : IDisposable
         FileSystemEventHandler changed,
         ErrorEventHandler error)
     {
-        if (!Directory.Exists(directory))
-            return null;
+        for (bool retried = false; ; retried = true)
+        {
+            if (!Directory.Exists(directory))
+                return null;
 
-        try
-        {
-            return new ConditionalTaskFolderWatcher(directory, changed, error);
-        }
-        catch (Exception ex) when (
-            (ex is ArgumentException or FileNotFoundException or DirectoryNotFoundException) &&
-            !Directory.Exists(directory))
-        {
-            // The directory can disappear between the existence check and the watcher open.
-            return null;
+            try
+            {
+                return new ConditionalTaskFolderWatcher(directory, changed, error);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null;
+            }
+            catch (Exception ex) when (ex is ArgumentException or FileNotFoundException)
+            {
+                // A folder can disappear and return while the watcher opens it.
+                if (!retried)
+                    continue;
+                if (!Directory.Exists(directory))
+                    return null;
+                throw;
+            }
         }
     }
 
@@ -68,14 +77,23 @@ internal sealed class ConditionalTaskFolderWatcher : IDisposable
         {
             NotifyFilter = NotifyFilters.FileName |
                            NotifyFilters.LastWrite |
-                           NotifyFilters.CreationTime,
-            EnableRaisingEvents = true
+                           NotifyFilters.CreationTime
         };
         _watcher.Changed += _changed;
         _watcher.Created += _changed;
         _watcher.Deleted += _changed;
         _watcher.Renamed += _renamed;
         _watcher.Error += _error;
+
+        try
+        {
+            _watcher.EnableRaisingEvents = true;
+        }
+        catch
+        {
+            _watcher.Dispose();
+            throw;
+        }
     }
 
     public void Dispose()
