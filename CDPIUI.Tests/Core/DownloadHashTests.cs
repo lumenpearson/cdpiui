@@ -38,7 +38,7 @@ public sealed class DownloadHashTests : IDisposable
         string destination = Path.Combine(Path.GetTempPath(), $"cdpiui-preflight-{Guid.NewGuid():N}");
 
         bool result = await worker.DownloadAndExtractAsync(
-            "https://example.invalid/catalogue-file.txt", destination, expectedSha256: "not-a-sha256");
+            "https://example.invalid/catalogue-file.txt", destination, filetype: "temp", expectedSha256: "not-a-sha256");
 
         Assert.False(result);
         Assert.Equal("ERR_DOWNLOAD_HASH_MISMATCH", worker.LastError?.ErrorCode);
