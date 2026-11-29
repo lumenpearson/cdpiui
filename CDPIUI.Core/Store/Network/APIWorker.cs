@@ -227,10 +227,14 @@ internal class APIWorker : IAPIWorker
         return response;
     }
 
-    private static string GetApiUrlForVersion(string owner, string repo, string? version, SupportedVersionControls versionControl)
+    internal static string GetApiUrlForVersion(string owner, string repo, string? version, SupportedVersionControls versionControl)
     {
+        // URI processing treats these complete path segments as relative paths, even after escaping.
+        if (version is "." or "..")
+            throw new ArgumentException("Invalid release tag.", nameof(version));
+
         string url = string.Empty;
-        // The version comes from item metadata; escaped, "../" cannot move the request to another API endpoint.
+        // Encode the release tag as a single path component.
         if (!string.IsNullOrEmpty(version))
             version = Uri.EscapeDataString(version);
         if (versionControl == SupportedVersionControls.GitLab)
