@@ -86,6 +86,10 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
 - The tool never stages a `catalog.cat` file from a patch. The catalog of a patch lists only the files of that patch. Thus it does not agree with the installation folder after the next patch.
 - The tool does not stage `Update.exe` if `Update.exe` exists at the destination. A patch contains the new updater as `_Update.exe`.
 
+## Manual recovery after an interrupted apply
+
+Close the updater and preserve the marker, backup, staging and old manifest in a recovery folder outside the installation directory. Restore a working installation or install into a clean directory. A repair in the same directory can leave the marker in place. After verifying that the repaired application works, move the retained marker out of that installation directory before trying another update. Keep the recovery files until the installation is verified.
+
 ## Tray restart
 
 The tool starts `CDPIUI_TrayIcon.exe` from the installation folder with one of these arguments:
