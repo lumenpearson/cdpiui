@@ -35,6 +35,7 @@ public sealed partial class ItemViewPageViewModel : ObservableObject
     private string _storeId;
     private RepoItemModel _item;
     private bool _loaded;
+    private bool _fileChangeInProgress;
 
     private string _itemName = string.Empty;
     private ImageSource _itemIcon = new BitmapImage(new Uri("ms-appx:///Assets/Store/empty.png"));
@@ -315,30 +316,54 @@ public sealed partial class ItemViewPageViewModel : ObservableObject
         StoreHelper.Instance.RemoveItemFromQueue(_storeId);
     }
 
-    public async Task ReinstallAsync()
-    {
-        // TODO: downloading from saved URL
+    public Task ReinstallAsync() => RemoveInstalledItemAsync(reinstall: true);
 
-        if (await _view.ConfirmReinstallAsync())
+    private async void Delete() => await RemoveInstalledItemAsync(reinstall: false);
+
+    private async Task RemoveInstalledItemAsync(bool reinstall)
+    {
+        if (_fileChangeInProgress)
+            return;
+
+        string itemId = _storeId;
+        _fileChangeInProgress = true;
+        try
         {
-            // The old files must be gone before the new ones are written.
-            await StoreHelper.Instance.RemoveItemAsync(_storeId);
-            await InstallAsync();
+            if (reinstall && !await _view.ConfirmReinstallAsync())
+                return;
+
+            var previous = (IsStopEnabled, StatusText, IsProgressIndeterminate,
+                IsErrorStatusVisible, IsActionVisible, IsDownloadStatusVisible, IsMoreVisible);
+
+            IsStopEnabled = false;
+            StatusText = _localizer.GetLocalizedString("QueueWaiting");
+            IsProgressIndeterminate = true;
+            IsErrorStatusVisible = false;
+            IsActionVisible = false;
+            IsDownloadStatusVisible = true;
+            IsMoreVisible = false;
+
+            bool removed = await StoreHelper.Instance.TryRemoveItemAsync(itemId);
+            if (itemId != _storeId)
+                return;
+
+            if (!removed)
+            {
+                (IsStopEnabled, StatusText, IsProgressIndeterminate,
+                    IsErrorStatusVisible, IsActionVisible, IsDownloadStatusVisible, IsMoreVisible) = previous;
+                await _view.ShowItemRemovalFailedAsync();
+                return;
+            }
+
+            _downloadPresentation.ErrorHappens = false;
+            ShowItemAfterInstallActions(itemId);
+            if (reinstall)
+                await InstallAsync();
         }
-    }
-
-    private void Delete()
-    {
-        IsStopEnabled = false;
-        StatusText = _localizer.GetLocalizedString("QueueWaiting");
-        IsProgressIndeterminate = true;
-        IsErrorStatusVisible = false;
-        IsActionVisible = false;
-        IsDownloadStatusVisible = true;
-
-        StoreHelper.Instance.RemoveItem(_storeId);
-
-        IsActionEnabled = IsItemSupported();
+        finally
+        {
+            _fileChangeInProgress = false;
+        }
     }
 
     private void ShowFolder()

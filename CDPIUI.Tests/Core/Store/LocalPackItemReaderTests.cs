@@ -35,6 +35,26 @@ public sealed class LocalPackItemReaderTests : IDisposable
     }
 
     [Fact]
+    public void CancellationRetainsTheInstalledPackAndTheIncomingFiles()
+    {
+        string itemsDirectory = Path.Combine(_directory, "Items");
+        string installed = Path.Combine(itemsDirectory, "ITEM01");
+        string incoming = Path.Combine(_directory, "incoming");
+        Directory.CreateDirectory(installed);
+        Directory.CreateDirectory(incoming);
+        File.WriteAllText(Path.Combine(installed, "settings.txt"), "installed settings");
+        File.WriteAllText(Path.Combine(incoming, "init.json"), """{"Name":"Example settings","Version":"1.2.3"}""");
+        File.WriteAllText(Path.Combine(incoming, "settings.txt"), "incoming settings");
+        var request = new QueueItemModel("ITEM01", "test", cleanDirectoryBeforeInstalling: true, packFilePath: incoming);
+
+        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, new CancellationToken(canceled: true));
+
+        Assert.False(result.Success);
+        Assert.Equal("installed settings", File.ReadAllText(Path.Combine(installed, "settings.txt")));
+        Assert.Equal("incoming settings", File.ReadAllText(Path.Combine(incoming, "settings.txt")));
+    }
+
+    [Fact]
     public void ValidManifestPublishesIntoAMissingItemsDirectory()
     {
         string itemsDirectory = Path.Combine(_directory, "Items");

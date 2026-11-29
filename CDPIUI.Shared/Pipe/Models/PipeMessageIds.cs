@@ -57,6 +57,8 @@ public enum CONPTYMessageIds
     ProcessIdFullOutput,
     HelpOutputChunk,
     HelpOutputCompleted,
+    StopForFileChange,
+    FileChangeStopResult,
 }
 
 public enum GoodCheckMessageIds

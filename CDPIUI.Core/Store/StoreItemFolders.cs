@@ -23,15 +23,14 @@ internal static class StoreItemFolders
             try
             {
                 Directory.Delete(directory, recursive: true);
-                break;
+                return;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (DirectoryNotFoundException) when (!Path.Exists(directory))
             {
-                if (attempt == 5)
-                {
-                    Logger.Instance.CreateErrorLog(nameof(StoreHelper), $"Cannot delete \"{directory}\": {ex.Message}");
-                    break;
-                }
+                return;
+            }
+            catch (Exception error) when (attempt < 5 && error is (IOException or UnauthorizedAccessException))
+            {
                 await Task.Delay(500 * attempt);
             }
         }

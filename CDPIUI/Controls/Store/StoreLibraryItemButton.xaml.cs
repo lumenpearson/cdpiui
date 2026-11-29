@@ -4,6 +4,8 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading.Tasks;
+using CDPIUI.Controls.Dialogs.Store;
 using CDPIUI.Core;
 using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Database;
@@ -174,24 +176,39 @@ public sealed partial class StoreLibraryItemButton : UserControl
         }
     }
 
-    private async void ReinstallButton_Click(object sender, RoutedEventArgs e)
-    {
-        DeleteButton.IsEnabled = false;
-        ReinstallButton.IsEnabled = false;
-        ProgressBar.Visibility = Visibility.Visible;
-        // The old files must be gone before the new ones are written.
-        await StoreHelper.Instance.RemoveItemAsync(StoreId);
-        StoreHelper.Instance.AddItemToQueue(StoreId, string.Empty);
-    }
+    private async void ReinstallButton_Click(object sender, RoutedEventArgs e) =>
+        await RemoveAsync(reinstall: true);
 
-    private void DeleteButton_Click(object sender, RoutedEventArgs e)
+    private async void DeleteButton_Click(object sender, RoutedEventArgs e) =>
+        await RemoveAsync(reinstall: false);
+
+    private async Task RemoveAsync(bool reinstall)
     {
-        StoreHelper.Instance.RemoveItem(StoreId);
+        string itemId = StoreId;
+        var previous = (DeleteButton.IsEnabled, ReinstallButton.IsEnabled,
+            ActionButton.IsEnabled, BigActionButton.IsEnabled, ProgressBar.Visibility);
         ProgressBar.Visibility = Visibility.Visible;
         DeleteButton.IsEnabled = false;
         ReinstallButton.IsEnabled = false;
-        ActionButton.IsEnabled = false;
-        BigActionButton.IsEnabled = false;
+        if (!reinstall)
+        {
+            ActionButton.IsEnabled = false;
+            BigActionButton.IsEnabled = false;
+        }
+
+        if (await StoreHelper.Instance.TryRemoveItemAsync(itemId))
+        {
+            if (reinstall)
+                StoreHelper.Instance.AddItemToQueue(itemId, string.Empty);
+            return;
+        }
+
+        if (StoreId != itemId)
+            return;
+
+        (DeleteButton.IsEnabled, ReinstallButton.IsEnabled,
+            ActionButton.IsEnabled, BigActionButton.IsEnabled, ProgressBar.Visibility) = previous;
+        await StoreItemRemovalDialog.ShowAsync(this);
     }
 
     private void ShowFolderButton_Click(object sender, RoutedEventArgs e)

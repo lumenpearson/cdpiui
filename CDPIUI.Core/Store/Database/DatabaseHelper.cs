@@ -292,25 +292,26 @@ public class DatabaseHelper
         }
     }
 
-    internal void DeleteItemById(string id)
+    internal bool TryDeleteItemById(string id)
     {
-        using var connection = new SqliteConnection(_localDatabaseConnectionString);
-        connection.Open();
-
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "DELETE FROM Items WHERE Id = @Id";
-        cmd.Parameters.AddWithValue("@Id", id);
-
-        lock (_databaseRequestLock)
+        try
         {
-            try
-            {
+            using var connection = new SqliteConnection(_localDatabaseConnectionString);
+            connection.Open();
+
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "DELETE FROM Items WHERE Id = @Id";
+            cmd.Parameters.AddWithValue("@Id", id);
+
+            lock (_databaseRequestLock)
                 cmd.ExecuteNonQuery();
-            }
-            catch (Exception ex)
-            {
-                Logger.Instance.CreateErrorLog(nameof(DatabaseHelper), $"{ex}");
-            }
+
+            return true;
+        }
+        catch (SqliteException error)
+        {
+            Logger.Instance.CreateErrorLog(nameof(DatabaseHelper), error.ToString());
+            return false;
         }
     }
 

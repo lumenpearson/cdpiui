@@ -219,6 +219,15 @@ public class PipeServer : PipeServiceBase
             return;
         }
 
+        if (message is CONPTYMessageModel { MessageType: CONPTYMessageIds.StopForFileChange } request &&
+            PipeStream is PipeStream connection)
+        {
+            await CommandsHandler.ConfirmStopForFileChangeAsync(request,
+                () => ReferenceEquals(PipeStream, connection) && _isAuthorized && connection.IsConnected,
+                response => SendMessageOnConnectionAsync(response.ToString(), connection));
+            return;
+        }
+
         await CommandsHandler.HandleCommandAsync(message);
     }
 
