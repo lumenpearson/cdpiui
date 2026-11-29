@@ -18,6 +18,7 @@ CI запускается при push в `main`, `dev` и `fix/**`, а такж�
 | `secrets` | Работает на Ubuntu. Получает всю историю без сохранённого токена. Скачивает gitleaks 8.30.1 и проверяет архив по SHA-256. Проверяет файлы с `.gitleaks.toml`. Проверяет коммиты, которые добавляет pull request или push (`base..HEAD`); более старая история не проверяется. Находка завершает задание с ошибкой. |
 | `libraries` | Устанавливает .NET 8 SDK. Запускает `create_secret_stub.ps1`. Собирает `CDPIUI.Shared`, `CDPIUI.Core` (x64), `CDPIUI.AddOns` и `CDPIUI.TrayIcon` (x64) в конфигурации Release. Запускает `dotnet test CDPIUI.Tests`. Восстанавливает пакеты этих четырёх проектов, `CDPIUI` и `CDPIUI.Tests` с `NuGetAuditMode=all` и завершается с ошибкой, если у прямого или транзитивного пакета есть известная уязвимость средней или более высокой серьёзности (предупреждения NU1902–NU1904 становятся ошибками). |
 | `gui` | Запускает `build_portable.ps1` и `check_setup_files.ps1`. Собирает MSI. Загружает `NewSetup/bin/**/*.msi` как артефакт `setup-msi` на 7 дней. |
+| `updater-portable-tests` | Запускает группу `UpdateInstallHelperTests` в Ubuntu с `EnableWindowsTargeting=true`. |
 | `tools` | Устанавливает .NET 8 SDK. Собирает `Update/Update.csproj` и `EditHostFile/EditHostFile.csproj` (x64) в конфигурации Release с помощью `dotnet build`. Публикует каждый проект одним файлом, зависящим от среды выполнения (`win-x64`), в `artifacts/tools/<проект>`. Завершается с ошибкой, если в папке публикации есть другой файл, кроме файла `.exe`. Собирает `CDPIUI.ElevatedLauncher` и публикует его с Native AOT в `artifacts/tools/launcher` с `TreatWarningsAsErrors`: предупреждение обрезки или AOT завершает задание с ошибкой. Завершается с ошибкой, если в папке есть другой файл, кроме `CDPIUI_ElevatedLauncher.exe`, или если этот файл — сборка .NET. |
 
 Каждое задание должно пройти. Задание `gui` блокирует проверку так же, как остальные.
@@ -225,14 +226,13 @@ CDPIUI/...            the changed files, at their installed paths
 `CDPIUI.TrayIcon/Helper/Utils.cs` и `CDPIUI.TrayIcon/Helper/PackageStaging.cs` выполняют следующие шаги:
 
 1. Проверяют путь с помощью `TrustedPaths.IsAllowed`.
-2. Копируют файл в `<install>\.staging\<GUID>\`. При установке для всех пользователей (per-machine) писать в эту папку могут только администраторы. Поэтому никто не может заменить файл между проверкой и установкой.
-3. Проверяют ограничения архива (`ArchivePaths`: записи, размер, степень сжатия, ссылки). Затем распаковывают копию в `verify\`.
-4. Проверяют каталог каждой папки `layers/*`. Если слоёв нет, проверяют папку `CDPIUI/`.
-5. Если проверка не пройдена, останавливаются и показывают уведомление `UpdateFailure`.
-6. Запускают `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>"`.
+2. Копируют файл в `<install>\.staging\<GUID>\`. Все проверки пакета используют эту временную копию.
+3. Для MSI проверяют подпись Authenticode по закреплённым сертификатам.
+4. Для архива обновления переносимой версии проверяют ограничения `ArchivePaths` и распаковывают копию в `verify\`. Проверяют каталог каждой папки `layers/*`. Если слоёв нет, проверяют папку `CDPIUI/`.
+5. Если пакет не прошёл проверку, пытаются удалить его временную копию и показывают уведомление `UpdateFailure`.
+6. Запускают `msiexec.exe` для MSI или `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>" --language <language>` для архива. Если вызов запуска не вернул процесс, пытаются удалить временную копию и сообщают об ошибке. Для MSI после получения процесса запрашивают закрытие GUI и завершают работу трея.
 
-`Update.exe` описан в [Update/README.ru.md](../Update/README.ru.md). Трей удаляет папку `.staging`
-при каждом запуске.
+`Update.exe` описан в [Update/README.ru.md](../Update/README.ru.md). При запуске трей пытается удалить папку `.staging` и записывает предупреждение, если очистка не удалась. В [задаче #87](https://github.com/lumenpearson/cdpiui/issues/87) остаются проверки идентичности временного файла, времени его доступности для установщика и очистки.
 
 `Update.exe` снова проверяет те же ограничения архива перед распаковкой пакета. Он не копирует
 файл `catalog.cat` из патча в папку установки. Он также не удаляет файлы, которых нет в патче,
