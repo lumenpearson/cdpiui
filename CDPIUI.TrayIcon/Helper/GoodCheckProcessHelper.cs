@@ -1,12 +1,5 @@
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Linq;
-using System.Runtime.InteropServices;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms.VisualStyles;
+using System.ComponentModel;
+using CDPIUI.Shared.Pipe.Models;
 using CDPIUI.Shared.Security;
 using CDPIUI.TrayIcon.Helper.Basic;
 
@@ -23,148 +16,142 @@ public class GoodCheckProcessHelper
         {
             lock (SyncRoot)
             {
-                if (_instance == null)
-                    _instance = new GoodCheckProcessHelper();
+                _instance ??= new GoodCheckProcessHelper();
                 return _instance;
             }
         }
     }
 
-    // One run at a time: a second start replaced the process, the job and the token source of
-    // the running one.
-    private readonly SemaphoreSlim _runLock = new(1, 1);
+    // The run's cancellation source is also its single-run admission token.
     private CancellationTokenSource? _cancellationTokenSource;
-
-    private Process? _process;
 
     public GoodCheckProcessHelper()
     {
-        PipeServer.Instance.Disconnected += () =>
-        {
-            Stop();
-        };
+        PipeServer.Instance.Disconnected += Stop;
     }
 
     public async Task<bool> StartAsync(string executable, string args, string operationId)
     {
-        if (!await _runLock.WaitAsync(0))
+        using var cancellation = new CancellationTokenSource();
+        if (Interlocked.CompareExchange(ref _cancellationTokenSource, cancellation, null) != null)
         {
             Logger.Instance.CreateWarningLog(nameof(GoodCheckProcessHelper), "Rejected GoodCheck start: another GoodCheck run is in progress.");
-            HandleProcessException("ERR_UNABLE_START_PROCESS", operationId);
-            return false;
+            return ReportFailure("ERR_UNABLE_START_PROCESS", operationId);
         }
         try
         {
-            return await RunAsync(executable, args, operationId);
+            return await RunAsync(executable, args, operationId, cancellation.Token);
         }
         finally
         {
-            _runLock.Release();
+            Interlocked.CompareExchange(ref _cancellationTokenSource, null, cancellation);
         }
     }
 
-    private async Task<bool> RunAsync(string executable, string args, string operationId)
+    private async Task<bool> RunAsync(string executable, string args, string operationId, CancellationToken cancellationToken)
     {
-        using ExecutableLease? lease = await ExecutableTrust.AcquireAsync(executable, args, Path.GetDirectoryName(executable), "GoodCheck start");
-        if (lease == null)
-        {
-            HandleProcessException("ERR_UNABLE_START_PROCESS", operationId);
-            return false;
-        }
-
-        // GoodCheck starts the components itself, from its config.ini and strategy list; in an
-        // MSI installation those are checked and locked like the programs the tray starts.
-        List<ExecutableLease>? childLeases = Utils.IsInstalledByMsi()
-            ? await ExecutableTrust.AcquireGoodCheckChildrenAsync(lease, executable, args)
-            : [];
-        if (childLeases == null)
-        {
-            HandleProcessException("ERR_UNABLE_START_PROCESS", operationId);
-            return false;
-        }
-        using var childLeaseScope = new LeaseScope(childLeases);
-
-        await TasksHelper.Instance.StopAllTasks();
-
-        var cancellationTokenSource = new CancellationTokenSource();
-        _cancellationTokenSource = cancellationTokenSource;
-        Process? process = null;
-        nint job = IntPtr.Zero;
-        await PipeHelper.SendGoodCheckPacket(Shared.Pipe.Models.GoodCheckMessageIds.Running, operationId);
-        await TasksHelper.Instance.ApplyStatusToAllTasks(false);
-        // The component buttons are blocked while GoodCheck runs; they stayed blocked when
-        // the job could not be created, and the job handle was never closed.
+        bool restoreTasks = false;
         try
         {
-            var startInfo = new ProcessStartInfo
+            string? error;
+            cancellationToken.ThrowIfCancellationRequested();
+            using (ExecutableLease? lease = await ExecutableTrust.AcquireAsync(
+                executable, args, Path.GetDirectoryName(executable), "GoodCheck start"))
             {
-                FileName = executable,
-                Arguments = args,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = Path.GetDirectoryName(executable),
-            };
+                cancellationToken.ThrowIfCancellationRequested();
+                if (lease == null)
+                    return ReportFailure("ERR_UNABLE_START_PROCESS", operationId);
 
-            job = CreateKillOnCloseJob();
+                // In MSI installations GoodCheck's configured child components are checked and
+                // locked like the programs the tray starts directly.
+                List<ExecutableLease>? childLeases = Utils.IsInstalledByMsi()
+                    ? await ExecutableTrust.AcquireGoodCheckChildrenAsync(lease, executable, args)
+                    : [];
+                if (childLeases == null)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return ReportFailure("ERR_UNABLE_START_PROCESS", operationId);
+                }
 
-            process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-            _process = process;
+                using var childLeaseScope = new LeaseScope(childLeases);
+                cancellationToken.ThrowIfCancellationRequested();
+                await TasksHelper.Instance.StopAllTasks();
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await PipeHelper.SendGoodCheckPacket(GoodCheckMessageIds.Running, operationId);
+                cancellationToken.ThrowIfCancellationRequested();
+                restoreTasks = true;
+                await TasksHelper.Instance.ApplyStatusToAllTasks(false);
+                error = await RunProcessAsync(executable, args, cancellationToken);
+            }
+
+            // Terminal packets let the GUI resume work after the approved files are released.
+            if (error != null)
+                return ReportFailure(error, operationId);
+
+            await PipeHelper.SendGoodCheckPacket(GoodCheckMessageIds.Died, operationId);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await PipeHelper.SendGoodCheckPacket(GoodCheckMessageIds.Died, operationId);
+            return true;
+        }
+        finally
+        {
+            if (restoreTasks)
+                await TasksHelper.Instance.ApplyStatusToAllTasks(true);
+        }
+    }
+
+    private static async Task<string?> RunProcessAsync(
+        string executable, string args, CancellationToken cancellationToken)
+    {
+        GoodCheckProcessRun? run = null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            run = GoodCheckProcessRun.Create();
+            cancellationToken.ThrowIfCancellationRequested();
 
             try
             {
-                if (!process.Start())
-                {
-                    HandleProcessException("ERR_UNABLE_START_PROCESS", operationId);
-                    return false;
-                }
+                run.Start(executable, args);
             }
-            catch (Exception ex)
+            catch (Exception error)
             {
-                Logger.Instance.CreateErrorLog(nameof(GoodCheckProcessHelper), $"ERR_UNABLE_START_PROCESS details => {ex.Message}");
-                HandleProcessException("ERR_UNABLE_START_PROCESS", operationId);
-                return false;
-            }
-            // The lease (using above) stays until the run ends: the process maps its DLLs after
-            // Start returns and can load more later, so they must not be replaceable meanwhile.
-
-            if (!AssignProcessToJobObject(job, process.Handle))
-            {
-                TryKillProcess(process);
-                HandleProcessException("ERR_WIN32_EXCEPTION", operationId);
-                Logger.Instance.CreateErrorLog(nameof(GoodCheckProcessHelper), $"ERR_WIN32_EXCEPTION details => {Marshal.GetLastWin32Error()}");
-                return false;
+                Logger.Instance.CreateErrorLog(nameof(GoodCheckProcessHelper), $"Cannot start GoodCheck: {error.Message}");
+                return "ERR_UNABLE_START_PROCESS";
             }
 
-            var completedTask = await Task.WhenAny(Task.Run(() =>
-            {
-                process.WaitForExit();
-            }, cancellationTokenSource.Token)).ConfigureAwait(false);
-
-            TryKillProcess(process);
-            await PipeHelper.SendGoodCheckPacket(Shared.Pipe.Models.GoodCheckMessageIds.Died, operationId);
-            return true;
+            await run.WaitForExitAsync(cancellationToken);
+            return null;
         }
-        catch (System.ComponentModel.Win32Exception ex)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Logger.Instance.CreateErrorLog(nameof(GoodCheckProcessHelper), $"ERR_WIN32_EXCEPTION details => {ex.Message}");
-            HandleProcessException("ERR_WIN32_EXCEPTION", operationId);
-            return false;
+            return null;
+        }
+        catch (Win32Exception error)
+        {
+            Logger.Instance.CreateErrorLog(nameof(GoodCheckProcessHelper), $"GoodCheck process error: {error.Message}");
+            return "ERR_WIN32_EXCEPTION";
         }
         finally
         {
-            if (job != IntPtr.Zero)
+            if (run != null)
             {
-                CloseHandle(job);
+                try
+                {
+                    run.RequestStop();
+                }
+                finally
+                {
+                    await run.ConfirmAndReleaseAsync();
+                }
             }
-            _process = null;
-            process?.Dispose();
-            _cancellationTokenSource = null;
-            cancellationTokenSource.Dispose();
-            await TasksHelper.Instance.ApplyStatusToAllTasks(true);
         }
     }
 
-    // Disposes the leases of the components GoodCheck starts when the run ends.
     private sealed class LeaseScope(List<ExecutableLease> leases) : IDisposable
     {
         public void Dispose()
@@ -174,124 +161,26 @@ public class GoodCheckProcessHelper
         }
     }
 
-    // The run that owns the process and the token source disposes them when it ends.
     public void Stop()
     {
-        var process = _process;
-        if (process != null)
-            TryKillProcess(process);
+        CancellationTokenSource? cancellation = Volatile.Read(ref _cancellationTokenSource);
         try
         {
-            _cancellationTokenSource?.Cancel();
+            cancellation?.Cancel();
         }
         catch (ObjectDisposedException)
         {
-            // The run has just ended and disposed its token source.
+            // The run already completed and released its cancellation source.
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            Logger.Instance.CreateWarningLog(nameof(GoodCheckProcessHelper), $"Cannot cancel the GoodCheck run: {ex.Message}");
+            Logger.Instance.CreateWarningLog(nameof(GoodCheckProcessHelper), $"Cannot cancel the GoodCheck run: {error.Message}");
         }
     }
 
-
-    private void TryKillProcess(Process proc)
+    private static bool ReportFailure(string error, string operationId)
     {
-        try
-        {
-            if (!proc.HasExited)
-            {
-                proc.Kill(entireProcessTree: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.Instance.CreateWarningLog(nameof(GoodCheckProcessHelper), $"Cannot stop the GoodCheck process: {ex.Message}");
-        }
+        _ = PipeHelper.SendGoodCheckPacket(GoodCheckMessageIds.DiedViaError, operationId, error);
+        return false;
     }
-
-    private void HandleProcessException(string error, string operationId)
-    {
-
-        _ = PipeHelper.SendGoodCheckPacket(Shared.Pipe.Models.GoodCheckMessageIds.DiedViaError, operationId, error);
-    }
-
-    #region WinAPI
-
-    const int JobObjectExtendedLimitInformation = 9;
-    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct JOBOBJECT_BASIC_LIMIT_INFORMATION
-    {
-        public long PerProcessUserTimeLimit;
-        public long PerJobUserTimeLimit;
-        public uint LimitFlags;
-        public UIntPtr MinimumWorkingSetSize;
-        public UIntPtr MaximumWorkingSetSize;
-        public uint ActiveProcessLimit;
-        public UIntPtr Affinity;
-        public uint PriorityClass;
-        public uint SchedulingClass;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct IO_COUNTERS
-    {
-        public ulong ReadOperationCount;
-        public ulong WriteOperationCount;
-        public ulong OtherOperationCount;
-        public ulong ReadTransferCount;
-        public ulong WriteTransferCount;
-        public ulong OtherTransferCount;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-    {
-        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
-        public IO_COUNTERS IoInfo;
-        public UIntPtr ProcessMemoryLimit;
-        public UIntPtr JobMemoryLimit;
-        public UIntPtr PeakProcessMemoryUsed;
-        public UIntPtr PeakJobMemoryUsed;
-    }
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string? lpName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool CloseHandle(IntPtr hObject);
-
-    static IntPtr CreateKillOnCloseJob()
-    {
-        var job = CreateJobObject(IntPtr.Zero, null);
-        if (job == IntPtr.Zero)
-            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-
-        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-
-        int length = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
-        IntPtr p = Marshal.AllocHGlobal(length);
-        try
-        {
-            Marshal.StructureToPtr(info, p, false);
-            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, p, (uint)length))
-                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(p);
-        }
-
-        return job;
-    }
-    #endregion
 }
