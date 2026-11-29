@@ -140,9 +140,10 @@ public sealed partial class SetupProxyForSystem : TemplatePage
 
     private async void GoForwardButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!await global::CDPIUI.Helper.Basic.ProxyAddressWarning.ConfirmAsync(XamlRoot, IPValue.Text))
-            return;
-        if (SaveSettings())
+        if (await global::CDPIUI.Helper.Basic.ProxyAddressConfirmation.ConfirmAndApplyAsync(
+                () => (IPValue.Text, false),
+                address => global::CDPIUI.Helper.Basic.ProxyAddressWarning.ConfirmAsync(XamlRoot, address),
+                SaveSettings))
             Navigate<ProxySetupCompletePage>();
     }
 

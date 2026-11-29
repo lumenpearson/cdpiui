@@ -34,8 +34,9 @@ A user starts this workflow manually (`workflow_dispatch`).
 | Input | Default | Meaning |
 |-------|---------|---------|
 | `version` | empty | The version for `requirements.json`. If empty, the workflow uses the first `FileVersion` in `CDPIUI/CDPIUI.csproj`. The value must match `^\d+(\.\d+){1,3}$`. |
-| `previous_repository` | `Storik4pro/cdpiui` | The repository whose release contains the previous `_portable.zip`. |
+| `previous_repository` | `Storik4pro/cdpiui` | The GitHub.com repository in `OWNER/REPO` format whose release contains the previous `_portable.zip`. |
 | `previous_tag` | empty | The release tag of the previous `_portable.zip`. If empty, the workflow uses the latest release. With `none`, the workflow makes a full patch. |
+| `previous_sha256` | empty | A trusted 64-character SHA-256 for an older asset with no GitHub digest. Use it with an exact `previous_tag`. A supplied value must agree with any published digest. |
 | `patch_urls` | empty | Patches that the application must install first, separated by spaces. The workflow writes them to `patch_urls`. |
 
 ### Secrets
@@ -66,8 +67,8 @@ rejects all signed catalogs, also its own patches.
 3. Check the installer file list (`check_setup_files.ps1`).
 4. Build the MSI.
 5. Find the version.
-6. Download the previous `_portable.zip` with `gh release download`. The workflow skips this step if `previous_tag` is `none`.
-7. Make the patch with `make_patch.ps1`.
+6. Read the release metadata from GitHub.com. Download its `_portable.zip` for the resolved tag and compare the SHA-256 with the published digest. The patch builder receives the file only after the comparison passes. If the digest is absent, provide a trusted SHA-256 obtained from an independent record for that exact tag, or set `previous_tag` to `none` for a full patch.
+7. Make the patch with `make_patch.ps1`. With `previous_tag=none`, the workflow skips the release lookup and creates a full patch.
 8. Make the portable archive:
    1. Copy the publish folder.
    2. Change the name of `Update.exe` to `_Update.exe`.
