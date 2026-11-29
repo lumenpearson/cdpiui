@@ -1,4 +1,5 @@
 using CDPIUI.Core.Basic;
+using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.Application;
 using CDPIUI.Core.Store.Database;
 using CDPIUI.Core.Store.Network;
