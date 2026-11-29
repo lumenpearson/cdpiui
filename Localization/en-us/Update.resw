@@ -44,7 +44,7 @@ If the problem persists, contact support.
 ERROR CODE: {0}</value>
   </data>
   <data name="RecoveryRequired" xml:space="preserve">
-    <value>The update stopped to preserve the backup at {0}. Keep the folder and restore the previous version before you try again.</value>
+    <value>The update stopped to preserve recovery data at {0}. Save the recovery data and restore a working installation before you try again.</value>
   </data>
   <data name="UpdateAlreadyRunning" xml:space="preserve">
     <value>An update is already in progress for this installation.</value>
