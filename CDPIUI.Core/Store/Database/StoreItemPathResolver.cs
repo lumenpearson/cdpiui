@@ -2,7 +2,7 @@ using CDPIUI.Shared;
 
 namespace CDPIUI.Core.Store.Database;
 
-/// <summary>Resolves existing item directories after the application data directory moves.</summary>
+/// <summary>Resolves and compares registered Store item directories.</summary>
 internal sealed class StoreItemPathResolver
 {
     private readonly string _dataDirectory;
@@ -38,6 +38,28 @@ internal sealed class StoreItemPathResolver
             : Path.GetFileName((absolute ?? storedDirectory).TrimEnd(
                 Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         return ResolveItemFolder(folderName, directoryExists);
+    }
+
+    internal bool ItemDirectoriesOverlap(string directory, string otherDirectory)
+    {
+        string? candidate = NormalizeAbsolutePath(directory);
+        string? other = NormalizeAbsolutePath(otherDirectory);
+        if (candidate == null || other == null || !IsBelow(candidate, _itemsDirectory))
+            return false;
+
+        // A registered Items root also claims its children.
+        if (string.Equals(other, _itemsDirectory, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return IsBelow(other, _itemsDirectory) &&
+            (string.Equals(candidate, other, StringComparison.OrdinalIgnoreCase) ||
+                IsBelow(candidate, other) || IsBelow(other, candidate));
+    }
+
+    private static bool IsBelow(string path, string directory)
+    {
+        string prefix = Path.EndsInDirectorySeparator(directory) ? directory : directory + Path.DirectorySeparatorChar;
+        return path.Length > directory.Length && path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
     private string? ResolveItemFolder(string? folderName, Func<string, bool> directoryExists)

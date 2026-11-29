@@ -249,20 +249,29 @@ public partial class StoreHelper :
 
         try
         {
-            var item = DatabaseHelper.Instance.GetItemById(itemId);
+            var database = DatabaseHelper.Instance;
+            var item = database.GetItemById(itemId);
             if (item == null)
                 return true;
             if (!StoreItemIds.CanRemove(item.Id))
                 return false;
 
+            string? directory = StoreItemIds.IsItemFolder(item.Directory) ? Path.GetFullPath(item.Directory!) : null;
+            if (!CheckRegisteredRemovalDirectory(database, itemId, ref directory))
+                return false;
+
             if (await StopComponentForFileChanges(item) == null)
                 return false;
 
+            // An operation for another item can register a directory while this item stops.
+            if (!CheckRegisteredRemovalDirectory(database, itemId, ref directory))
+                return false;
+
             // A missing directory is harmless. Other file errors must retain the registration.
-            if (item.Directory is string directory && StoreItemIds.IsItemFolder(directory))
+            if (directory != null)
                 await StoreItemFolders.DeleteItemDirectoryAsync(directory);
 
-            if (!DatabaseHelper.Instance.TryDeleteItemById(itemId))
+            if (!database.TryDeleteItemById(itemId))
                 return false;
         }
         catch (Exception error) when (error is SqliteException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -273,6 +282,30 @@ public partial class StoreHelper :
 
         ItemRemoved?.Invoke(itemId);
         return true;
+    }
+
+    private static bool CheckRegisteredRemovalDirectory(DatabaseHelper database, string itemId, ref string? directory)
+    {
+        if (directory == null)
+            return true;
+
+        var paths = new StoreItemPathResolver(Directories.DataDirectory, Directories.StoreItemsDirectory);
+        if (!database.HasCompetingRemovalDirectoryRegistration(itemId, directory, paths))
+            return true;
+
+        try
+        {
+            _ = File.GetAttributes(directory);
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            // An absent folder still permits removing its registration.
+            directory = null;
+            return true;
+        }
+
+        Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot remove {itemId} because another registration overlaps its directory.");
+        return false;
     }
 
     public async Task CheckUpdates()

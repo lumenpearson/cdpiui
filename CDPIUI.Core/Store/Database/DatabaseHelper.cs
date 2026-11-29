@@ -229,6 +229,28 @@ public class DatabaseHelper
             return ReadItemById(connection, id);
     }
 
+    internal bool HasCompetingRemovalDirectoryRegistration(string itemId, string directory, StoreItemPathResolver paths)
+    {
+        using var connection = new SqliteConnection(_localDatabaseConnectionString);
+        connection.Open();
+
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Directory FROM Items WHERE Id IS NOT @Id AND Directory IS NOT NULL";
+        command.Parameters.AddWithValue("@Id", itemId);
+
+        lock (_databaseRequestLock)
+        {
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.GetValue(0) is string otherDirectory && paths.ItemDirectoriesOverlap(directory, otherDirectory))
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     private static DatabaseStoreItem? ReadItemById(
         SqliteConnection connection, string id, SqliteTransaction? transaction = null)
     {
