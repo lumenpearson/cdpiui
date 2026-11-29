@@ -25,6 +25,7 @@ public enum CatalogVerification
 public static class CatalogVerifier
 {
     private static readonly TimeSpan FileCheckTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan FileCheckCleanupWait = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Checks the catalog signature and that the files of the directory match the catalog
@@ -123,24 +124,37 @@ public static class CatalogVerifier
         startInfo.Environment["CDPIUI_CATALOG_SKIP"] = string.Join("|",
             new[] { "catalog.cat" }.Concat(filesToSkip.Select(EscapeWildcards)));
 
-        using var process = Process.Start(startInfo);
-        if (process == null)
+        using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnExit(object? sender, EventArgs args) => exited.TrySetResult(true);
+        process.Exited += OnExit;
+
+        if (!process.Start())
             return false;
 
-        Task<string> output = process.StandardOutput.ReadToEndAsync();
-        Task<string> errors = process.StandardError.ReadToEndAsync();
-        Task exited = Task.Run(() => process.WaitForExit());
-
-        if (await Task.WhenAny(exited, Task.Delay(FileCheckTimeout)) != exited)
+        try
         {
-            try
-            { process.Kill(); }
-            // The process has just exited or cannot be ended; the check fails either way.
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException) { }
-            return false;
+            using StreamReader output = process.StandardOutput;
+            using StreamReader errors = process.StandardError;
+            return await CatalogProcessOutput.ReadResultAsync(
+                output, errors, exited.Task, () => StopVerifier(process),
+                FileCheckTimeout, FileCheckCleanupWait).ConfigureAwait(false);
         }
+        finally
+        {
+            process.Exited -= OnExit;
+            exited.TrySetCanceled();
+        }
+    }
 
-        await Task.WhenAll(output, errors);
-        return string.Equals(output.Result.Trim(), "Valid", StringComparison.OrdinalIgnoreCase);
+    private static void StopVerifier(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.Kill();
+        }
+        // The process may have exited or may not be stoppable. The check already failed.
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException) { }
     }
 }
