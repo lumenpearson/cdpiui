@@ -10,7 +10,9 @@ namespace CDPIUI.TrayIcon.Helper.Basic;
 public class PipeServer : PipeServiceBase
 {
     private int _maxServerInstances = 1;
+    private readonly object _listenerLifetime = new();
     private Task? _listenerTask;
+    private Task? _stopTask;
 
     private bool _isAuthorized = false;
 
@@ -42,18 +44,21 @@ public class PipeServer : PipeServiceBase
 
     public void Start()
     {
-        if (CancellationToken != null)
-            throw new InvalidOperationException("Server already started");
-        CreateCancellationToken();
+        lock (_listenerLifetime)
+        {
+            if (_listenerTask != null)
+                throw new InvalidOperationException("Server already started");
 
-        _listenerTask = Task.Run(() => ListenLoopAsync());
+            CreateCancellationToken();
+            CancellationToken stopToken = CancellationToken.GetValueOrDefault();
+            _stopTask = null;
+            _listenerTask = Task.Run(() => ListenLoopAsync(stopToken));
+        }
     }
 
-
-
-    private async Task ListenLoopAsync()
+    private async Task ListenLoopAsync(CancellationToken stopToken)
     {
-        while (!(CancellationToken?.IsCancellationRequested ?? true))
+        while (!stopToken.IsCancellationRequested)
         {
             _isAuthorized = false;
             try
@@ -92,14 +97,14 @@ public class PipeServer : PipeServiceBase
                 _isPipeNamePublished = false;
                 Logger?.CreateWarningLog(nameof(PipeServer), $"Cannot create or publish the pipe, retrying with a new name: {ex.Message}");
                 try
-                { await Task.Delay(TimeSpan.FromSeconds(2), CancellationToken ?? default); }
-                catch (OperationCanceledException) { break; }
+                { await Task.Delay(TimeSpan.FromSeconds(2), stopToken); }
+                catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { break; }
                 continue;
             }
 
             try
             {
-                await ((NamedPipeServerStream)PipeStream).WaitForConnectionAsync(CancellationToken ?? default);
+                await ((NamedPipeServerStream)PipeStream).WaitForConnectionAsync(stopToken);
 
                 int threadId = Thread.CurrentThread.ManagedThreadId;
                 if (!PipePeerVerifier.IsClientExpected((NamedPipeServerStream)PipeStream, PipeAccessPolicy.ExpectedClientPath))
@@ -129,7 +134,7 @@ public class PipeServer : PipeServiceBase
                 });
                 await HandleConnectionAsync();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
             {
                 break;
             }
@@ -231,28 +236,54 @@ public class PipeServer : PipeServiceBase
         await CommandsHandler.HandleCommandAsync(message);
     }
 
-    // Overrides a void member, so it cannot return a Task; nothing may escape it.
-    public override async void Dispose()
+    // A disconnect callback runs on the listener and can request stop without joining itself.
+    public override void Dispose() => _ = StopAsync();
+
+    internal Task StopAsync()
+    {
+        lock (_listenerLifetime)
+        {
+            if (_stopTask != null)
+                return _stopTask;
+            if (_listenerTask is not { } listener || CancellationTokenSource is not { } stopSource)
+                return Task.CompletedTask;
+
+            _stopTask = Task.Run(() => StopListenerAsync(listener, stopSource));
+            return _stopTask;
+        }
+    }
+
+    private async Task StopListenerAsync(Task listener, CancellationTokenSource stopSource)
     {
         try
         {
             try
             {
-                if (_listenerTask != null)
-                    await _listenerTask.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // The listener stops by cancellation; this is the normal end.
+                stopSource.Cancel();
             }
             finally
             {
-                base.Dispose();
+                // The listener closes its connection and notifies subscribers before it returns.
+                await listener.ConfigureAwait(false);
             }
+        }
+        catch (OperationCanceledException) when (stopSource.IsCancellationRequested)
+        {
+            // The listener stopped in response to the session cancellation.
         }
         catch (Exception ex)
         {
-            Basic.Logger.Instance.CreateErrorLog(nameof(PipeServer), $"Pipe server dispose failed: {ex}");
+            Logger?.CreateErrorLog(nameof(PipeServer), $"Pipe server stop failed: {ex}");
+        }
+        finally
+        {
+            lock (_listenerLifetime)
+            {
+                stopSource.Dispose();
+                CancellationTokenSource = null;
+                CancellationToken = null;
+                _listenerTask = null;
+            }
         }
     }
 
