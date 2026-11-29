@@ -14,7 +14,7 @@ public sealed class PipeConnectionReceiveTests
         string pipeName = Guid.NewGuid().ToString("N");
         using var server = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        var receiver = new RecordingReceiver(server, token);
+        var receiver = new RecordingReceiver(server);
         var message = ServiceMessageModel.ConnectionSuccessful();
 
         Task receive;
@@ -37,10 +37,10 @@ public sealed class PipeConnectionReceiveTests
     {
         private readonly TaskCompletionSource _messageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public RecordingReceiver(PipeStream connection, CancellationToken token)
+        public RecordingReceiver(PipeStream connection)
         {
             PipeStream = connection;
-            CancellationToken = token;
+            CancellationToken = System.Threading.CancellationToken.None;
         }
 
         public List<IPipeMessage> Messages { get; } = [];
