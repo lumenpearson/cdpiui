@@ -24,8 +24,7 @@ public sealed class ConfigShareService
     private const string ManifestName = "manifest.json";
     // A package holds site lists, IP sets, Lua scripts and fake packets. A large domain list with
     // some hundred thousand names has some MiB; the other files have some kilobytes. The reader
-    // keeps an entry in memory to check its SHA-256, so the limits also cap what a crafted package
-    // can make the GUI allocate.
+    // checks these limits before allocating an entry buffer for SHA-256 verification.
     internal const long MaxEntryBytes = 32L * 1024 * 1024;
     internal const long MaxTotalBytes = 64L * 1024 * 1024;
     private const long MaxCompressionRatio = 200;
@@ -179,10 +178,16 @@ public sealed class ConfigShareService
             });
             config.packId = directory;
             config.file_name = null;
-            foreach (var resource in manifest.Resources.Where(item => item.RewriteReferences))
+            var writer = new ConfigShareResourceWriter(MaxEntryBytes, MaxTotalBytes, references);
+            foreach (var resource in manifest.Resources)
             {
-                string destination = SafeDestination(directory, resource.Path);
-                File.WriteAllText(destination, ReplaceReferences(File.ReadAllText(destination), references), new UTF8Encoding(false));
+                if (resource.RewriteReferences)
+                {
+                    string destination = SafeDestination(directory, resource.Path);
+                    writer.Rewrite(destination, destination);
+                }
+                else
+                    writer.AccountUnchanged(resource.Length);
             }
             Log($"Opened {Path.GetFileName(path)}: {manifest.Resources.Count} resources.");
             return new ConfigSharePackage(directory, Path.GetFullPath(path), manifest, config);
@@ -376,15 +381,16 @@ public sealed class ConfigShareService
     private static void CopyResources(ConfigSharePackage package, string resourceDirectory,
         IReadOnlyDictionary<string, string> libraryReferences)
     {
+        var writer = new ConfigShareResourceWriter(MaxEntryBytes, MaxTotalBytes, libraryReferences);
         foreach (var resource in package.Manifest.Resources)
         {
             string source = SafeDestination(package.DirectoryPath, resource.Path);
             string destination = SafeDestination(resourceDirectory, resource.Path);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             if (resource.RewriteReferences)
-                File.WriteAllText(destination, ReplaceReferences(File.ReadAllText(source), libraryReferences), new UTF8Encoding(false));
+                writer.Rewrite(source, destination);
             else
-                File.Copy(source, destination, false);
+                writer.CopyUnchanged(source, destination);
         }
     }
 
@@ -426,20 +432,14 @@ public sealed class ConfigShareService
         }
     }
 
-    internal static string ReplaceReferences(string text, IReadOnlyDictionary<string, string> replacements)
-    {
-        if (replacements.Count == 0)
-            return text;
-        string pattern = string.Join("|", replacements.Keys.OrderByDescending(key => key.Length).Select(Regex.Escape));
-        return Regex.Replace(text, pattern, match => replacements[match.Value], RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
-            TimeSpan.FromSeconds(5));
-    }
+    internal static string ReferencePattern(IReadOnlyDictionary<string, string> replacements) =>
+        string.Join("|", replacements.Keys.OrderByDescending(key => key.Length).Select(Regex.Escape));
 
     internal static string ReplaceConfigReferences(string text, IReadOnlyDictionary<string, string> replacements)
     {
         if (replacements.Count == 0)
             return text;
-        string pattern = string.Join("|", replacements.Keys.OrderByDescending(key => key.Length).Select(Regex.Escape));
+        string pattern = ReferencePattern(replacements);
         int quoteScanOffset = 0;
         char quote = '\0';
         return Regex.Replace(text, pattern, match =>
