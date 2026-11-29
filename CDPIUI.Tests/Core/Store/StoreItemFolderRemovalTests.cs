@@ -12,13 +12,13 @@ public sealed class StoreItemFolderRemovalTests : IDisposable
         string directory = Directory.CreateDirectory(Path.Combine(_scratch, "item")).FullName;
         await File.WriteAllTextAsync(Path.Combine(directory, "readme.txt"), "fixture data");
 
-        Assert.True(await StoreItemFolders.TryDeleteItemDirectoryAsync(directory));
+        await StoreItemFolders.DeleteItemDirectoryAsync(directory);
         Assert.False(Directory.Exists(directory));
-        Assert.True(await StoreItemFolders.TryDeleteItemDirectoryAsync(directory));
+        await StoreItemFolders.DeleteItemDirectoryAsync(directory);
     }
 
     [Fact]
-    public async Task AFileInUseKeepsRemovalFromReportingSuccessOnWindows()
+    public async Task AFileInUseCausesRemovalToFailOnWindows()
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -29,7 +29,9 @@ public sealed class StoreItemFolderRemovalTests : IDisposable
 
         using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            Assert.False(await StoreItemFolders.TryDeleteItemDirectoryAsync(directory));
+            Exception? error = await Record.ExceptionAsync(() =>
+                StoreItemFolders.DeleteItemDirectoryAsync(directory).WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
             Assert.True(File.Exists(file));
         }
     }

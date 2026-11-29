@@ -14,14 +14,15 @@ public sealed class PipeConnectionSendTests
         string pipeName = Guid.NewGuid().ToString("N");
         using var current = CreateServer(pipeName);
         using var receiver = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-        await Task.WhenAll(current.WaitForConnectionAsync(timeout.Token), receiver.ConnectAsync(timeout.Token));
+        CancellationToken token = timeout.Token;
+        await Task.WhenAll(current.WaitForConnectionAsync(token), receiver.ConnectAsync(token)).WaitAsync(token);
 
         sender.Bind(current);
-        Assert.False(await sender.SendBoundAsync("previous reply", previous, timeout.Token));
-        Assert.True(await sender.SendBoundAsync("current reply", current, timeout.Token));
-
         var reader = new StreamString(receiver);
-        Assert.Equal("current reply", await reader.ReadStringAsync(timeout.Token));
+        Task<string> reply = reader.ReadStringAsync(token);
+        Assert.False(await sender.SendBoundAsync("previous reply", previous, token).WaitAsync(token));
+        Assert.True(await sender.SendBoundAsync("current reply", current, token).WaitAsync(token));
+        Assert.Equal("current reply", await reply.WaitAsync(token));
     }
 
     private static NamedPipeServerStream CreateServer(string? name = null) =>

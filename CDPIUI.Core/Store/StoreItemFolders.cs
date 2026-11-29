@@ -16,26 +16,21 @@ internal static class StoreItemFolders
     /// <summary>
     /// Deletes the folder of an item, retrying while its files are still in use.
     /// </summary>
-    public static async Task<bool> TryDeleteItemDirectoryAsync(string directory)
+    public static async Task DeleteItemDirectoryAsync(string directory)
     {
         for (int attempt = 1; ; attempt++)
         {
             try
             {
                 Directory.Delete(directory, recursive: true);
-                return true;
+                return;
             }
             catch (DirectoryNotFoundException) when (!Path.Exists(directory))
             {
-                return true;
+                return;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (attempt < 5 && error is (IOException or UnauthorizedAccessException))
             {
-                if (attempt == 5)
-                {
-                    Logger.Instance.CreateErrorLog(nameof(StoreHelper), $"Cannot delete \"{directory}\": {ex.Message}");
-                    return false;
-                }
                 await Task.Delay(500 * attempt);
             }
         }

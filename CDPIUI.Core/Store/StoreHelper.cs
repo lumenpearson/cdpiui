@@ -242,9 +242,8 @@ public partial class StoreHelper :
                 return false;
 
             // A missing directory is harmless. Other file errors must retain the registration.
-            if (item.Directory is string directory && StoreItemIds.IsItemFolder(directory) &&
-                !await StoreItemFolders.TryDeleteItemDirectoryAsync(directory))
-                return false;
+            if (item.Directory is string directory && StoreItemIds.IsItemFolder(directory))
+                await StoreItemFolders.DeleteItemDirectoryAsync(directory);
 
             if (!DatabaseHelper.Instance.TryDeleteItemById(itemId))
                 return false;
