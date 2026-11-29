@@ -71,6 +71,7 @@ public sealed class StoreFirstInstallStageTests : IDisposable
         }
         Assert.Equal("another operation", File.ReadAllText(marker));
         Assert.Equal(ItemFolder, Assert.Single(_items.EnumerateDirectories()).FullName);
+        Assert.Empty(_items.Parent!.EnumerateDirectories(".install-*"));
     }
 
     [Fact]
@@ -99,6 +100,7 @@ public sealed class StoreFirstInstallStageTests : IDisposable
 
         Assert.Equal("existing content", File.ReadAllText(marker));
         Assert.Equal(ItemFolder, Assert.Single(_items.EnumerateDirectories()).FullName);
+        Assert.Empty(_items.Parent!.EnumerateDirectories(".install-*"));
     }
 
     [Theory]
