@@ -137,6 +137,10 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      - name: Verify the previous release archive gate
+        shell: pwsh
+        run: ./.github/scripts/tests/test_previous_portable_download.ps1
+
       # The same commands as build_portable.ps1: framework-dependent single-file executables.
       - name: Build and publish Update and EditHostFile
         shell: pwsh
