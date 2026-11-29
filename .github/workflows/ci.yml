@@ -50,6 +50,19 @@ jobs:
           fi
           "$RUNNER_TEMP/gitleaks" git . --config .gitleaks.toml --redact --no-banner --log-opts="$BASE_SHA..HEAD"
 
+  updater-portable-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Create build secrets stub
+        shell: pwsh
+        run: ./.github/scripts/create_secret_stub.ps1
+      - name: Test updater file operations
+        run: dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj -c Release -p:EnableWindowsTargeting=true --filter FullyQualifiedName~UpdateInstallHelperTests
+
   libraries:
     runs-on: windows-latest
     steps:
@@ -136,6 +149,10 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 8.0.x
+
+      - name: Verify the previous release archive gate
+        shell: pwsh
+        run: ./.github/scripts/tests/test_previous_portable_download.ps1
 
       # The same commands as build_portable.ps1: framework-dependent single-file executables.
       - name: Build and publish Update and EditHostFile
