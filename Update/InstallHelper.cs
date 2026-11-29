@@ -4,6 +4,9 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -30,6 +33,7 @@ public class InstallHelper
     private string _archiveFilePath;
     private string _targetFolder;
     private string _targetExecutable;
+    private bool _ownsBackup;
     private readonly List<string> _skipFiles = new List<string> { "Update.exe", "catalog.cat" };
 
     public Action<InstallState> InstallationStateChanged;
@@ -48,16 +52,17 @@ public class InstallHelper
         _archiveFilePath = archiveFilePath;
         _targetFolder = targetFolder;
         _targetExecutable = targetExecutable;
+        _ownsBackup = false;
         FinishStatus = InstallError.None;
     }
 
     public void StartInstall()
     {
-        Task.Run(async () =>
+        Task.Run(() =>
         {
             try
             {
-                await RunInstallAsync();
+                RunWithTargetLock();
             }
             catch (Exception ex)
             {
@@ -69,11 +74,54 @@ public class InstallHelper
         });
     }
 
-    private async Task RunInstallAsync()
+    private void RunWithTargetLock()
+    {
+        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_targetFolder));
+        string pathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
+        using var mutex = new Mutex(false, @"Global\CDPIUI_Update_" + pathHash);
+        if (!TryAcquireTargetLock(mutex))
+        {
+            FinishStatus = InstallError.UpdateAlreadyRunning;
+            ErrorOccurred?.Invoke(FinishStatus, Strings.UpdateAlreadyRunning);
+            InstallationStateChanged?.Invoke(InstallState.Error);
+            return;
+        }
+
+        try
+        {
+            // Release the mutex on its acquiring thread after all asynchronous file work finishes.
+            RunInstallAsync(ApplicationProcessCloser.StopApplication).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+
+    private static bool TryAcquireTargetLock(Mutex mutex)
+    {
+        try
+        {
+            return mutex.WaitOne(0);
+        }
+        catch (AbandonedMutexException)
+        {
+            // Ownership transferred. RunInstallAsync checks whether recovery is needed.
+            return true;
+        }
+    }
+
+    internal async Task RunInstallAsync(Func<bool> stopApplication)
     {
         InstallationStateChanged?.Invoke(InstallState.Prepare);
+        if (!CheckBackup())
+        {
+            InstallationStateChanged?.Invoke(InstallState.Error);
+            return;
+        }
+
         Log("Starting extraction process");
-        if (!ApplicationProcessCloser.StopApplication())
+        if (!stopApplication())
             FinishStatus = InstallError.PermissionDenied;
 
         InstallationStateChanged?.Invoke(InstallState.Unpack);
@@ -84,6 +132,12 @@ public class InstallHelper
         {
             InstallationStateChanged?.Invoke(InstallState.Copy);
             applied = ApplyStaged(stagedFiles);
+        }
+
+        if (FinishStatus == InstallError.RecoveryRequired)
+        {
+            InstallationStateChanged?.Invoke(InstallState.Error);
+            return;
         }
 
         if (applied)
@@ -135,12 +189,49 @@ public class InstallHelper
     // update) deleted files that an earlier patch had brought and this one did not change.
     private string ObsoleteManifestPath => Path.Combine(_targetFolder, ".update-manifest");
 
+    private bool CheckBackup()
+    {
+        string backup = Path.GetFullPath(BackupFolder);
+        try
+        {
+            FileAttributes? attributes = ReadBackupAttributes(backup);
+            if (attributes is null
+                || ((attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory
+                    && !Directory.EnumerateFileSystemEntries(backup).Any()))
+                return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"Cannot inspect update backup {backup}: {ex.Message}");
+        }
+
+        FinishStatus = InstallError.RecoveryRequired;
+        Log($"Update stopped with recovery files at {backup}.");
+        ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.RecoveryRequired, backup));
+        return false;
+    }
+
+    private static FileAttributes? ReadBackupAttributes(string backup)
+    {
+        try
+        {
+            return File.GetAttributes(backup);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// Extracts the update into the staging folder without touching the installed files.
     /// </summary>
     /// <returns>Relative paths of the staged files, or null if the update cannot be applied</returns>
     internal async Task<List<string>> StageAsync()
     {
+        if (!CheckBackup())
+            return null;
+
         try
         {
             if (string.IsNullOrWhiteSpace(_archiveFilePath) || !File.Exists(_archiveFilePath))
@@ -153,7 +244,6 @@ public class InstallHelper
                 Directory.CreateDirectory(_targetFolder);
 
             DeleteDirectory(StagingFolder);
-            DeleteDirectory(BackupFolder);
             Directory.CreateDirectory(StagingFolder);
 
             using (var zip = ZipFile.OpenRead(_archiveFilePath))
@@ -254,6 +344,9 @@ public class InstallHelper
     /// </summary>
     internal bool ApplyStaged(List<string> stagedFiles)
     {
+        if (!CheckBackup())
+            return false;
+
         // Relative path and whether an installed file was moved to the backup folder.
         var applied = new List<KeyValuePair<string, bool>>();
         try
@@ -272,6 +365,7 @@ public class InstallHelper
                 bool backedUp = false;
                 if (File.Exists(destPath))
                 {
+                    _ownsBackup = true;
                     Directory.CreateDirectory(Path.GetDirectoryName(backupPath));
                     File.Move(destPath, backupPath);
                     backedUp = true;
@@ -332,8 +426,8 @@ public class InstallHelper
 
     private void Cleanup()
     {
-        // Keep the backup if a rollback did not finish, so the files can still be recovered by hand.
-        if (FinishStatus != InstallError.NoOldVersion)
+        // Remove only the backup used by this apply or its completed rollback.
+        if (_ownsBackup && FinishStatus != InstallError.NoOldVersion)
             DeleteDirectory(BackupFolder);
         DeleteDirectory(StagingFolder);
         try

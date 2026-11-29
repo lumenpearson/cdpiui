@@ -46,7 +46,9 @@ The project has no manifest of its own. The .NET SDK embeds the default manifest
 
 ## Procedure
 
-`Update/InstallHelper.cs` contains all the logic. The procedure starts when the window opens.
+`Update/InstallHelper.cs` contains all the logic. The procedure starts when the window opens. The tool holds a named lock for the normalized installation path until the file operation finishes. If an update already holds that lock, a second invocation stops.
+
+Before stopping the application, the tool checks `<install>\.update-backup`. A nonempty backup or a backup path the tool cannot inspect stops the new update. The message shows the recovery path. The tool leaves the backup, staging folder and installed files in place.
 
 1. **Stop the application.**
    - The tool sets the `Global\CDPIUI_TrayShutdown` event. The tray then exits as from its menu: it stops the components and restores the proxy settings.
@@ -54,7 +56,7 @@ The project has no manifest of its own. The .NET SDK embeds the default manifest
    - The tool stops all remaining `goodbyeDPI`, `CDPIUI` and `CDPIUI_TrayIcon` processes (`Process.Kill`).
    - The tool waits a maximum of 10 s for each process name. If a process continues to run, the tool does not change files.
 2. **Stage the files.**
-   - The tool deletes the old `<install>\.update-staging` and `<install>\.update-backup` folders.
+   - The tool deletes the old `<install>\.update-staging` folder.
    - Before it extracts a file, the tool checks the archive limits of the tray (`ArchivePaths.EnsureWithinLimits`): a maximum of 20000 entries, a maximum of 1 GiB of data and a maximum compression ratio of 200 for an entry of 1 MiB or more. If the archive is not within the limits, the tool stops the update. The tray does this check before it starts the tool. The tool does it again, because a package can reach the tool in a different way.
    - The tool extracts the package into a new `.update-staging` folder.
    - The tool stops the update if an entry gives more data than its header says (`ArchivePaths.ExtractToFileBounded`).
@@ -73,7 +75,7 @@ The project has no manifest of its own. The .NET SDK embeds the default manifest
    - In that case, an error message tells the user to install the application again. The tool keeps the backup folder for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.
 5. **Finish the update.**
-   - The tool deletes the staging folder and the backup folder.
+   - The tool deletes the staging folder. It deletes the backup used by this update after applying the files or finishing a complete rollback.
    - The tool deletes the `<install>\.update-manifest` file, if it exists. Earlier versions of the tool wrote this file.
    - The tool starts the tray.
 

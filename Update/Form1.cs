@@ -112,7 +112,10 @@ public partial class MainWindow : Form
             BeginInvoke(new Action(() => ErrorOccurred(installError, error)));
             return;
         }
-        MessageBox.Show(this, string.Format(Strings.ErrorMessage, error), Strings.ErrorTitle,
+        string message = installError is InstallError.RecoveryRequired or InstallError.UpdateAlreadyRunning
+            ? error
+            : string.Format(Strings.ErrorMessage, error);
+        MessageBox.Show(this, message, Strings.ErrorTitle,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
         Application.Exit();
     }
