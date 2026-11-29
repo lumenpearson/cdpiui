@@ -37,7 +37,9 @@ The file list comes only from `ConfigItem.UsedFiles`. The export resolves each p
 | Size of the `.cdpiconfig` file | 76 MiB: the resources, `manifest.json` and 8 MiB for the ZIP headers |
 | Compression ratio of an entry larger than 1 MiB | 200 |
 
-The limits agree with the content of a preset. A site list or an IP set is usually smaller than 1 MiB. A large domain list with some hundred thousand names has some MiB. Lua scripts and fake packets have some kilobytes. The reader keeps one resource in memory to calculate its SHA-256. Thus the limits also set the maximum memory that a package can make the GUI use. The export uses the same limits, so it does not make a package that the reader rejects (`SHARE_TOO_LARGE`).
+The limits agree with the content of a preset. A site list or an IP set is usually smaller than 1 MiB. A large domain list with some hundred thousand names has some MiB. Lua scripts and fake packets have some kilobytes. The reader checks the archive limits before it allocates a resource buffer for SHA-256. The export uses the same archive limits.
+
+Preview and installation also apply the 32 MiB and 64 MiB limits to their resource files after reference replacement. Unchanged resources count toward the total. The writer encodes each rewritten resource as UTF-8 without a byte order mark, using a fixed output buffer. If the output exceeds a limit, ConfigShare reports `SHARE_TOO_LARGE` and attempts to remove the folders for the failed operation.
 
 Before the installation, the reader checks:
 

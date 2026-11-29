@@ -36,6 +36,23 @@ public sealed class ConfigShareReadTests : IDisposable
     }
 
     [Fact]
+    public void PreviewRewritesAResourceThroughTheExtractedPathMap()
+    {
+        const string resourceText = "list = share://resources/lists/hosts.txt";
+        var manifest = CreateManifest();
+        var resource = manifest.Resources.Single();
+        resource.RewriteReferences = true;
+        resource.Length = Encoding.UTF8.GetByteCount(resourceText);
+        resource.Sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(resourceText)));
+        string archivePath = CreatePackage(manifest, resourceText: resourceText);
+
+        using ConfigSharePackage package = new ConfigShareService().Read(archivePath);
+
+        string path = Path.Combine([package.DirectoryPath, .. HostsPath.Split('/')]);
+        Assert.Equal("list = " + path.Replace('\\', '/'), File.ReadAllText(path));
+    }
+
+    [Fact]
     public void ConfigReferencesPreserveQuoteStateAcrossSeveralMatches()
     {
         const string destination = "D:/Preset Lists/hosts.txt";
@@ -142,6 +159,46 @@ public sealed class ConfigShareReadTests : IDisposable
         AssertRejected(archivePath, "SHARE_TOO_LARGE");
     }
 
+    [Fact]
+    public void RewrittenResourcePreservesUnicodeAndLongestReference()
+    {
+        string path = Path.Combine(_directory, "library.txt");
+        File.WriteAllText(path, "☀️ SHARE://lists/hosts.txt share://lists 🚀", Encoding.Unicode);
+        var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["share://lists"] = "D:/é/lists",
+            ["share://lists/hosts.txt"] = "D:/ä/hosts.txt",
+        };
+        var writer = new ConfigShareResourceWriter(128, 256, replacements);
+
+        writer.Rewrite(path, path);
+
+        Assert.Equal(Encoding.UTF8.GetBytes("☀️ D:/ä/hosts.txt D:/é/lists 🚀"), File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void RewrittenAndUnchangedResourcesShareOneOutputBudget()
+    {
+        string source = Path.Combine(_directory, "library.txt");
+        string first = Path.Combine(_directory, "first.txt");
+        string second = Path.Combine(_directory, "second.txt");
+        File.WriteAllText(source, "ref");
+        var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ref"] = "é.txt",
+        };
+        var writer = new ConfigShareResourceWriter(10, 15, replacements);
+        writer.AccountUnchanged(4);
+        writer.Rewrite(source, first);
+
+        var failure = Assert.Throws<ConfigShareException>(() => writer.Rewrite(source, second));
+
+        Assert.Equal("SHARE_TOO_LARGE", failure.Code);
+        Assert.Equal("é.txt", File.ReadAllText(first));
+        Assert.Equal("ref", File.ReadAllText(source));
+        Assert.True(!File.Exists(second) || new FileInfo(second).Length <= 5);
+    }
+
     private static void AssertRejected(string archivePath, string code)
     {
         var exception = Assert.Throws<ConfigShareException>(() => new ConfigShareService().Read(archivePath));
@@ -205,13 +262,14 @@ public sealed class ConfigShareReadTests : IDisposable
         ConfigShareManifest? manifest,
         string resourcePath = HostsPath,
         string? extraEntry = null,
-        int resourceAttributes = 0)
+        int resourceAttributes = 0,
+        string resourceText = HostsText)
     {
         string archivePath = Path.Combine(_directory, "preset" + ConfigShareService.Extension);
         using var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create);
         if (manifest != null)
             WriteEntry(archive, "manifest.json", JSONConvertor.SerializeObject(manifest));
-        ZipArchiveEntry resource = WriteEntry(archive, resourcePath, HostsText);
+        ZipArchiveEntry resource = WriteEntry(archive, resourcePath, resourceText);
         if (resourceAttributes != 0)
             resource.ExternalAttributes = resourceAttributes;
         if (extraEntry != null)
