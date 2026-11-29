@@ -242,8 +242,8 @@ If GitHub fails, the library tries the GitLab mirror.
 1. `AddItemToQueue` adds the item with a new operation id. An item can be in the queue one time only.
 2. `InstallItemWorker` validates the item id.
 3. If the item is installed, the library stops the component and its driver service. It keeps the running state.
-4. The library creates `Store\Items\<id>`. It deletes the old content only when `cleanDirectoryBeforeInstalling` is `true`.
-5. An online item is downloaded through HTTPS to `TempFiles\Downloads`. The library then extracts or copies it into the item folder.
+4. The library selects the item path. On a first online install with no existing row or folder, supported downloads with no installer or script actions are staged beside `Store\Items`. The application update record, local user storage, redirected Items folders, and other installation paths use the canonical item folder. On ordinary item paths, the library removes old content only if `cleanDirectoryBeforeInstalling` is `true`.
+5. The library downloads an online item through HTTPS to `TempFiles\Downloads`. If it used staging, it checks cancellation before it moves the acquired files to `Store\Items\<id>`. The move preserves any item folder that appeared in the meantime.
 6. A local pack is moved into place (see "Staging and rollback").
 7. `AddItemToDatabase` runs `before_install_actions`, writes the database row, and runs `after_install_actions`.
    The two action lists get the item folder as `CurrentDirectory`. The library downloads the `DOWNLOAD=` requests of the two lists (see [LScript/README.md](LScript/README.md)).
@@ -251,7 +251,7 @@ If GitHub fails, the library tries the GitLab mirror.
 8. If the component ran before the update, the library starts it again.
 9. `ItemActionsStopped` makes `ComponentTasksManager` load the component list again.
 
-If a first installation fails, the library removes the item. If an update fails, the database row of the installed version stays.
+The library removes its staging directory on exit, including after cancellation before publication. It logs any cleanup error. A failed update keeps the installed item's database row.
 
 ### Staging and rollback
 
