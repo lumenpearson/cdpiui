@@ -5762,6 +5762,18 @@ Select [Classic] to use GoodbyeDPI-UI style markup</value>
   <data name="ConfigShareClose" xml:space="preserve">
     <value>Close</value>
   </data>
+  <data name="ConfigShareExternalResourcesTitle" xml:space="preserve">
+    <value>Include external files?</value>
+  </data>
+  <data name="ConfigShareExternalResourcesMessage" xml:space="preserve">
+    <value>This preset uses files outside its preset and component folders. Review the files before including them.</value>
+  </data>
+  <data name="ConfigShareIncludeExternalResources" xml:space="preserve">
+    <value>Include these files</value>
+  </data>
+  <data name="ConfigShareError_SHARE_EXTERNAL_RESOURCE_CONSENT_REQUIRED" xml:space="preserve">
+    <value>Review and approve the external files before exporting this preset.</value>
+  </data>
   <data name="ConfigShareCollecting" xml:space="preserve">
     <value>Collecting config files…</value>
   </data>

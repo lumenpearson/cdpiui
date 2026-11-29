@@ -164,6 +164,10 @@ internal sealed class ConfigMakerDocumentCoordinator
                 _host.Text("ConfigMakerTextSavedMessage"),
                 isError: false);
         }
+        catch (OperationCanceledException)
+        {
+            // The user declined to include external resources.
+        }
         catch (Exception exception)
         {
             _host.ShowDocumentMessage(
