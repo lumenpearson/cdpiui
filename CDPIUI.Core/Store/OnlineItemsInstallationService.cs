@@ -36,12 +36,12 @@ internal class OnlineItemsInstallationService
     public async Task<OperationResultModel<ILinkModel>> DownloadAndInstallItemFromOnlineStore(
         QueueItemModel qi,
         RepoItemModel item,
-        CancellationTokenSource cancellationTokenSource
-        )
+        CancellationTokenSource cancellationTokenSource,
+        StoreFirstInstallStage? firstInstall)
     {
         CreateDownloadWorker(qi.OperationId, cancellationTokenSource);
 
-        var result = await InstallationWorker(qi, item);
+        var result = await InstallationWorker(qi, item, firstInstall);
 
         return result;
     }
@@ -102,9 +102,7 @@ internal class OnlineItemsInstallationService
 
 
     private async Task<OperationResultModel<ILinkModel>> InstallationWorker(
-        QueueItemModel qi,
-        RepoItemModel item
-        )
+        QueueItemModel qi, RepoItemModel item, StoreFirstInstallStage? firstInstall)
     {
         string id = qi.ItemId;
         string version = qi.Version;
@@ -131,6 +129,21 @@ internal class OnlineItemsInstallationService
         if (DownloadWorker == null || linksResult.Result == null)
             return OperationResultModel<ILinkModel>
                 .FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.NULL_REFERENCE));
+
+        if (firstInstall != null)
+        {
+            try
+            {
+                itemFolder = CanStageDownloads(item, linksResult.Result)
+                    ? firstInstall.CreateStagingDirectory()
+                    : firstInstall.CreateCanonicalFolder();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return OperationResultModel<ILinkModel>.FailureResult(
+                    ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(ex)));
+            }
+        }
 
         foreach (var downloadLink in linksResult.Result)
         {
@@ -193,6 +206,26 @@ internal class OnlineItemsInstallationService
         {
             link = downloadUrl,
             version = tag
+        });
+    }
+
+    internal static bool CanStageDownloads(RepoItemModel item, IReadOnlyList<ILinkModel> links)
+    {
+        if (links.Count == 0 || !string.IsNullOrEmpty(item.before_install_actions) ||
+            !string.IsNullOrEmpty(item.after_install_actions))
+            return false;
+
+        return links.All(link =>
+        {
+            string? type = link switch
+            {
+                APILinkModel => item.filetype,
+                DownloadLinkModel download => download.type,
+                _ => null
+            };
+            return type.ToEnum(FileExtensionTypes.temp) is FileExtensionTypes.archive or
+                FileExtensionTypes.configPack or FileExtensionTypes.signedZip or FileExtensionTypes.lst or
+                FileExtensionTypes.raw;
         });
     }
 

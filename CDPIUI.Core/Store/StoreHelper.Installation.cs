@@ -26,7 +26,7 @@ public partial class StoreHelper
             qi.DownloadStage = qi.Status;
             ItemDownloadStageChanged?.Invoke(Tuple.Create(qi.OperationId, qi.Status));
             installed = await InstallItem(qi);
-            qi.Status = operationSource.IsCancellationRequested ? "CANC" : "END";
+            qi.Status = operationSource.IsCancellationRequested && !installed ? "CANC" : "END";
             qi.DownloadStage = qi.Status;
             ItemDownloadStageChanged?.Invoke(Tuple.Create(qi.OperationId, qi.Status));
         }
@@ -64,9 +64,10 @@ public partial class StoreHelper
     private async Task<bool> InstallItem(QueueItemModel qi)
     {
         bool wasInstalled = DatabaseHelper.Instance.IsItemInstalled(qi.ItemId);
-        var result = await InstallItemWorker(qi);
+        using StoreFirstInstallStage? firstInstall = CreateFirstInstallStage(qi, wasInstalled);
+        var result = await InstallItemWorker(qi, firstInstall);
 
-        if (_cancellationToken?.IsCancellationRequested == true)
+        if (_cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
             return false;
 
         if (!result.Success)
@@ -89,7 +90,7 @@ public partial class StoreHelper
             {
                 // A failed update keeps the installed version; only a failed first
                 // installation is cleaned up.
-                if (!wasInstalled)
+                if (!wasInstalled && firstInstall?.CanUseExistingFailureCleanup != false)
                 {
                     await RemoveItemAsync(qi.ItemId);
                     StoreItemFolders.DeleteFolderWithoutRecord(qi.ItemId);
@@ -104,7 +105,24 @@ public partial class StoreHelper
         return true;
     }
 
-    private async Task<OperationResultModel<EmptyResult>> InstallItemWorker(QueueItemModel qi)
+    private static StoreFirstInstallStage? CreateFirstInstallStage(QueueItemModel qi, bool wasInstalled)
+    {
+        if (wasInstalled || !string.IsNullOrEmpty(qi.PackFilePath) || !StoreItemIds.IsValid(qi.ItemId) ||
+            qi.ItemId == SharedConstants.ApplicationStoreId || qi.ItemId == SharedConstants.LocalUserItemsId)
+            return null;
+
+        string itemsDirectory = Directories.StoreItemsDirectory;
+        // A redirected Items folder might be on a different volume from the staging directory.
+        if (Directory.Exists(itemsDirectory) &&
+            (File.GetAttributes(itemsDirectory) & FileAttributes.ReparsePoint) != 0)
+            return null;
+
+        string itemFolder = Path.Combine(itemsDirectory, qi.ItemId);
+        return Path.Exists(itemFolder) ? null : new StoreFirstInstallStage(itemFolder);
+    }
+
+    private async Task<OperationResultModel<EmptyResult>> InstallItemWorker(
+        QueueItemModel qi, StoreFirstInstallStage? firstInstall)
     {
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath;
@@ -118,6 +136,11 @@ public partial class StoreHelper
         bool restartAfterUpdate = false;
         if (DatabaseHelper.Instance.IsItemInstalled(id))
         {
+            if (firstInstall != null)
+                return OperationResultModel<EmptyResult>.FailureResult(
+                    ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(
+                        new IOException("An item was registered during the first installation."))));
+
             DatabaseStoreItem installedItem = DatabaseHelper.Instance.GetItemById(id);
             requiredItems = installedItem.RequiredItemIds;
             // Running executables cannot be overwritten (issue #37).
@@ -126,12 +149,12 @@ public partial class StoreHelper
 
         string itemFolder = Path.Combine(Directories.StoreItemsDirectory, qi.ItemId);
 
-        var createDirResult = StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
-        if (createDirResult.ErrorHappens)
-            return createDirResult;
-
-        // For testing only
-        // await Task.Delay(10000);
+        if (firstInstall == null)
+        {
+            var createDirResult = StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
+            if (createDirResult.ErrorHappens)
+                return createDirResult;
+        }
 
         RepoItemModel item;
         string tag;
@@ -139,7 +162,7 @@ public partial class StoreHelper
 
         if (string.IsNullOrEmpty(packFilePath))
         {
-            var onlineDownloadResult = await DownloadItemOnline(id, qi);
+            var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall);
 
             if (!onlineDownloadResult.Success)
                 return onlineDownloadResult.ToEmptyResult();
@@ -166,6 +189,20 @@ public partial class StoreHelper
             return OperationResultModel<EmptyResult>
                 .UnSuccessResult();
 
+        if (firstInstall != null)
+        {
+            try
+            {
+                if (!firstInstall.PublishUnlessCancelled(_cancellationToken.GetValueOrDefault()))
+                    return OperationResultModel<EmptyResult>.UnSuccessResult();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return OperationResultModel<EmptyResult>.FailureResult(
+                    ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(ex)));
+            }
+        }
+
         if (id == SharedConstants.ApplicationStoreId)
             return await PrepareApplicationUpdate(itemFolder);
 
@@ -190,7 +227,8 @@ public partial class StoreHelper
         return gettingPatchReadyResult;
     }
 
-    private async Task<OperationResultModel<Tuple<string, string, RepoItemModel>>> DownloadItemOnline(string itemId, QueueItemModel qi)
+    private async Task<OperationResultModel<Tuple<string, string, RepoItemModel>>> DownloadItemOnline(
+        string itemId, QueueItemModel qi, StoreFirstInstallStage? firstInstall)
     {
         RepoItemModel item;
         string tag;
@@ -205,7 +243,8 @@ public partial class StoreHelper
         }
 
         // Set by ProcessAsync for the whole installation.
-        var result = await _onlineItemsInstallationService.DownloadAndInstallItemFromOnlineStore(qi, item, _cancellationTokenSource!);
+        var result = await _onlineItemsInstallationService.DownloadAndInstallItemFromOnlineStore(
+            qi, item, _cancellationTokenSource!, firstInstall);
 
         if (!result.Success && result.ErrorHappens)
         {
