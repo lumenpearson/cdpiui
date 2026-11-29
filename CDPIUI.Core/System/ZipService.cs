@@ -95,7 +95,7 @@ internal class ZipService
                     && relativePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
                     && File.Exists(destinationPath))
                 {
-                    await MergeTextFileAsync(entry, destinationPath);
+                    await MergeTextFileAsync(entry, extractTo, destinationPath);
                     continue;
                 }
 
@@ -174,13 +174,14 @@ internal class ZipService
         return destinationPath;
     }
 
-    private static async Task MergeTextFileAsync(ZipArchiveEntry entry, string destinationPath)
+    private static async Task MergeTextFileAsync(ZipArchiveEntry entry, string extractTo, string destinationPath)
     {
-        // FileSystemLinksManager replaces a linked list with a link and keeps
-        // the original as .bak; the lines merge into that original file.
-        if (File.Exists($"{destinationPath}.bak"))
+        // A list can have a saved original. Merge into that backup only after it passes the path check.
+        string backupPath = destinationPath + ".bak";
+        if (File.Exists(backupPath))
         {
-            destinationPath = $"{destinationPath}.bak";
+            ArchivePaths.EnsureNoReparsePoints(extractTo, backupPath);
+            destinationPath = backupPath;
         }
         // Whole lines are compared: as a substring, "t.co" was dropped because
         // the list already had "reddit.com".

@@ -159,7 +159,7 @@ internal class DownloadWorker : IDisposable
         return true;
     }
 
-    private string CopyDownloadedFile(
+    internal static string CopyDownloadedFile(
         string tempDestination,
         string destinationPath,
         string url,
@@ -171,14 +171,14 @@ internal class DownloadWorker : IDisposable
         var enFiletype = filetype.ToEnum<FileExtensionTypes>(FileExtensionTypes.none);
         string extension = enFiletype == FileExtensionTypes.none ? filetype : FileSystemService.GetFileExtension(enFiletype);
 
-        string copiedPath;
+        string outputName;
         if (!string.IsNullOrEmpty(executableFileName))
         {
             // target_executable_file comes from the catalogue: "..\..\x" wrote the
             // download outside the item folder.
             if (!IsPlainFileName(executableFileName))
                 throw new InvalidDataException($"Invalid target file name: {executableFileName}");
-            copiedPath = Path.Combine(destinationPath, executableFileName + extension);
+            outputName = executableFileName + extension;
         }
         else
         {
@@ -186,9 +186,15 @@ internal class DownloadWorker : IDisposable
             if (string.IsNullOrEmpty(exeName))
                 throw new IOException();
 
-            copiedPath = Path.Combine(destinationPath, exeName + extension);
+            outputName = exeName + extension;
         }
-        File.Copy(tempDestination, copiedPath, true);
+
+        if (!IsPlainFileName(outputName))
+            throw new InvalidDataException($"Invalid download file name: {outputName}");
+
+        string copiedPath = Path.GetFullPath(Path.Combine(destinationPath, outputName));
+        ArchivePaths.EnsureNoReparsePoints(destinationPath, copiedPath);
+        File.Copy(tempDestination, copiedPath, overwrite: true);
         return copiedPath;
     }
 
@@ -317,7 +323,7 @@ internal class DownloadWorker : IDisposable
         }
     }
 
-    private string GetFileNameFromUri(string _uri)
+    private static string GetFileNameFromUri(string _uri)
     {
         var uri = new Uri(_uri);
 
