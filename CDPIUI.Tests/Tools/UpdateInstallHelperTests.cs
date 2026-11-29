@@ -6,6 +6,8 @@ namespace CDPIUI.Tests.Tools;
 
 public class UpdateInstallHelperTests : IDisposable
 {
+    private const string ApplyMarkerName = ".update-in-progress";
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cdpiui-update-tests", Guid.NewGuid().ToString("N"));
     private readonly string _target;
     private readonly string _archive;
@@ -43,6 +45,8 @@ public class UpdateInstallHelperTests : IDisposable
     }
 
     private string Staged(string relativePath) => Path.Combine(_target, ".update-staging", relativePath);
+
+    private string ApplyMarker => Path.Combine(_target, ApplyMarkerName);
 
     [Theory]
     [InlineData("CDPIUI.exe")]
@@ -251,6 +255,74 @@ public class UpdateInstallHelperTests : IDisposable
     }
 
     [Fact]
+    public async Task RetainedApplyMarkerStopsBeforeStoppingAppWithoutABackup()
+    {
+        string addedFile = Path.Combine(_target, "added.txt");
+        string remaining = Staged("remaining.txt");
+        WriteArchive(("CDPIUI/remaining.txt", "next patch"));
+        Directory.CreateDirectory(Path.GetDirectoryName(remaining)!);
+        File.WriteAllText(remaining, "retained staging bytes");
+        File.WriteAllText(addedFile, "partially applied file");
+        File.WriteAllText(ApplyMarker, "retained marker");
+
+        var helper = CreateHelper();
+        var states = new List<InstallState>();
+        helper.InstallationStateChanged = states.Add;
+        string? reportedPath = null;
+        helper.ErrorOccurred = (_, message) => reportedPath = message;
+        bool stopCalled = false;
+
+        await helper.RunInstallAsync(() =>
+        {
+            stopCalled = true;
+            return false;
+        });
+
+        Assert.False(stopCalled);
+        Assert.Equal(new[] { InstallState.Prepare, InstallState.Error }, states);
+        Assert.Equal(InstallError.RecoveryRequired, helper.FinishStatus);
+        Assert.NotNull(reportedPath);
+        Assert.Contains(ApplyMarker, reportedPath);
+        Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
+        Assert.Equal("retained marker", File.ReadAllText(ApplyMarker));
+        Assert.Equal("retained staging bytes", File.ReadAllText(remaining));
+        Assert.Equal("partially applied file", File.ReadAllText(addedFile));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompletedApplyOrRollbackClearsTheOwnedMarker(bool rollBack)
+    {
+        string first = Path.Combine(_target, "first.txt");
+        string second = Path.Combine(_target, "second.txt");
+        if (rollBack)
+        {
+            File.WriteAllText(first, "original");
+            Directory.CreateDirectory(second);
+        }
+        WriteArchive(("CDPIUI/first.txt", "replacement"), ("CDPIUI/second.txt", "addition"));
+
+        var helper = CreateHelper();
+        List<string> staged = await helper.StageAsync();
+        var markerDuringApply = new List<bool>();
+        helper.ProgressChanged = _ => markerDuringApply.Add(File.Exists(ApplyMarker));
+
+        // The file apply seam covers marker completion without initializing WinForms.
+        Assert.Equal(!rollBack, helper.ApplyStaged(staged));
+
+        Assert.NotEmpty(markerDuringApply);
+        Assert.All(markerDuringApply, present => Assert.Equal(OperatingSystem.IsWindows(), present));
+        Assert.False(File.Exists(ApplyMarker));
+        Assert.False(Directory.Exists(ApplyMarker));
+        Assert.Equal(rollBack ? "original" : "replacement", File.ReadAllText(first));
+        if (rollBack)
+            Assert.True(Directory.Exists(second));
+        else
+            Assert.Equal("addition", File.ReadAllText(second));
+    }
+
+    [Fact]
     public async Task ApplyKeepsFilesThatAreNotInThePatch()
     {
         File.WriteAllText(Path.Combine(_target, "CDPIUI.exe"), "old exe");
@@ -301,6 +373,47 @@ public class UpdateInstallHelperTests : IDisposable
 
         Assert.Equal("old report", File.ReadAllText(path));
         Assert.Equal("new report", File.ReadAllText(Staged("report.txt")));
+        Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
+    }
+
+    [Fact]
+    public async Task StagingRejectsTheReservedMarkerBeforeResettingExistingStage()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Staged("prior.txt"))!);
+        File.WriteAllText(Staged("prior.txt"), "prior bytes");
+        WriteArchive(("CDPIUI/ordinary.txt", "ordinary bytes"), ($"CDPIUI/{ApplyMarkerName}", "reserved"));
+
+        var helper = CreateHelper();
+        Assert.Null(await helper.StageAsync());
+
+        Assert.Equal(InstallError.UnsafeUpdatePath, helper.FinishStatus);
+        Assert.Equal("prior bytes", File.ReadAllText(Staged("prior.txt")));
+        Assert.False(File.Exists(Staged("ordinary.txt")));
+        Assert.False(File.Exists(ApplyMarker));
+    }
+
+    [Theory]
+    [InlineData(ApplyMarkerName)]
+    [InlineData("Assets/../.UPDATE-IN-PROGRESS")]
+    [InlineData(ApplyMarkerName + "/item.txt")]
+    public async Task ApplyRejectsTheReservedMarkerPathBeforeChangingInstalledFiles(string reservedPath)
+    {
+        string installed = Path.Combine(_target, "report.txt");
+        File.WriteAllText(installed, "old report");
+        WriteArchive(("CDPIUI/report.txt", "new report"));
+        var helper = CreateHelper();
+        List<string> staged = await helper.StageAsync();
+        staged.Add(reservedPath);
+        var changes = new List<string>();
+        helper.CurrentFileChanged = changes.Add;
+
+        Assert.False(helper.ApplyStaged(staged));
+
+        Assert.Empty(changes);
+        Assert.Equal("old report", File.ReadAllText(installed));
+        Assert.Equal("new report", File.ReadAllText(Staged("report.txt")));
+        Assert.False(File.Exists(ApplyMarker));
+        Assert.False(Directory.Exists(ApplyMarker));
         Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
     }
 
@@ -375,6 +488,7 @@ public class UpdateInstallHelperTests : IDisposable
         Assert.Equal("blocked replacement", File.ReadAllText(Staged("blocked.txt")));
         Assert.Equal("unapplied", File.ReadAllText(Staged("remaining.txt")));
         Assert.Equal("previous update manifest", File.ReadAllText(manifest));
+        Assert.True(File.Exists(ApplyMarker));
         Assert.Contains(Path.GetDirectoryName(backup)!, errorDetail);
         Assert.Contains(Path.GetDirectoryName(Staged("remaining.txt"))!, errorDetail);
     }
