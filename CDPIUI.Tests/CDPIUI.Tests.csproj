@@ -140,6 +140,7 @@
     <Compile Include="..\CDPIUI\Views\CreateConfigHelper\GraphicDesignerExclusiveSettingItemModel.cs" Link="Presentation\Models\GraphicDesignerExclusiveSettingItemModel.cs" />
     <Compile Include="..\CDPIUI\Controls\CreateConfigHelper\EnumModel.cs" Link="Presentation\Models\EnumModel.cs" />
     <Compile Include="..\CDPIUI\Helper\Basic\AppActivationRequest.cs" Link="Presentation\AppActivationRequest.cs" />
+    <Compile Include="..\CDPIUI\Helper\Basic\ProxyAddressConfirmation.cs" Link="Presentation\ProxyAddressConfirmation.cs" />
     <Compile Include="..\CDPIUI\Helper\Basic\AppActivationDispatcher.cs" Link="Presentation\AppActivationDispatcher.cs" />
     <Compile Include="..\CDPIUI\Helper\Basic\IAppFileActivationOperations.cs" Link="Presentation\IAppFileActivationOperations.cs" />
     <Compile Include="..\CDPIUI\Helper\Basic\AppFileActivationHandler.cs" Link="Presentation\AppFileActivationHandler.cs" />
