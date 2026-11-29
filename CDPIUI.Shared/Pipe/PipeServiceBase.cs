@@ -44,19 +44,23 @@ public class PipeServiceBase : IDisposable
 
     public async Task HandleConnectionAsync()
     {
-        if (PipeStream == null)
+        if (PipeStream is not { } connection)
             return;
 
-        StreamString = new StreamString(PipeStream);
+        var stream = new StreamString(connection);
+        StreamString = stream;
+        CancellationToken? stopToken = CancellationToken;
 
         _ = SendConnectionPacket();
 
-        while (PipeStream.IsConnected && !(CancellationToken?.IsCancellationRequested ?? true))
+        while (connection.IsConnected && stopToken is { IsCancellationRequested: false } token)
         {
             string message;
             try
             {
-                message = await StreamString.ReadStringAsync();
+                message = await stream.ReadStringAsync(token);
+                if (token.IsCancellationRequested)
+                    break;
 
                 if (string.IsNullOrEmpty(message))
                 {
@@ -71,10 +75,14 @@ public class PipeServiceBase : IDisposable
             {
                 break;
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
 
             Logger?.CreateDebugLog(nameof(PipeServiceBase), $"Received message: {RedactSecrets(message)}");
         }
-        Logger?.CreateInfoLog(nameof(PipeServiceBase), $"{CancellationToken?.IsCancellationRequested}, {PipeStream.IsConnected.ToString()}");
+        Logger?.CreateInfoLog(nameof(PipeServiceBase), $"{stopToken?.IsCancellationRequested}, {connection.IsConnected.ToString()}");
     }
 
     // The authentication GUID must not end up in log files.
