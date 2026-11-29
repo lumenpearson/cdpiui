@@ -107,12 +107,9 @@ public sealed partial class ProxiFyreSetupViewModel : ObservableObject
     }
 
     /// <summary>Confirms the proxy address and saves the settings; true when the page can go on.</summary>
-    public async Task<bool> ConfirmAndSaveAsync()
-    {
-        if (!await _view.ConfirmProxyAddressAsync(IpAddress))
-            return false;
-        return SaveSettings();
-    }
+    public Task<bool> ConfirmAndSaveAsync() =>
+        global::CDPIUI.Helper.Basic.ProxyAddressConfirmation.ConfirmAndApplyAsync(
+            () => (IpAddress, false), _view.ConfirmProxyAddressAsync, SaveSettings);
 
     private static string GetProxyIpString(string ip, string port)
     {
