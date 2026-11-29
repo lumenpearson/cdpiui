@@ -134,46 +134,48 @@ public class DatabaseHelper
         cmd.Parameters.AddWithValue("@BackgroundColor", item.BackgroundColor ?? string.Empty);
     }
 
-    /// <summary>
-    /// Saves several items with one connection and one commit. Each item is saved or logged
-    /// on its own, as <see cref="AddOrUpdateItem"/> does.
-    /// </summary>
-    private void AddOrUpdateItems(SqliteConnection connection, IReadOnlyList<DatabaseStoreItem> items)
+    private void SaveRestoredDirectories(
+        StoreItemPathResolver paths, IReadOnlyList<string> itemIds, List<DatabaseStoreItem> restoreFailures)
     {
-        if (items.Count == 0)
+        if (itemIds.Count == 0)
             return;
 
+        using var connection = new SqliteConnection(_localDatabaseConnectionString);
+        connection.Open();
         lock (_databaseRequestLock)
         {
-            try
+            using var transaction = connection.BeginTransaction(deferred: false);
+            foreach (string id in itemIds)
             {
-                using var transaction = connection.BeginTransaction();
-                foreach (var item in items)
-                {
-                    using var cmd = connection.CreateCommand();
-                    cmd.Transaction = transaction;
-                    SetUpsertCommand(cmd, item);
-                    try
-                    {
-                        cmd.ExecuteNonQuery();
-                    }
-                    catch (SqliteException ex)
-                    {
-                        // Only this statement is undone; the other items are still saved.
-                        Logger.Instance.CreateErrorLog(nameof(DatabaseHelper), $"{ex}");
-                    }
-                }
-                transaction.Commit();
-                return;
-            }
-            catch (Exception ex)
-            {
-                Logger.Instance.CreateWarningLog(nameof(DatabaseHelper), $"Cannot save the items together, saving them one by one: {ex.Message}");
-            }
-        }
+                DatabaseStoreItem? current = ReadItemById(connection, id, transaction);
+                if (current == null)
+                    continue;
 
-        foreach (var item in items)
-            AddOrUpdateItem(item);
+                string? restoredPath = paths.Resolve(id, current.Directory);
+                if (restoredPath == null)
+                    restoreFailures.Add(current);
+                else
+                    SaveRestoredDirectory(connection, transaction, id, current.Directory, restoredPath);
+            }
+            transaction.Commit();
+        }
+    }
+
+    private static void SaveRestoredDirectory(
+        SqliteConnection connection, SqliteTransaction transaction, string id, string? storedPath, string restoredPath)
+    {
+        if (string.Equals(storedPath, restoredPath, StringComparison.Ordinal))
+            return;
+
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = "UPDATE Items SET Directory = @NewPath WHERE Id = @Id AND Directory IS @StoredPath";
+        cmd.Parameters.AddWithValue("@Id", id);
+        cmd.Parameters.AddWithValue("@NewPath", restoredPath);
+        cmd.Parameters.AddWithValue("@StoredPath", (object?)storedPath ?? DBNull.Value);
+
+        if (cmd.ExecuteNonQuery() != 1)
+            throw new IOException("The item directory could not be saved during database restoration.");
     }
 
     public DatabaseStoreItem? GetItemById(string id)
@@ -181,19 +183,20 @@ public class DatabaseHelper
         using var connection = new SqliteConnection(_localDatabaseConnectionString);
         connection.Open();
 
-        var cmd = connection.CreateCommand();
+        lock (_databaseRequestLock)
+            return ReadItemById(connection, id);
+    }
+
+    private static DatabaseStoreItem? ReadItemById(
+        SqliteConnection connection, string id, SqliteTransaction? transaction = null)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = "SELECT * FROM Items WHERE Id = @Id";
         cmd.Parameters.AddWithValue("@Id", id);
 
-        lock (_databaseRequestLock)
-        {
-            using var reader = cmd.ExecuteReader();
-            if (!reader.Read())
-                return null;
-            DatabaseStoreItem item = CreateItemFromReader(reader);
-
-            return item;
-        }
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? CreateItemFromReader(reader) : null;
     }
 
     public List<DatabaseStoreItem> GetItemsByType(string type)
@@ -243,17 +246,50 @@ public class DatabaseHelper
         return items;
     }
 
-    /// <summary>
-    /// Removes the registration of an item whose folder no longer exists. Such entries made
-    /// the item look installed, and Autocorrector and the component pages used missing files.
-    /// </summary>
+    /// <summary>Rechecks a stale item and updates its recovered path or removes its registration.</summary>
     public void UnregisterMissingItem(DatabaseStoreItem item)
     {
-        if (item == null || string.IsNullOrEmpty(item.Id) ||
-            (!string.IsNullOrEmpty(item.Directory) && Directory.Exists(item.Directory)))
+        if (item == null || string.IsNullOrEmpty(item.Id))
             return;
-        Logger.Instance.CreateWarningLog(nameof(DatabaseHelper), $"The folder of {item.Id} is missing; its registration is removed.");
-        DeleteItemById(item.Id);
+
+        var paths = new StoreItemPathResolver(Directories.DataDirectory, Directories.StoreItemsDirectory);
+        using var connection = new SqliteConnection(_localDatabaseConnectionString);
+        connection.Open();
+
+        bool removed;
+        lock (_databaseRequestLock)
+        {
+            // A different application instance can register this item after the initial read.
+            using var transaction = connection.BeginTransaction(deferred: false);
+            DatabaseStoreItem? current = ReadItemById(connection, item.Id, transaction);
+            if (current == null)
+                return;
+
+            string? restoredPath = paths.Resolve(item.Id, current.Directory);
+            removed = restoredPath == null;
+            if (restoredPath == null)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.Transaction = transaction;
+                cmd.CommandText = "DELETE FROM Items WHERE Id = @Id AND Directory IS @Directory";
+                cmd.Parameters.AddWithValue("@Id", item.Id);
+                cmd.Parameters.AddWithValue("@Directory", (object?)current.Directory ?? DBNull.Value);
+
+                if (cmd.ExecuteNonQuery() != 1)
+                    throw new IOException("The stale item registration could not be removed during database restoration.");
+            }
+            else
+            {
+                SaveRestoredDirectory(connection, transaction, item.Id, current.Directory, restoredPath);
+            }
+            transaction.Commit();
+        }
+
+        if (removed)
+        {
+            Logger.Instance.CreateWarningLog(nameof(DatabaseHelper),
+                $"Cannot restore the directory of {item.Id}. Its registration was removed.");
+        }
     }
 
     internal void DeleteItemById(string id)
@@ -261,7 +297,7 @@ public class DatabaseHelper
         using var connection = new SqliteConnection(_localDatabaseConnectionString);
         connection.Open();
 
-        var cmd = connection.CreateCommand();
+        using var cmd = connection.CreateCommand();
         cmd.CommandText = "DELETE FROM Items WHERE Id = @Id";
         cmd.Parameters.AddWithValue("@Id", id);
 
@@ -402,61 +438,25 @@ public class DatabaseHelper
 
     public OperationResultModel<List<DatabaseStoreItem>> RestorePaths()
     {
-        string baseDir = Directories.DataDirectory;
+        var paths = new StoreItemPathResolver(Directories.DataDirectory, Directories.StoreItemsDirectory);
 
-        using var connection = new SqliteConnection(_localDatabaseConnectionString);
-        connection.Open();
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT * FROM Items";
-
-        // Read under the lock like the other queries; the items are checked after it.
-        List<DatabaseStoreItem> allItems = [];
-        lock (_databaseRequestLock)
+        List<string> itemsToUpdate = [];
+        List<DatabaseStoreItem> restoreFailures = [];
+        foreach (var item in GetAllInstalledItems())
         {
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-                allItems.Add(CreateItemFromReader(reader));
+            string? restoredPath = paths.Resolve(item.Id, item.Directory);
+            if (restoredPath == null)
+                restoreFailures.Add(item);
+            else if (item.Id != null && !string.Equals(restoredPath, item.Directory, StringComparison.Ordinal))
+                itemsToUpdate.Add(item.Id);
         }
 
-        var itemsToUpdate = new List<DatabaseStoreItem>();
-
-        List<DatabaseStoreItem> RestoreFailureItems = [];
-
-        foreach (var item in allItems)
-        {
-
-            // With a separator and ignoring case: "C:\CDPIUI2" is not inside "C:\CDPIUI".
-            string baseWithSeparator = baseDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            bool isInsideBase = !string.IsNullOrEmpty(item.Directory) &&
-                (string.Equals(item.Directory.TrimEnd(Path.DirectorySeparatorChar), baseDir.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
-                 item.Directory.StartsWith(baseWithSeparator, StringComparison.OrdinalIgnoreCase));
-            if (!isInsideBase || !Directory.Exists(item.Directory))
-            {
-                string? folderName = string.IsNullOrEmpty(item.Directory)
-                    ? item.Id
-                    : Path.GetFileName(item.Directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-                // Without a folder and an id the item cannot be found again.
-                string? newPath = folderName == null ? null : Path.Combine(Directories.StoreItemsDirectory, folderName);
-
-                if (newPath != null && Directory.Exists(newPath))
-                {
-                    item.Directory = newPath;
-                    itemsToUpdate.Add(item);
-                }
-                else
-                {
-                    RestoreFailureItems.Add(item);
-                }
-            }
-        }
-
-
-        AddOrUpdateItems(connection, itemsToUpdate);
-        if (RestoreFailureItems.Count > 0)
+        SaveRestoredDirectories(paths, itemsToUpdate, restoreFailures);
+        if (restoreFailures.Count > 0)
             return new()
             {
                 Success = false,
-                Result = RestoreFailureItems,
+                Result = restoreFailures,
 
                 ErrorHappens = false
             };
