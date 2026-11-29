@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using CDPIUI.Shared.Security;
 
 namespace CDPIUI.Tests.Shared;
@@ -7,6 +8,16 @@ public sealed class ExecutableLeaseTests : IDisposable
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "cdpiui-lease-" + Guid.NewGuid().ToString("N"));
 
     public ExecutableLeaseTests() => Directory.CreateDirectory(_directory);
+
+    [Fact]
+    public void FileHandleInformationUsesWin32FieldOffsets()
+    {
+        Assert.Equal(52, Marshal.SizeOf<ExecutableLease.ByHandleFileInformation>());
+        Assert.Equal(4, Marshal.OffsetOf<ExecutableLease.ByHandleFileInformation>(
+            nameof(ExecutableLease.ByHandleFileInformation.CreationTime)).ToInt32());
+        Assert.Equal(40, Marshal.OffsetOf<ExecutableLease.ByHandleFileInformation>(
+            nameof(ExecutableLease.ByHandleFileInformation.NumberOfLinks)).ToInt32());
+    }
 
     public void Dispose() => Directory.Delete(_directory, true);
 
