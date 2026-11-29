@@ -33,6 +33,15 @@ public partial class App
         string[] arguments = Environment.GetCommandLineArgs();
 
         await PipeHelper.SendSettingsPacket(Shared.Pipe.Models.SettingsMessageIds.ReloadSettings);
+        try
+        {
+            Directory.CreateDirectory(ConditionalTaskFileService.GetTasksDirectoryFromSettingsFile(
+                SettingsManager.Instance.SettingsFilePath));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Logger.Instance.CreateWarningLog(nameof(App), $"Cannot create the conditional tasks directory: {ex.Message}");
+        }
         await PipeHelper.SendConditionalTasksReloadPacket();
         await PipeHelper.SendConPTYPacket(Shared.Pipe.Models.CONPTYMessageIds.GetAllProcessStates);
 

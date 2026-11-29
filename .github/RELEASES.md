@@ -202,7 +202,7 @@ installation (`State.IsApplicationBuildAsSingleFile`), the Store puts the patch 
 2. Read `requirements.json`. An empty `version` causes an error.
 3. Reject the patch if the installed version is the same or newer.
 4. Verify `CDPIUI/catalog.cat` against the `CDPIUI/` folder.
-5. Process each entry of `patch_urls`. The service skips empty entries.
+5. Check that every nonblank entry of `patch_urls` is an absolute HTTPS URL before any required patch download. The service skips blank entries and then processes the remaining URLs.
    1. Download the required patch to `required/<index>` in the patch folder. The index is 0 for the first entry, 1 for the next entry, and so on.
    2. Extract the full archive.
    3. Read the version from the `requirements.json` of the required patch. If the file or the version is not valid, the operation fails.

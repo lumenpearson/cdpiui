@@ -184,13 +184,20 @@ public static class ConditionalTaskFileService
     /// <param name="onError">Receives the path and the error of every file that is skipped</param>
     public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null)
     {
-        Directory.CreateDirectory(directoryPath);
+        string[] files;
+        try
+        {
+            files = Directory.GetFiles(directoryPath, $"*{FileExtension}");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return Array.Empty<ConditionalTask>();
+        }
 
         var tasks = new List<ConditionalTask>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Sorted, so the same copy of a duplicated task wins on every load.
-        foreach (var filePath in Directory.EnumerateFiles(directoryPath, $"*{FileExtension}")
-                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        foreach (var filePath in files.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
         {
             try
             {

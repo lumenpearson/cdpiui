@@ -146,11 +146,8 @@ internal class ApplicationUpdateService
         try
         {
             int index = 0;
-            foreach (string requirement in requirements.patch_urls ?? [])
+            foreach (string requirement in PreflightDependencyUrls(requirements.patch_urls))
             {
-                if (string.IsNullOrWhiteSpace(requirement))
-                    continue;
-
                 string downloadDir = Path.Combine(patchDirectory, "required", (index++).ToString());
 
                 bool ok = await downloadWorker.DownloadAndExtractAsync(
@@ -189,6 +186,21 @@ internal class ApplicationUpdateService
 
         return OperationResultModel<List<string>>.SuccessResult(
             patches.OrderBy(patch => patch.Version).Select(patch => patch.Layer).ToList());
+    }
+
+    internal static List<string> PreflightDependencyUrls(IEnumerable<string?>? urls)
+    {
+        var validated = new List<string>();
+        foreach (string? url in urls ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                continue;
+
+            RequestWorker.RequireHttpsSource(url);
+            validated.Add(url);
+        }
+
+        return validated;
     }
 
     private static async Task ValidateCatalog(string dir)
