@@ -36,6 +36,36 @@ public sealed class ConfigShareReadTests : IDisposable
     }
 
     [Fact]
+    public void ConfigReferencesPreserveQuoteStateAcrossSeveralMatches()
+    {
+        const string destination = "D:/Preset Lists/hosts.txt";
+        var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [HostsPath] = destination };
+        const string source = """
+            --first=resources/lists/hosts.txt --single='resources/lists/hosts.txt' --double="resources/lists/hosts.txt" --last=resources/lists/hosts.txt
+            """;
+        const string expected = """
+            --first="D:/Preset Lists/hosts.txt" --single='D:/Preset Lists/hosts.txt' --double="D:/Preset Lists/hosts.txt" --last="D:/Preset Lists/hosts.txt"
+            """;
+
+        Assert.Equal(expected, ConfigShareService.ReplaceConfigReferences(source, replacements));
+        Assert.Equal(destination, ConfigShareService.ReplaceConfigReferences(HostsPath, replacements));
+    }
+
+    [Fact]
+    public void ConfigReferencesScanQuotesInThePreviousMatchedPath()
+    {
+        var replacements = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["resources/lists/team's.txt"] = "D:/Preset Lists/team's.txt",
+            [HostsPath] = "D:/Preset Lists/hosts.txt",
+        };
+        const string source = """--first=resources/lists/team's.txt --other=resources/lists/hosts.txt""";
+        const string expected = """--first="D:/Preset Lists/team's.txt" --other=D:/Preset Lists/hosts.txt""";
+
+        Assert.Equal(expected, ConfigShareService.ReplaceConfigReferences(source, replacements));
+    }
+
+    [Fact]
     public void UnsupportedVersionIsRejected()
     {
         var manifest = CreateManifest();
