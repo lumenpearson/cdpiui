@@ -7,28 +7,42 @@ public sealed class ConditionalTaskFolderWatcherTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("cdpiui-task-watch-").FullName;
 
     [Fact]
-    public void WatcherCanAttachAfterTheFolderReturns()
+    public void ExplicitReloadRebindsTheSamePathAndAbsenceClearsTheWatcher()
     {
         string directory = Path.Combine(_root, "ConditionalTasks");
         FileSystemEventHandler changed = (_, _) => { };
         ErrorEventHandler error = (_, _) => { };
+        ConditionalTaskFolderWatcher? watcher = null;
 
-        using var missing = ConditionalTaskFolderWatcher.TryCreate(directory, changed, error);
-        Assert.Null(missing);
-        Assert.False(Directory.Exists(directory));
+        try
+        {
+            ConditionalTaskFolderWatcher.Rebind(ref watcher, directory, changed, error);
+            Assert.Null(watcher);
+            Assert.False(Directory.Exists(directory));
 
-        Directory.CreateDirectory(directory);
-        using (var first = ConditionalTaskFolderWatcher.TryCreate(directory, changed, error))
-            Assert.NotNull(first);
+            Directory.CreateDirectory(directory);
+            ConditionalTaskFolderWatcher.Rebind(ref watcher, directory, changed, error);
+            var first = Assert.IsType<ConditionalTaskFolderWatcher>(watcher);
 
-        Directory.Delete(directory);
-        using var removed = ConditionalTaskFolderWatcher.TryCreate(directory, changed, error);
-        Assert.Null(removed);
-        Assert.False(Directory.Exists(directory));
+            Directory.Move(directory, Path.Combine(_root, "OriginalTasks"));
+            Directory.CreateDirectory(directory);
+            ConditionalTaskFolderWatcher.Rebind(ref watcher, directory, changed, error, recreateWatcher: true);
+            Assert.NotNull(watcher);
+            Assert.NotSame(first, watcher);
 
-        Directory.CreateDirectory(directory);
-        using var recovered = ConditionalTaskFolderWatcher.TryCreate(directory, changed, error);
-        Assert.NotNull(recovered);
+            Directory.Move(directory, Path.Combine(_root, "ReplacedTasks"));
+            ConditionalTaskFolderWatcher.Rebind(ref watcher, directory, changed, error);
+            Assert.Null(watcher);
+            Assert.False(Directory.Exists(directory));
+
+            Directory.CreateDirectory(directory);
+            ConditionalTaskFolderWatcher.Rebind(ref watcher, directory, changed, error);
+            Assert.NotNull(watcher);
+        }
+        finally
+        {
+            watcher?.Dispose();
+        }
     }
 
     public void Dispose() => Directory.Delete(_root, recursive: true);

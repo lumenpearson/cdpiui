@@ -91,13 +91,18 @@ internal sealed class ConditionalLaunchEngine : IDisposable
             if (_disposed)
                 return;
 
-            // The GUI owns directory creation. A reload can reattach a watcher after it creates the folder.
+            // The GUI may have replaced the folder at the same path since the watcher opened it.
             if (!string.IsNullOrWhiteSpace(tasksDirectory) &&
                 TrustedPaths.IsAllowed(tasksDirectory, "conditional tasks directory"))
-                ConfigureTasksDirectory(tasksDirectory);
-            else if (_watcher == null && _tasksDirectory is { } selectedDirectory &&
-                     TrustedPaths.IsAllowed(selectedDirectory, "conditional tasks directory"))
+            {
+                ConfigureTasksDirectory(tasksDirectory, recreateWatcher: true);
+            }
+            else if (_tasksDirectory is { } selectedDirectory)
+            {
+                if (!TrustedPaths.IsAllowed(selectedDirectory, "conditional tasks directory"))
+                    return;
                 ConfigureTasksDirectory(selectedDirectory);
+            }
             directory = _tasksDirectory;
         }
 
@@ -320,20 +325,13 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     private void ConfigureTasksDirectory(string directory, bool recreateWatcher = false)
     {
         directory = Path.GetFullPath(directory);
-        if (!recreateWatcher &&
-            string.Equals(_tasksDirectory, directory, StringComparison.OrdinalIgnoreCase) &&
-            _watcher != null)
-        {
-            return;
-        }
-
-        _watcher?.Dispose();
-        _watcher = null;
         _tasksDirectory = directory;
-        Logger.Instance.CreateDebugLog(
-            nameof(ConditionalLaunchEngine),
-            $"Using conditional tasks directory: '{directory}'.");
-        _watcher = ConditionalTaskFolderWatcher.TryCreate(directory, TaskFilesChanged, TaskWatcherError);
+        if (ConditionalTaskFolderWatcher.Rebind(ref _watcher, directory, TaskFilesChanged, TaskWatcherError, recreateWatcher))
+        {
+            Logger.Instance.CreateDebugLog(
+                nameof(ConditionalLaunchEngine),
+                $"Using conditional tasks directory: '{directory}'.");
+        }
     }
 
     // After a buffer overflow the watcher stops raising events for good: it is created
