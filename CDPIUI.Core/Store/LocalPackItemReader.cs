@@ -1,5 +1,4 @@
 using CDPIUI.Core.Basic;
-using CDPIUI.Core.Data;
 using CDPIUI.Core.JSON;
 using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
@@ -18,53 +17,42 @@ internal static class LocalPackItemReader
     /// Returns the version, the download URL (none for a local pack) and the item.
     /// </summary>
     /// <param name="getItemInfo">Finds the catalog entry of the application update.</param>
+    /// <param name="itemsDirectory">Root of the current Store item folders</param>
     public static OperationResultModel<Tuple<string?, string?, RepoItemModel>> Prepare(
         QueueItemModel qi,
-        Func<string, RepoItemModel?> getItemInfo)
+        Func<string, RepoItemModel?> getItemInfo,
+        string itemsDirectory)
     {
-        RepoItemModel item;
-        string? tag;
-        string downloadUrl;
-
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath!;
+        string itemFolder = Path.Combine(itemsDirectory, id);
+        RepoItemModel? item = null;
+        string? tag = string.Empty;
 
-        string itemFolder = Path.Combine(Directories.StoreItemsDirectory, qi.ItemId);
+        if (id != SharedConstants.ApplicationStoreId)
+        {
+            string initFilePath = Path.Combine(packFilePath, "init.json");
+            LocalItemInitModel? manifest = File.Exists(initFilePath) ? ReadInitFile(initFilePath) : null;
+            if (manifest == null)
+                return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
+                    .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
+
+            item = CreateItem(qi, manifest);
+            tag = manifest.Version;
+        }
 
         var copyResult = StoreItemFolders.CopyLocalPack(id, itemFolder, packFilePath);
         if (!copyResult.Success)
             return OperationResultModel<Tuple<string?, string?, RepoItemModel>>.FailureResult(copyResult.Error);
 
-        if (qi.ItemId == SharedConstants.ApplicationStoreId)
-        {
-            item = getItemInfo(qi.ItemId);
-            tag = string.Empty;
-            downloadUrl = null;
-        }
-        else
-        {
-            string initFilePath = Path.Combine(itemFolder, "init.json");
-
-            if (!File.Exists(initFilePath))
-                return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
-                    .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
-
-            LocalItemInitModel? localItemInitModel = ReadInitFile(initFilePath);
-            if (localItemInitModel == null)
-                return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
-                    .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
-
-            item = CreateItem(qi, localItemInitModel);
-            tag = localItemInitModel.Version;
-            downloadUrl = null;
-        }
-
+        if (id == SharedConstants.ApplicationStoreId)
+            item = getItemInfo(id);
         if (item == null)
             return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
                 .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.NULL_REFERENCE));
 
         return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
-            .SuccessResult(Tuple.Create(tag, downloadUrl, item));
+            .SuccessResult(Tuple.Create<string?, string?, RepoItemModel>(tag, null, item));
     }
 
     private static LocalItemInitModel? ReadInitFile(string initFilePath)
