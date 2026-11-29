@@ -68,6 +68,9 @@ public class CustomErrorConvertor : ErrorConvertor
         return base.GetPrettyErrorCode(prefix, ex, Logger.Instance);
     }
 
+    internal string GetPrettyErrorCodeWithoutLogging(string prefix, Exception ex) =>
+        base.GetPrettyErrorCode(prefix, ex, logger: null);
+
     public override ErrorModel GetErrorModel(string @object, Exception ex, ILogger? _ = null)
     {
         return base.GetErrorModel(@object, ex, null);
