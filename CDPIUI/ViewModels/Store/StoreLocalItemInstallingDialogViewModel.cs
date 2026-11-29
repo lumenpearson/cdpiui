@@ -6,7 +6,6 @@ using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Database;
 using CDPIUI.Core.Store.Repository.Localization;
 using CDPIUI.Helper;
-using CDPIUI.Helper.LScript;
 using CDPIUI.Shared.Extensions;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media;
@@ -216,7 +215,7 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
                     _name = model.ShortName.NullIfEmpty() ?? StoreHelper.Instance.GetLocalizedStoreItemName(model.Name, StoreLocalizationHelper.GetStoreLikeLocale());
 
                     ItemName = string.Format(isInstalled ? _localizer.GetLocalizedString("StoreSmallUpdateItemName") : _localizer.GetLocalizedString("StoreSmallInstallItemName"), _name);
-                    ItemIcon = new BitmapImage(UIHelper.GetUriFromString(model.ReadyToUseIcon ?? LScriptLangHelper.ExecuteScript(model.Icon)));
+                    ItemIcon = new BitmapImage(UIHelper.GetUriFromString(model.ReadyToUseIcon));
                     DeveloperText = string.Format(_localizer.GetLocalizedString("StoreSmallDeveloperText"), model.Developer);
                     CategoryText = string.Format(_localizer.GetLocalizedString("Source"), packFile);
                     VersionText = string.Format(_localizer.GetLocalizedString("Version"), model.Version);

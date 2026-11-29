@@ -312,7 +312,7 @@ public class UpdateInstallHelperTests : IDisposable
         Assert.Equal(!rollBack, helper.ApplyStaged(staged));
 
         Assert.NotEmpty(markerDuringApply);
-        Assert.All(markerDuringApply, present => Assert.True(present));
+        Assert.All(markerDuringApply, present => Assert.Equal(OperatingSystem.IsWindows(), present));
         Assert.False(File.Exists(ApplyMarker));
         Assert.False(Directory.Exists(ApplyMarker));
         Assert.Equal(rollBack ? "original" : "replacement", File.ReadAllText(first));

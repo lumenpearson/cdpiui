@@ -351,7 +351,7 @@ The client processes a local pack in this sequence:
 4. The queue moves the extracted folder to `Store\Items\<StoreId>`. The old folder moves to `<folder>.previous-<GUID>` and comes back if the move fails.
 5. The client registers the item with `filetype` `localPack` and `version_control` `local`. The update check skips it.
 
-The archive limits apply to all local packs. A pack icon (`$DYNAMICIMAGE(...)`) is shown in the dialog only when the file is in the pack and has the extension `.png`, `.jpg`, `.jpeg`, `.ico`, `.bmp` or `.gif`.
+The archive limits apply to all local packs. The preview accepts a relative `$DYNAMICIMAGE(...)` file in the pack with the extension `.png`, `.jpg`, `.jpeg`, `.ico`, `.bmp` or `.gif`. It also accepts a bundled image under the app's `Assets` directory. If the declared image is missing or unsupported, the dialog shows the bundled empty icon.
 
 ### Pack file (`init.json` of a local pack)
 

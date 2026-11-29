@@ -167,6 +167,7 @@ public class MsiInstallerHelper
             // Installers from the store (driver and runtime packages) are signed by their vendors.
             // The copy is checked and run, so the user's copy cannot be swapped after the check.
             stagedPath = PackageStaging.Stage(filePath);
+            using FileStream stagedPackage = PackageStaging.OpenForInstallerRead(stagedPath);
             if (!PackageStaging.HasValidSignature(stagedPath))
                 throw new UnauthorizedAccessException("The package does not have a valid signature.");
 
