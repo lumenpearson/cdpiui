@@ -143,15 +143,15 @@ public class PipeServer : PipeServiceBase
             }
             finally
             {
-                if (PipeStream.IsConnected)
-                {
-                    ((NamedPipeServerStream)PipeStream).Disconnect();
-                }
-
-                NotifyDisconnected();
-                PipeStream?.Dispose();
+                PipeStream? finishedStream = PipeStream;
                 PipeStream = null;
                 StreamString = null;
+
+                PipeConnectionCleanup.Complete(finishedStream, () =>
+                {
+                    if (finishedStream is NamedPipeServerStream server && server.IsConnected)
+                        server.Disconnect();
+                }, NotifyDisconnected, warning => Logger?.CreateWarningLog(nameof(PipeServer), warning));
 
                 Logger?.CreateDebugLog(nameof(PipeServer), $"Client handler finished.");
             }
