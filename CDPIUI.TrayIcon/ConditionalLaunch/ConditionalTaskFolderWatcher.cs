@@ -12,7 +12,28 @@ internal sealed class ConditionalTaskFolderWatcher : IDisposable
     private readonly RenamedEventHandler _renamed;
     private readonly ErrorEventHandler _error;
 
-    public ConditionalTaskFolderWatcher(
+    public static ConditionalTaskFolderWatcher? TryCreate(
+        string directory,
+        FileSystemEventHandler changed,
+        ErrorEventHandler error)
+    {
+        if (!Directory.Exists(directory))
+            return null;
+
+        try
+        {
+            return new ConditionalTaskFolderWatcher(directory, changed, error);
+        }
+        catch (Exception ex) when (
+            (ex is ArgumentException or FileNotFoundException or DirectoryNotFoundException) &&
+            !Directory.Exists(directory))
+        {
+            // The directory can disappear between the existence check and the watcher open.
+            return null;
+        }
+    }
+
+    private ConditionalTaskFolderWatcher(
         string directory,
         FileSystemEventHandler changed,
         ErrorEventHandler error)
