@@ -64,6 +64,11 @@ public partial class StoreHelper
 
     private async Task<bool> InstallItem(QueueItemModel qi)
     {
+        CancellationToken token = _cancellationToken.GetValueOrDefault();
+        using IDisposable? ownership = await _itemMutations.WaitToEnterAsync(qi.ItemId, token);
+        if (ownership == null || token.IsCancellationRequested)
+            return false;
+
         bool wasInstalled = DatabaseHelper.Instance.IsItemInstalled(qi.ItemId);
         using StoreFirstInstallStage? firstInstall = CreateFirstInstallStage(qi, wasInstalled);
         bool localPackPublished = false;
@@ -94,7 +99,7 @@ public partial class StoreHelper
                 bool canClean = string.IsNullOrEmpty(qi.PackFilePath) || localPackPublished;
                 if (!wasInstalled && canClean && firstInstall?.CanUseExistingFailureCleanup != false)
                 {
-                    if (await TryRemoveItemAsync(qi.ItemId))
+                    if (await TryRemoveItemWhileOwnedAsync(qi.ItemId))
                         StoreItemFolders.DeleteFolderWithoutRecord(qi.ItemId);
                 }
             }
