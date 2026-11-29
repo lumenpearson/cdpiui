@@ -12,6 +12,7 @@ internal sealed class RequestWorker : IDisposable
 {
     private readonly Lazy<HttpClient> _directClient;
     private readonly Lazy<HttpClient> _proxyClient;
+    private readonly bool? _useStoreProxy;
     private int _disposed;
 
     // A client per request leaves a connection pool and sockets behind every time; the workers
@@ -19,8 +20,9 @@ internal sealed class RequestWorker : IDisposable
     private static readonly Lazy<HttpClient> SharedDirectClient = new(() => new HttpClient(CreateHandler(proxyEnable: false)));
     private static readonly Lazy<HttpClient> SharedProxyClient = new(() => new HttpClient(CreateHandler(proxyEnable: true)));
 
-    public RequestWorker(HttpClient? client = null)
+    public RequestWorker(HttpClient? client = null, bool? useStoreProxy = null)
     {
+        _useStoreProxy = useStoreProxy;
         _directClient = client != null ? new(() => client) : SharedDirectClient;
         _proxyClient = client != null ? new(() => client) : SharedProxyClient;
     }
@@ -42,7 +44,7 @@ internal sealed class RequestWorker : IDisposable
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        bool proxyEnable = StoreProxyHelper.UseProxyForStoreConnections;
+        bool proxyEnable = _useStoreProxy ?? StoreProxyHelper.UseProxyForStoreConnections;
         using var request = CreateRequest(url, token, authenticationScheme, useStoreUserAgent, proxyEnable);
         request.Headers.Range = range;
         var client = proxyEnable ? _proxyClient.Value : _directClient.Value;
