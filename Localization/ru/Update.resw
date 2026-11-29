@@ -43,6 +43,12 @@
 Если проблема не исчезнет, обратитесь в поддержку.
 КОД ОШИБКИ: {0}</value>
   </data>
+  <data name="RecoveryRequired" xml:space="preserve">
+    <value>Обновление остановлено, чтобы сохранить резервную копию в папке {0}. Сохраните папку и восстановите предыдущую версию перед повторной попыткой.</value>
+  </data>
+  <data name="UpdateAlreadyRunning" xml:space="preserve">
+    <value>Это приложение уже обновляется.</value>
+  </data>
   <data name="StartedWithoutArgumentsTitle" xml:space="preserve">
     <value>Обновление CDPI UI</value>
   </data>

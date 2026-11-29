@@ -207,6 +207,49 @@ public class UpdateInstallHelperTests : IDisposable
         Assert.Equal(InstallError.FileNotFound, helper.FinishStatus);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetainedBackupStopsUpdateBeforeStoppingAppOrChangingRecoveryFiles(bool archiveExists)
+    {
+        if (archiveExists)
+            WriteArchive(("CDPIUI/app.txt", "new application file"));
+
+        string backup = Path.Combine(_target, ".update-backup");
+        Directory.CreateDirectory(backup);
+        Directory.CreateDirectory(Path.GetDirectoryName(Staged("staging.txt"))!);
+        File.WriteAllText(Path.Combine(backup, "previous.txt"), "retained recovery bytes");
+        File.WriteAllText(Staged("staging.txt"), "retained staging bytes");
+        File.WriteAllText(Path.Combine(_target, "app.txt"), "installed application file");
+
+        var helper = CreateHelper();
+        var states = new List<InstallState>();
+        helper.InstallationStateChanged = states.Add;
+        string? reportedPath = null;
+        helper.ErrorOccurred = (error, message) =>
+        {
+            Assert.Equal(InstallError.RecoveryRequired, error);
+            reportedPath = message;
+        };
+        bool stopCalled = false;
+
+        await helper.RunInstallAsync(() =>
+        {
+            stopCalled = true;
+            return false;
+        });
+
+        Assert.False(stopCalled);
+        Assert.Equal(new[] { InstallState.Prepare, InstallState.Error }, states);
+        Assert.Equal(InstallError.RecoveryRequired, helper.FinishStatus);
+        Assert.NotNull(reportedPath);
+        Assert.Contains(backup, reportedPath);
+        Assert.Equal("retained recovery bytes", File.ReadAllText(Path.Combine(backup, "previous.txt")));
+        Assert.Equal("retained staging bytes", File.ReadAllText(Staged("staging.txt")));
+        Assert.Equal("installed application file", File.ReadAllText(Path.Combine(_target, "app.txt")));
+        Assert.Equal(archiveExists, File.Exists(_archive));
+    }
+
     [Fact]
     public async Task ApplyKeepsFilesThatAreNotInThePatch()
     {

@@ -9,5 +9,7 @@ public enum InstallError
     UnexpectedError,
     LaunchingApp,
     NoOldVersion,
-    OK
+    OK,
+    RecoveryRequired,
+    UpdateAlreadyRunning
 }
