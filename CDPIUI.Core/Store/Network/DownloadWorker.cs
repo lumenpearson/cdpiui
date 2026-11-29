@@ -347,7 +347,9 @@ internal class DownloadWorker : IDisposable
     private void HandleError(Exception ex)
     {
         StageChanged?.Invoke(Tuple.Create(OperationId, "ErrorHappens"));
-        string errorCode = Convertor.GetPrettyErrorCode("ERR_NET_DOWNLOAD", ex);
+        string errorCode = _logger == null
+            ? Convertor.GetPrettyErrorCode("ERR_NET_DOWNLOAD", ex)
+            : Convertor.GetPrettyErrorCodeWithoutLogging("ERR_NET_DOWNLOAD", ex);
         ErrorHappens?.Invoke(Tuple.Create(OperationId, errorCode, $"{ex}"));
         LastError = ErrorModel.OnlyErrorCode(errorCode);
     }
