@@ -271,6 +271,10 @@ public class UpdateInstallHelperTests : IDisposable
     [Fact]
     public async Task StagingResetFailureKeepsPreviouslyStagedFiles()
     {
+        // Only Windows holds the file against deletion through this sharing mode.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         WriteArchive(("CDPIUI/new.txt", "new stage"));
         string prior = Staged("prior.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(prior)!);
