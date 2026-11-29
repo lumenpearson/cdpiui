@@ -46,7 +46,7 @@
     </Component>
     <!-- Started through Explorer, the GUI runs as the signed-in user and not with the rights of the
          installer; it is not started by silent (/qn) or basic-UI installations. -->
-    <CustomAction Id="LaunchApp" Directory="INSTALLLOCATION" ExeCommand="[WindowsFolder]explorer.exe &quot;[INSTALLLOCATION]CDPIUI.exe&quot;" Return="asyncNoWait" />
+    <CustomAction Id="LaunchApp" Directory="INSTALLLOCATION" ExeCommand="&quot;[WindowsFolder]explorer.exe&quot; &quot;[INSTALLLOCATION]CDPIUI.exe&quot;" Return="asyncNoWait" />
     <!-- Closes the tray so it stops the components and restores the proxy settings, then ends the remaining
          application processes and removes the WinDivert driver and the autorun task created by the application. -->
     <CustomAction Id="UninstallCleanup" FileRef="TrayIconExe" ExeCommand="--uninstall-cleanup" Execute="deferred" Impersonate="no" Return="ignore" />

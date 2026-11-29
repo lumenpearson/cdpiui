@@ -109,7 +109,7 @@ operates as a portable installation and downloads patch updates.
 
 | Action | Sequence and condition | Function |
 |--------|------------------------|----------|
-| `LaunchApp` | After `InstallFinalize`. Condition: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Runs `[WindowsFolder]explorer.exe "[INSTALLLOCATION]CDPIUI.exe"` with `asyncNoWait`. |
+| `LaunchApp` | After `InstallFinalize`. Condition: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Runs `"[WindowsFolder]explorer.exe" "[INSTALLLOCATION]CDPIUI.exe"` with `asyncNoWait`. |
 | `UninstallCleanup` | Before `RemoveFiles`. Condition: `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`. | Runs `CDPIUI_TrayIcon.exe --uninstall-cleanup`. Deferred, not impersonated (runs as SYSTEM), `Return="ignore"`. |
 
 Notes on `LaunchApp`:
