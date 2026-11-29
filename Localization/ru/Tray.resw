@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
+  <data name="GuiActivationTooLong" xml:space="preserve">
+    <value>Не удалось открыть файл или ссылку из-за слишком длинной команды запуска. Откройте файл или ссылку снова после запуска трея.</value>
+  </data>
   <data name="SettingsRecoveryWarning" xml:space="preserve">
     <value>Не удалось прочитать или восстановить Settings.xml. Настройки сброшены. Откройте приложение, чтобы проверить их.</value>
   </data>
