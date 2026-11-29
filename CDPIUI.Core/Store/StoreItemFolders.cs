@@ -115,11 +115,12 @@ internal static class StoreItemFolders
         {
             if (itemId != SharedConstants.ApplicationStoreId)
             {
-                // The installed version is replaced only by a pack that can be installed.
+                // The reader validates metadata before publication. Check that the manifest still exists.
                 if (!File.Exists(Path.Combine(packFilePath, "init.json")))
                     return OperationResultModel<EmptyResult>
                         .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
 
+                Directory.CreateDirectory(Path.GetDirectoryName(itemFolder)!);
                 ReplaceItemFolder(itemFolder, packFilePath);
             }
             else
