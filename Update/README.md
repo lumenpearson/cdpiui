@@ -72,7 +72,7 @@ Before stopping the application, the tool checks `<install>\.update-backup`. A n
 4. **Roll back after a failure.**
    - If a move fails, the tool checks the recovery paths and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
    - If the restore is incomplete, the status becomes `NoOldVersion`.
-   - In that case, an error message tells the user to install the application again. The tool keeps the backup folder for manual recovery.
+   - The error message tells the user to install the application again and lists the backup and staging paths. The tool preserves both folders and any old update manifest for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.
 5. **Finish the update.**
    - The tool deletes the staging folder. It deletes the backup used by this update after applying the files or finishing a complete rollback.

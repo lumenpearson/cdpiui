@@ -150,10 +150,8 @@ public class InstallHelper
         }
         else if (FinishStatus == InstallError.NoOldVersion)
         {
-            // The rollback failed and the error box is open: the application is not
-            // started, and the window closes when the user confirms the error.
-            Log("Update was not applied and the previous version was not restored.");
-            Cleanup();
+            // Keep the recovery material until the installation is restored.
+            Log("Update was not applied. Recovery files were retained after incomplete rollback.");
             InstallationStateChanged?.Invoke(InstallState.Error);
         }
         else
@@ -426,7 +424,9 @@ public class InstallHelper
             if (!Rollback(applied))
             {
                 FinishStatus = InstallError.NoOldVersion;
-                ErrorOccurred?.Invoke(FinishStatus, ex.Message + Environment.NewLine + Path.GetFullPath(BackupFolder));
+                string detail = string.Join(Environment.NewLine, ex.Message,
+                    Path.GetFullPath(BackupFolder), Path.GetFullPath(StagingFolder));
+                ErrorOccurred?.Invoke(FinishStatus, detail);
             }
             else if (ex is UnsafeUpdatePathException unsafePath)
                 ReportUnsafePath(unsafePath);
@@ -478,7 +478,7 @@ public class InstallHelper
     private void Cleanup()
     {
         // Remove only the backup used by this apply or its completed rollback.
-        if (_ownsBackup && FinishStatus != InstallError.NoOldVersion)
+        if (_ownsBackup)
             DeleteDirectory(BackupFolder);
         if (_ownsStaging)
             DeleteDirectory(StagingFolder);
