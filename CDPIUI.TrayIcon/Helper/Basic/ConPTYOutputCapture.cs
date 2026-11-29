@@ -21,6 +21,7 @@ internal sealed class ConPTYOutputCapture
     private IntPtr _attributeList = IntPtr.Zero;
     private PROCESS_INFORMATION _processInfo;
     private Task? _outputTask;
+    private bool _exitConfirmed;
 
     private ConPTYOutputCapture()
     {
@@ -67,9 +68,15 @@ internal sealed class ConPTYOutputCapture
         }
         finally
         {
-            // CloseHandles ends and waits for the process; only then may its files change.
-            CloseHandles();
-            lease?.Dispose();
+            await ConfirmProcessExitAsync();
+            try
+            {
+                CloseHandlesAfterExit();
+            }
+            finally
+            {
+                lease?.Dispose();
+            }
 
             if (_outputTask != null && !_outputTask.IsCompleted)
             {
@@ -169,14 +176,14 @@ internal sealed class ConPTYOutputCapture
             timeoutSource.Token);
         try
         {
-            await WaitForProcessExitAsync(_processInfo, linkedSource.Token);
+            await WaitForCaptureExitAsync(() => WaitForSingleObject(_processInfo.hProcess, 100), linkedSource.Token);
+            _exitConfirmed = true;
         }
         catch (OperationCanceledException)
         {
             canceled = cancellationToken.IsCancellationRequested;
             timedOut = !canceled && timeoutSource.IsCancellationRequested;
-            TerminateProcess(_processInfo.hProcess, 1);
-            WaitForSingleObject(_processInfo.hProcess, INFINITE);
+            await ConfirmProcessExitAsync();
         }
 
         if (GetExitCodeProcess(_processInfo.hProcess, out uint nativeExitCode))
@@ -211,17 +218,57 @@ internal sealed class ConPTYOutputCapture
         };
     }
 
-    private void CloseHandles()
+    private async Task ConfirmProcessExitAsync()
+    {
+        IntPtr handle = _processInfo.hProcess;
+        if (_exitConfirmed || handle == IntPtr.Zero)
+            return;
+
+        bool waitFailureReported = false;
+        await ConfirmCaptureExitAsync(
+            () =>
+            {
+                uint result = WaitForSingleObject(handle, 0);
+                if (!waitFailureReported && result != WAIT_TIMEOUT && result != WAIT_OBJECT_0)
+                {
+                    waitFailureReported = true;
+                    Logger.Instance.CreateWarningLog(nameof(ConPTYOutputCapture),
+                        $"Help process exit remains unconfirmed (wait result 0x{result:X8}). The file lease remains active.");
+                }
+                return result;
+            },
+            () =>
+            {
+                if (!TerminateProcess(handle, 1))
+                {
+                    Logger.Instance.CreateWarningLog(nameof(ConPTYOutputCapture),
+                        $"Cannot terminate Help capture (error {Marshal.GetLastWin32Error()}). The file lease remains active.");
+                }
+            },
+            () => Task.Delay(1000));
+        _exitConfirmed = true;
+    }
+
+    internal static Task ConfirmCaptureExitAsync(
+        Func<uint> readWaitResult, Action requestTermination, Func<Task> retryDelay)
+    {
+        bool terminationRequested = false;
+        return ConPTYProcessWatcher.WaitForConfirmedExitAsync(() =>
+        {
+            uint result = readWaitResult();
+            if (result == WAIT_TIMEOUT && !terminationRequested)
+            {
+                terminationRequested = true;
+                requestTermination();
+            }
+            return result;
+        }, retryDelay);
+    }
+
+    private void CloseHandlesAfterExit()
     {
         if (_processInfo.hProcess != IntPtr.Zero)
-        {
-            if (WaitForSingleObject(_processInfo.hProcess, 0) == WAIT_TIMEOUT)
-            {
-                TerminateProcess(_processInfo.hProcess, 1);
-                WaitForSingleObject(_processInfo.hProcess, INFINITE);
-            }
             CloseHandle(_processInfo.hProcess);
-        }
         if (_processInfo.hThread != IntPtr.Zero)
         {
             CloseHandle(_processInfo.hThread);
@@ -267,13 +314,14 @@ internal sealed class ConPTYOutputCapture
         }
     }
 
-    private static async Task WaitForProcessExitAsync(
-        PROCESS_INFORMATION processInfo,
-        CancellationToken cancellationToken)
+    internal static async Task WaitForCaptureExitAsync(
+        Func<uint> readWaitResult, CancellationToken cancellationToken)
     {
-        while (WaitForSingleObject(processInfo.hProcess, 100) == WAIT_TIMEOUT)
-        {
+        uint result;
+        while ((result = readWaitResult()) == WAIT_TIMEOUT)
             await Task.Delay(25, cancellationToken);
-        }
+
+        if (result != WAIT_OBJECT_0)
+            throw new InvalidOperationException($"Cannot confirm Help process exit (wait result 0x{result:X8}).");
     }
 }
