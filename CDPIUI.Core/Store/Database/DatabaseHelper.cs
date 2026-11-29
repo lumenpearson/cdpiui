@@ -29,14 +29,22 @@ public class DatabaseHelper
             }
         }
     }
-    DatabaseHelper()
+    private DatabaseHelper() : this(CreateLocalConnectionString())
     {
-        Directory.CreateDirectory(Directories.StoreLocalCacheDirectory);
-        string DatabaseFilePath = Path.Combine(Directories.StoreLocalCacheDirectory, SharedConstants.DatabaseFileName);
+    }
 
-        _localDatabaseConnectionString = new SqliteConnectionStringBuilder { DataSource = DatabaseFilePath }.ConnectionString;
-
+    internal DatabaseHelper(string connectionString)
+    {
+        _localDatabaseConnectionString = connectionString;
         InitializeDatabase();
+    }
+
+    private static string CreateLocalConnectionString()
+    {
+        string directory = Directories.StoreLocalCacheDirectory;
+        Directory.CreateDirectory(directory);
+        string databasePath = Path.Combine(directory, SharedConstants.DatabaseFileName);
+        return new SqliteConnectionStringBuilder { DataSource = databasePath }.ConnectionString;
     }
 
     public void InitializeDatabase()
@@ -99,6 +107,40 @@ public class DatabaseHelper
             {
                 Logger.Instance.CreateErrorLog(nameof(DatabaseHelper), $"{ex}");
                 return false;
+            }
+        }
+    }
+
+    internal void AddRequiredItemReference(string dependencyId, string itemId, string version)
+    {
+        using var connection = new SqliteConnection(_localDatabaseConnectionString);
+        connection.Open();
+
+        lock (_databaseRequestLock)
+        {
+            try
+            {
+                using var transaction = connection.BeginTransaction(deferred: false);
+                DatabaseStoreItem? dependency = ReadItemById(connection, dependencyId, transaction);
+                if (dependency == null)
+                    return;
+
+                List<Tuple<string, string>> requirements = dependency.RequiredItemIds ?? [];
+                if (requirements.Any(requirement => requirement.Item1 == itemId))
+                    return;
+
+                requirements.Add(Tuple.Create(itemId, version));
+                using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "UPDATE Items SET RequiredItemIds = @Requirements WHERE Id = @Id";
+                command.Parameters.AddWithValue("@Requirements", requirements.SerializeTuples()!);
+                command.Parameters.AddWithValue("@Id", dependencyId);
+                command.ExecuteNonQuery();
+                transaction.Commit();
+            }
+            catch (SqliteException error)
+            {
+                Logger.Instance.CreateErrorLog(nameof(DatabaseHelper), error.ToString());
             }
         }
     }

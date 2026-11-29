@@ -22,6 +22,7 @@ public partial class StoreHelper :
     private readonly RepositoryLoaderService _repositoryLoaderService = new();
     private readonly LocalizationService _localizationService = new();
     private readonly QueueManagerService _queueManagerService = new();
+    private readonly StoreItemMutationGate _itemMutations = new();
     private readonly APIWorker _apiWorker = new();
     private readonly OnlineItemsInstallationService _onlineItemsInstallationService;
     private readonly StoreItemRegistrar _itemRegistrar;
@@ -229,6 +230,15 @@ public partial class StoreHelper :
     public Task RemoveItemAsync(string itemId) => TryRemoveItemAsync(itemId);
 
     public async Task<bool> TryRemoveItemAsync(string itemId)
+    {
+        if (itemId == null)
+            return false;
+
+        using IDisposable? ownership = _itemMutations.TryEnter(itemId);
+        return ownership != null && await TryRemoveItemWhileOwnedAsync(itemId);
+    }
+
+    private async Task<bool> TryRemoveItemWhileOwnedAsync(string itemId)
     {
         try
         {
