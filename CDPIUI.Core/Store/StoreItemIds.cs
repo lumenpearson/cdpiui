@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using CDPIUI.Shared;
 
 namespace CDPIUI.Core.Store;
 
@@ -8,9 +9,13 @@ namespace CDPIUI.Core.Store;
 /// </summary>
 public static class StoreItemIds
 {
-    private static readonly Regex ValidId = new(@"^[A-Za-z0-9_-]{1,64}$", RegexOptions.CultureInvariant);
+    private static readonly Regex ValidId = new(@"\A[A-Za-z0-9_-]{1,64}\z", RegexOptions.CultureInvariant);
 
     public static bool IsValid(string? id) => id != null && ValidId.IsMatch(id);
+
+    internal static bool CanRemove(string? id) => IsValid(id) &&
+        !string.Equals(id, SharedConstants.ApplicationStoreId, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(id, SharedConstants.LocalUserItemsId, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Checks that a directory is a single item folder inside the store items directory
