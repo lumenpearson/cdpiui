@@ -20,6 +20,19 @@ public sealed class ConditionalTaskFileServiceTests : IDisposable
     };
 
     [Fact]
+    public void MissingDirectoryStaysAbsentUntilSave()
+    {
+        Assert.Empty(ConditionalTaskFileService.LoadDirectory(_directory));
+        Assert.False(Directory.Exists(_directory));
+
+        var task = CreateTask("First");
+        ConditionalTaskFileService.Save(task, _directory);
+
+        var loaded = Assert.Single(ConditionalTaskFileService.LoadDirectory(_directory));
+        Assert.Equal(task.Id, loaded.Id);
+    }
+
+    [Fact]
     public void SavedTaskLoadsBackWithoutTemporaryFiles()
     {
         ConditionalTask task = CreateTask("First");

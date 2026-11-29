@@ -88,11 +88,21 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         string? directory;
         lock (_sync)
         {
-            // The directory comes from the UI; the elevated tray only creates and watches one in the
-            // application directories.
+            if (_disposed)
+                return;
+
+            // The GUI may have replaced the folder at the same path since the watcher opened it.
             if (!string.IsNullOrWhiteSpace(tasksDirectory) &&
                 TrustedPaths.IsAllowed(tasksDirectory, "conditional tasks directory"))
-                ConfigureTasksDirectory(tasksDirectory);
+            {
+                ConfigureTasksDirectory(tasksDirectory, recreateWatcher: true);
+            }
+            else if (_tasksDirectory is { } selectedDirectory)
+            {
+                if (!TrustedPaths.IsAllowed(selectedDirectory, "conditional tasks directory"))
+                    return;
+                ConfigureTasksDirectory(selectedDirectory);
+            }
             directory = _tasksDirectory;
         }
 
@@ -100,12 +110,16 @@ internal sealed class ConditionalLaunchEngine : IDisposable
             return;
 
         IReadOnlyList<ConditionalTask> loadedTasks;
+        int skippedFiles = 0;
         try
         {
             loadedTasks = ConditionalTaskFileService.LoadDirectory(directory, (path, error) =>
+            {
+                skippedFiles++;
                 Logger.Instance.CreateWarningLog(
                     nameof(ConditionalLaunchEngine),
-                    $"Skipped conditional task file \"{path}\": {error.Message}"));
+                    $"Skipped conditional task file \"{path}\": {error.Message}");
+            });
         }
         catch (Exception ex)
         {
@@ -116,11 +130,14 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         }
 
         lock (_sync)
-            ApplyLoadedTasks(directory, loadedTasks);
+        {
+            if (!_disposed)
+                ApplyLoadedTasks(loadedTasks, skippedFiles);
+        }
     }
 
     // The caller holds _sync.
-    private void ApplyLoadedTasks(string directory, IReadOnlyList<ConditionalTask> loadedTasks)
+    private void ApplyLoadedTasks(IReadOnlyList<ConditionalTask> loadedTasks, int skippedFiles)
     {
         UnregisterHotKeys();
 
@@ -139,17 +156,15 @@ internal sealed class ConditionalLaunchEngine : IDisposable
             !string.IsNullOrWhiteSpace(binding.Trigger.GetParameter("processName")));
         RegisterHotKeys();
 
-        var fileCount = Directory.EnumerateFiles(
-            directory,
-            $"*{ConditionalTaskFileService.FileExtension}").Count();
+        int fileCount = loadedTasks.Count + skippedFiles;
         Logger.Instance.CreateDebugLog(
             nameof(ConditionalLaunchEngine),
             $"Conditional tasks reloaded: {loadedTasks.Count} valid, {_tasks.Count} enabled, {fileCount} files total.");
-        if (fileCount != loadedTasks.Count)
+        if (skippedFiles != 0)
         {
             Logger.Instance.CreateWarningLog(
                 nameof(ConditionalLaunchEngine),
-                $"Ignored {fileCount - loadedTasks.Count} invalid conditional task file(s).");
+                $"Ignored {skippedFiles} invalid conditional task file(s).");
         }
     }
 
@@ -310,21 +325,13 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     private void ConfigureTasksDirectory(string directory, bool recreateWatcher = false)
     {
         directory = Path.GetFullPath(directory);
-        if (!recreateWatcher &&
-            string.Equals(_tasksDirectory, directory, StringComparison.OrdinalIgnoreCase) &&
-            _watcher != null)
-        {
-            return;
-        }
-
-        _watcher?.Dispose();
-
-        Directory.CreateDirectory(directory);
         _tasksDirectory = directory;
-        Logger.Instance.CreateDebugLog(
-            nameof(ConditionalLaunchEngine),
-            $"Using conditional tasks directory: '{directory}'.");
-        _watcher = new ConditionalTaskFolderWatcher(directory, TaskFilesChanged, TaskWatcherError);
+        if (ConditionalTaskFolderWatcher.Rebind(ref _watcher, directory, TaskFilesChanged, TaskWatcherError, recreateWatcher))
+        {
+            Logger.Instance.CreateDebugLog(
+                nameof(ConditionalLaunchEngine),
+                $"Using conditional tasks directory: '{directory}'.");
+        }
     }
 
     // After a buffer overflow the watcher stops raising events for good: it is created
@@ -334,10 +341,13 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         Logger.Instance.CreateWarningLog(nameof(ConditionalLaunchEngine), $"Task folder watcher failed: {e.GetException()?.Message}");
         lock (_sync)
         {
-            if (!string.IsNullOrWhiteSpace(_tasksDirectory))
+            if (_disposed)
+                return;
+
+            if (_tasksDirectory is { } directory && TrustedPaths.IsAllowed(directory, "conditional tasks directory"))
             {
                 try
-                { ConfigureTasksDirectory(_tasksDirectory, recreateWatcher: true); }
+                { ConfigureTasksDirectory(directory, recreateWatcher: true); }
                 catch (Exception ex) { Logger.Instance.CreateErrorLog(nameof(ConditionalLaunchEngine), $"Cannot watch the task folder: {ex.Message}"); }
             }
         }
@@ -351,6 +361,9 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     {
         lock (_sync)
         {
+            if (_disposed)
+                return;
+
             _reloadTimer?.Dispose();
             _reloadTimer = new System.Threading.Timer(
                 _ => Reload(),
