@@ -34,6 +34,41 @@ public class CatalogVerifierTests
     }
 
     [Fact]
+    public async Task SignatureCheckHoldsTheCatalogForReading()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string directory = Directory.CreateTempSubdirectory("cdpiui-catalog").FullName;
+        string catalog = Path.Combine(directory, "catalog.cat");
+        try
+        {
+            byte[] bytes = ReleaseCatalog();
+            File.WriteAllBytes(catalog, bytes);
+
+            IEnumerable<string> UnknownSigner()
+            {
+                using (var reader = File.OpenRead(catalog))
+                    Assert.Equal(bytes.LongLength, reader.Length);
+                Assert.ThrowsAny<IOException>(() =>
+                {
+                    using var writer = File.Open(catalog, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                });
+                yield return "0000000000000000000000000000000000000000";
+            }
+
+            Assert.Equal(CatalogVerification.NotTrustedSignature,
+                await CatalogVerifier.VerifyAsync(catalog, directory, UnknownSigner()));
+            using var released = File.Open(catalog, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Assert.Equal(bytes.LongLength, released.Length);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ModifiedCatalogContentFails()
     {
         var cms = new SignedCms();

@@ -195,6 +195,20 @@ public sealed class ExecutableLease : IDisposable
         if (!Directory.Exists(parent))
             throw new UnauthorizedAccessException($"The folder of {fullPath} does not exist.");
 
+        HoldDirectories(parent, root);
+        NativeMethods.ValidateExistingWriteTarget(fullPath);
+    }
+
+    // The caller owns the stream. The lease keeps its path's directories open until disposal.
+    internal FileStream OpenReadWithHeldParents(string fullPath)
+    {
+        string root = Path.GetPathRoot(fullPath)!.TrimEnd('\\');
+        HoldDirectories(Path.GetDirectoryName(fullPath)!, root);
+        return NativeMethods.OpenReadOnlyFile(fullPath);
+    }
+
+    private void HoldDirectories(string parent, string root)
+    {
         var chain = new List<string>();
         for (string? current = parent; current != null; current = Path.GetDirectoryName(current))
         {
@@ -210,8 +224,6 @@ public sealed class ExecutableLease : IDisposable
             if (NativeMethods.IsReparsePoint(handle))
                 throw new UnauthorizedAccessException($"{directory} is a link.");
         }
-
-        NativeMethods.ValidateExistingWriteTarget(fullPath);
     }
 
     public static string HashText(string text)
@@ -300,7 +312,7 @@ public sealed class ExecutableLease : IDisposable
         public static SafeFileHandle OpenDirectory(string path)
         {
             SafeFileHandle handle = CreateFileW(
-                path, FileListDirectory | FileReadAttributes, FileShareRead, IntPtr.Zero, OpenExisting,
+                ExtendLongPath(path), FileListDirectory | FileReadAttributes, FileShareRead, IntPtr.Zero, OpenExisting,
                 FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
             if (handle.IsInvalid)
             {
@@ -314,6 +326,29 @@ public sealed class ExecutableLease : IDisposable
 
         public static bool IsReparsePoint(SafeFileHandle handle) =>
             (GetInformation(handle).FileAttributes & FileAttributeReparsePoint) != 0;
+
+        public static FileStream OpenReadOnlyFile(string path)
+        {
+            SafeFileHandle handle = CreateFileW(
+                ExtendLongPath(path), GenericRead, FileShareRead, IntPtr.Zero, OpenExisting,
+                FileFlagOpenReparsePoint, IntPtr.Zero);
+            try
+            {
+                if (handle.IsInvalid)
+                    throw new IOException($"Cannot hold the file {path}.", Marshal.GetHRForLastWin32Error());
+
+                uint attributes = GetInformation(handle).FileAttributes;
+                if ((attributes & (FileAttributeDirectory | FileAttributeReparsePoint)) != 0)
+                    throw new IOException($"The path {path} must identify a regular file.");
+
+                return new FileStream(handle, FileAccess.Read);
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
+        }
 
         public static void ValidateExistingWriteTarget(string path)
         {
