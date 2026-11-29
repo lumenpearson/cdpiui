@@ -218,7 +218,7 @@ CAUTION: Do not commit `Secret.cs`. Do not use the stub values in a release buil
 1. The signature is decoded as CMS. Each signer certificate must be in the trusted thumbprint list. The certificates are self-signed, so the chain is not built.
 2. Each signature must be valid (`CheckSignature(verifySignatureOnly: true)`).
 3. `powershell.exe` from the system directory runs `Test-FileCatalog` with `-FilesToSkip catalog.cat` and the file names that the caller gives (`filesToSkip`). The paths and the names go through environment variables.
-4. The result must be `Valid` in 2 minutes.
+4. The process must exit and both redirected streams must finish within 2 minutes. The check keeps up to 256 characters of standard output and requires the result `Valid`. It drains standard error without retaining its text. On timeout, the check requests termination and waits up to one more second for cleanup.
 
 The result is a `CatalogVerification` value: `Success`, `NoSignature`, `NotTrustedSignature`, `FilesDoNotMatch` or `Failure`.
 
