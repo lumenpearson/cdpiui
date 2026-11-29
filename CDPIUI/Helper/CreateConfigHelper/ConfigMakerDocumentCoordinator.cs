@@ -145,6 +145,8 @@ internal sealed class ConfigMakerDocumentCoordinator
         _document.Resources.Clear();
         _host.ClearPresetStructure();
         _host.ClearEditorUndoHistory();
+        _document.PackId = null;
+        _document.FileName = null;
     }
 
     public async Task SaveTextAsync()

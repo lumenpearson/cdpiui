@@ -346,10 +346,12 @@ public sealed class ConfigMakerDocumentCoordinatorTests
         await f.Coordinator.NewDocumentAsync();
         Assert.Equal(new[] { "readonly:get" }, f.Host.Calls);
         Assert.Single(f.Document.Variables);
+        Assert.Equal("pack", f.Document.PackId);
+        Assert.Equal("file", f.Document.FileName);
     }
 
     [Fact]
-    public async Task NewEmptyContentDoesNotAskAndKeepsOtherMetadata()
+    public async Task NewEmptyContentDoesNotAskAndClearsOnlyDocumentIdentityAndName()
     {
         var f = new Fixture(Document());
         f.Document.Variables.Clear();
@@ -359,8 +361,8 @@ public sealed class ConfigMakerDocumentCoordinatorTests
         Assert.DoesNotContain("new:confirm", f.Host.Calls);
         Assert.Equal(new[] { "readonly:get", "editor:get", "editor:set:", "base:", "structure:clear", "undo:clear" }, f.Host.Calls);
         Assert.Equal(string.Empty, f.Document.Name);
-        Assert.Equal("pack", f.Document.PackId);
-        Assert.Equal("file", f.Document.FileName);
+        Assert.Null(f.Document.PackId);
+        Assert.Null(f.Document.FileName);
         Assert.Equal("component", f.Document.ComponentId);
         Assert.Equal("meta", f.Document.Meta);
         Assert.Equal("target-version", f.Document.TargetVersion);
@@ -376,6 +378,8 @@ public sealed class ConfigMakerDocumentCoordinatorTests
         Assert.Single(f.Document.Variables);
         Assert.Single(f.Document.Resources);
         Assert.Equal("Source", f.Document.Name);
+        Assert.Equal("pack", f.Document.PackId);
+        Assert.Equal("file", f.Document.FileName);
     }
 
     [Theory]
@@ -404,6 +408,8 @@ public sealed class ConfigMakerDocumentCoordinatorTests
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => f.Coordinator.NewDocumentAsync()));
         Assert.Single(f.Document.Variables);
         Assert.Single(f.Document.Resources);
+        Assert.Equal("pack", f.Document.PackId);
+        Assert.Equal("file", f.Document.FileName);
         Assert.DoesNotContain("editor:set:", f.Host.Calls);
     }
 
@@ -418,12 +424,16 @@ public sealed class ConfigMakerDocumentCoordinatorTests
         f.Document.Resources.CollectionChanged += (_, _) => f.Host.Calls.Add("resources:clear");
         Task creating = f.Coordinator.NewDocumentAsync();
         Assert.False(creating.IsCompleted);
+        Assert.Equal("pack", f.Document.PackId);
+        Assert.Equal("file", f.Document.FileName);
         f.Host.ReadOnly = true;
         answer.SetResult(true);
         await creating;
         Assert.Equal(new[] { "readonly:get", "editor:get", "new:confirm", "editor:set:", "base:", "name:changed", "variables:clear", "resources:clear", "structure:clear", "undo:clear" }, f.Host.Calls);
         Assert.Empty(f.Document.Variables);
         Assert.Empty(f.Document.Resources);
+        Assert.Null(f.Document.PackId);
+        Assert.Null(f.Document.FileName);
     }
 
     [Fact]
@@ -435,6 +445,8 @@ public sealed class ConfigMakerDocumentCoordinatorTests
         Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => f.Coordinator.NewDocumentAsync()));
         Assert.Empty(f.Document.Variables);
         Assert.Empty(f.Document.Resources);
+        Assert.Equal("pack", f.Document.PackId);
+        Assert.Equal("file", f.Document.FileName);
         Assert.DoesNotContain("undo:clear", f.Host.Calls);
     }
 
