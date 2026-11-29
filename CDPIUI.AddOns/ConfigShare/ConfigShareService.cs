@@ -440,15 +440,19 @@ public sealed class ConfigShareService
         if (replacements.Count == 0)
             return text;
         string pattern = string.Join("|", replacements.Keys.OrderByDescending(key => key.Length).Select(Regex.Escape));
+        int quoteScanOffset = 0;
+        char quote = '\0';
         return Regex.Replace(text, pattern, match =>
         {
             string replacement = replacements[match.Value];
-            // The runtime directory may contain spaces on the recipient's computer.
+            // Matches advance left to right. Scan the previous match and gap in the original text.
             // Preserve existing quoting and quote otherwise bare path arguments.
-            char quote = '\0';
-            for (int i = 0; i < match.Index; i++)
-                if (text[i] is '"' or '\'')
-                    quote = quote == text[i] ? '\0' : quote == '\0' ? text[i] : quote;
+            for (; quoteScanOffset < match.Index; quoteScanOffset++)
+            {
+                char current = text[quoteScanOffset];
+                if (current is '"' or '\'')
+                    quote = quote == current ? '\0' : quote == '\0' ? current : quote;
+            }
             bool wholeValue = match.Index == 0 && match.Length == text.Length;
             return quote != '\0' || wholeValue ? replacement : '"' + replacement + '"';
         }, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(5));
