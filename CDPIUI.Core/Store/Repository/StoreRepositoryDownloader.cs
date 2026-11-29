@@ -57,29 +57,32 @@ internal static class StoreRepositoryDownloader
         string zipUrl = GetStoreUrl(versionControl);
         Debug.WriteLine(zipUrl);
 
+        await DownloadTemporaryArchiveAsync(zipUrl, versionControl,
+            archiveStream => ReplaceCacheFromArchive(archiveStream, targetFolder));
+    }
+
+    internal static void ReplaceCacheFromArchive(Stream archiveStream, string targetFolder)
+    {
         string newFolder = $"{targetFolder.TrimEnd(Path.DirectorySeparatorChar)}.new-{Guid.NewGuid():N}";
         bool retainStagedCache = false;
         try
         {
-            await DownloadTemporaryArchiveAsync(zipUrl, versionControl, archiveStream =>
+            Directory.CreateDirectory(newFolder);
+            ExtractWithoutRootFolder(archiveStream, newFolder);
+
+            string? previousFolder;
+            try
             {
-                Directory.CreateDirectory(newFolder);
-                ExtractWithoutRootFolder(archiveStream, newFolder);
+                previousFolder = StoreRepositoryCachePromotion.Promote(newFolder, targetFolder);
+            }
+            catch (RepositoryCacheRecoveryException)
+            {
+                retainStagedCache = true;
+                throw;
+            }
 
-                string? previousFolder;
-                try
-                {
-                    previousFolder = StoreRepositoryCachePromotion.Promote(newFolder, targetFolder);
-                }
-                catch (RepositoryCacheRecoveryException)
-                {
-                    retainStagedCache = true;
-                    throw;
-                }
-
-                if (previousFolder is not null)
-                    DeleteTemporaryFolder(previousFolder);
-            });
+            if (previousFolder is not null)
+                DeleteTemporaryFolder(previousFolder);
         }
         finally
         {
