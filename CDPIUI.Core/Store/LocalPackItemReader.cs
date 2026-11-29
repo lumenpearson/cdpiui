@@ -18,10 +18,12 @@ internal static class LocalPackItemReader
     /// </summary>
     /// <param name="getItemInfo">Finds the catalog entry of the application update.</param>
     /// <param name="itemsDirectory">Root of the current Store item folders</param>
+    /// <param name="cancellationToken">Cancels before the pack is published.</param>
     public static OperationResultModel<Tuple<string?, string?, RepoItemModel>> Prepare(
         QueueItemModel qi,
         Func<string, RepoItemModel?> getItemInfo,
-        string itemsDirectory)
+        string itemsDirectory,
+        CancellationToken cancellationToken = default)
     {
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath!;
@@ -40,6 +42,9 @@ internal static class LocalPackItemReader
             item = CreateItem(qi, manifest);
             tag = manifest.Version;
         }
+
+        if (cancellationToken.IsCancellationRequested)
+            return OperationResultModel<Tuple<string?, string?, RepoItemModel>>.UnSuccessResult();
 
         var copyResult = StoreItemFolders.CopyLocalPack(id, itemFolder, packFilePath);
         if (!copyResult.Success)

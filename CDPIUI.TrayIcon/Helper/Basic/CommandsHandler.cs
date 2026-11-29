@@ -126,6 +126,55 @@ internal class CommandsHandler
         }
     }
 
+    internal static Task ConfirmStopForFileChangeAsync(
+        CONPTYMessageModel request, Func<bool> isCurrentConnection, Func<CONPTYMessageModel, Task<bool>> reply)
+    {
+        string? componentId = request.MessageData?["componentId"];
+        string? requestId = request.MessageData?["requestId"];
+        if (string.IsNullOrWhiteSpace(componentId) || !Guid.TryParseExact(requestId, "N", out _))
+            return Task.CompletedTask;
+
+        return RunInComponentOrder(componentId, async () =>
+        {
+            bool confirmed = false;
+            bool wasRunning = false;
+            try
+            {
+                var task = await TasksHelper.Instance.GetTaskFromId(componentId);
+                if (!isCurrentConnection())
+                    return;
+
+                if (task == null)
+                {
+                    confirmed = true;
+                }
+                else if (task.ProcessManager is ProcessManager manager)
+                {
+                    wasRunning = manager.IsProcessRunning;
+                    manager.CancelRequestedStart();
+                    await manager.StopProcess();
+                    confirmed = !manager.IsRunningOrStartRequested;
+                }
+            }
+            catch (Exception error)
+            {
+                Logger.Instance.CreateWarningLog(nameof(CommandsHandler), $"Cannot confirm the stop of {componentId}: {error.Message}");
+            }
+
+            await reply(new CONPTYMessageModel
+            {
+                MessageType = CONPTYMessageIds.FileChangeStopResult,
+                MessageData = new()
+                {
+                    { "componentId", componentId },
+                    { "requestId", requestId },
+                    { "confirmed", confirmed.ToString() },
+                    { "wasRunning", wasRunning.ToString() }
+                }
+            });
+        });
+    }
+
     private static async Task CaptureHelpOutputAsync(CONPTYMessageModel model)
     {
         const int OutputChunkSize = 12 * 1024;

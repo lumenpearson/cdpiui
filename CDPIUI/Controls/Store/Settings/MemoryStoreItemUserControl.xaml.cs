@@ -4,6 +4,7 @@ using System.Collections.Specialized;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
+using CDPIUI.Controls.Dialogs.Store;
 using CDPIUI.Core;
 using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Database;
@@ -153,12 +154,19 @@ public sealed partial class MemoryStoreItemUserControl : UserControl
         }
     }
 
-    private void DeleteButton_Click(object sender, RoutedEventArgs e)
+    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
-        StoreHelper.Instance.RemoveItem(StoreId);
+        string itemId = StoreId;
+        var previous = (DeleteButton.IsEnabled, SetupMenuFlyuoutItem.IsEnabled, ProgressBar.Visibility);
         ProgressBar.Visibility = Visibility.Visible;
         DeleteButton.IsEnabled = false;
         SetupMenuFlyuoutItem.IsEnabled = false;
+
+        if (await StoreHelper.Instance.TryRemoveItemAsync(itemId) || StoreId != itemId)
+            return;
+
+        (DeleteButton.IsEnabled, SetupMenuFlyuoutItem.IsEnabled, ProgressBar.Visibility) = previous;
+        await StoreItemRemovalDialog.ShowAsync(this);
     }
 
     private void ShowFolderButton_Click(object sender, RoutedEventArgs e)

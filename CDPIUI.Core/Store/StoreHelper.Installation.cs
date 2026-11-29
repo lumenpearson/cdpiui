@@ -1,4 +1,5 @@
 using CDPIUI.Core.Basic;
+using CDPIUI.Core.Communication;
 using CDPIUI.Core.ComponentServices;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.Database;
@@ -93,8 +94,8 @@ public partial class StoreHelper
                 bool canClean = string.IsNullOrEmpty(qi.PackFilePath) || localPackPublished;
                 if (!wasInstalled && canClean && firstInstall?.CanUseExistingFailureCleanup != false)
                 {
-                    await RemoveItemAsync(qi.ItemId);
-                    StoreItemFolders.DeleteFolderWithoutRecord(qi.ItemId);
+                    if (await TryRemoveItemAsync(qi.ItemId))
+                        StoreItemFolders.DeleteFolderWithoutRecord(qi.ItemId);
                 }
             }
             catch (Exception ex)
@@ -135,6 +136,7 @@ public partial class StoreHelper
 
         List<Tuple<string, string>> requiredItems = [];
         bool restartAfterUpdate = false;
+        CancellationToken cancellationToken = _cancellationToken.GetValueOrDefault();
         if (DatabaseHelper.Instance.IsItemInstalled(id))
         {
             if (firstInstall != null)
@@ -145,8 +147,14 @@ public partial class StoreHelper
             DatabaseStoreItem installedItem = DatabaseHelper.Instance.GetItemById(id);
             requiredItems = installedItem.RequiredItemIds;
             // Running executables cannot be overwritten (issue #37).
-            restartAfterUpdate = await StopComponentForFileChanges(installedItem);
+            ComponentStopResult? stop = await StopComponentForFileChanges(installedItem, cancellationToken);
+            if (stop is not ComponentStopResult confirmed)
+                return OperationResultModel<EmptyResult>.FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.TIMEOUT));
+            restartAfterUpdate = confirmed.WasRunning;
         }
+
+        if (cancellationToken.IsCancellationRequested)
+            return OperationResultModel<EmptyResult>.UnSuccessResult();
 
         string itemsDirectory = Directories.StoreItemsDirectory;
         string itemFolder = Path.Combine(itemsDirectory, id);
@@ -179,7 +187,10 @@ public partial class StoreHelper
         {
             _onlineItemsInstallationService.CreateDownloadWorker(qi.OperationId, _cancellationTokenSource!);
 
-            var offlineCopyResult = LocalPackItemReader.Prepare(qi, GetItemInfoFromStoreId, itemsDirectory);
+            if (cancellationToken.IsCancellationRequested)
+                return OperationResultModel<EmptyResult>.UnSuccessResult();
+
+            var offlineCopyResult = LocalPackItemReader.Prepare(qi, GetItemInfoFromStoreId, itemsDirectory, cancellationToken);
 
             if (!offlineCopyResult.Success)
                 return offlineCopyResult.ToEmptyResult();
@@ -273,27 +284,25 @@ public partial class StoreHelper
             .SuccessResult(Tuple.Create(tag, downloadUrl, item));
     }
 
-    /// <summary>
-    /// Stops the component before its files are replaced or deleted, together with the
-    /// driver service it may hold open. Returns whether the component was running.
-    /// </summary>
-    private static async Task<bool> StopComponentForFileChanges(DatabaseStoreItem item)
+    private static async Task<ComponentStopResult?> StopComponentForFileChanges(
+        DatabaseStoreItem item, CancellationToken cancellationToken = default)
     {
         if (item.Type != "component")
-            return false;
+            return new ComponentStopResult(WasRunning: false);
 
-        bool wasRunning = false;
         try
         {
-            var task = await ComponentTasksManager.Instance.GetTaskFromId(item.Id!);
-            wasRunning = task?.ProcessManager?.IsProcessRunning ?? false;
-            await ComponentTasksManager.Instance.StopTask(item.Id!);
-            await ProcessService.StopService();
+            ComponentStopResult? stop = await PipeClientService.Instance.ConfirmComponentStopAsync(item.Id!, cancellationToken);
+            if (stop != null)
+                return stop;
+
+            Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"The tray did not confirm that {item.Id} stopped.");
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
-            Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot stop {item.Id}: {ex.Message}");
+            Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot confirm the stop of {item.Id}: {error.Message}");
         }
-        return wasRunning;
+
+        return null;
     }
 }
