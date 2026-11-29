@@ -440,7 +440,8 @@ public class InstallHelper
             foreach (string path in stagedFiles)
                 GetApplyPaths(path);
 
-            if (stagedFiles.Count != 0 && !TryBeginApply(out marker))
+            // The file apply seam also runs in the portable test host.
+            if (OperatingSystem.IsWindows() && stagedFiles.Count != 0 && !TryBeginApply(out marker))
                 return false;
 
             for (int i = 0; i < stagedFiles.Count; i++)
