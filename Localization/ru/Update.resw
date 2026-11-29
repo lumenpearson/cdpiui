@@ -49,6 +49,9 @@
   <data name="UpdateAlreadyRunning" xml:space="preserve">
     <value>Это приложение уже обновляется.</value>
   </data>
+  <data name="UnsafeUpdatePath" xml:space="preserve">
+    <value>Обновление остановлено, потому что этот путь нельзя использовать безопасно. {0}</value>
+  </data>
   <data name="StartedWithoutArgumentsTitle" xml:space="preserve">
     <value>Обновление CDPI UI</value>
   </data>

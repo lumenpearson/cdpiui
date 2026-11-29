@@ -11,5 +11,6 @@ public enum InstallError
     NoOldVersion,
     OK,
     RecoveryRequired,
-    UpdateAlreadyRunning
+    UpdateAlreadyRunning,
+    UnsafeUpdatePath
 }
