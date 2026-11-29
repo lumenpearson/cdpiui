@@ -21,7 +21,7 @@ internal enum ItemsVersionControlTypes
     subscription,
 }
 
-internal class OnlineItemsInstallationService
+internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
 {
     public DownloadWorker? DownloadWorker { get; private set; }
     public required APIWorker APIWorker { get; init; }
@@ -301,7 +301,7 @@ internal class OnlineItemsInstallationService
     {
         DeleteDownloadWorker();
 
-        DownloadWorker = new(operationId, cancellationTokenSource.Token);
+        DownloadWorker = new(operationId, cancellationTokenSource.Token, downloadClient);
         ConnectHandlersToDownloadWorker();
     }
 
