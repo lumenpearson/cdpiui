@@ -30,6 +30,7 @@ public sealed class ConfigShareService
     private const long MaxCompressionRatio = 200;
     private const int MaxEntries = 4096;
     private const int MaxManifestBytes = 4 * 1024 * 1024;
+    private const int ResourceBlockBytes = 81920;
     // More than the ZIP headers of MaxEntries entries with long names.
     private const long MaxHeaderBytes = 8L * 1024 * 1024;
     private static readonly SemaphoreSlim InstallGate = new(1, 1);
@@ -151,28 +152,42 @@ public sealed class ConfigShareService
                 $"The preset writes a file outside of its package with {option}");
     }
 
-    public Task<ConfigSharePackage> ReadAsync(string path) => Task.Run(() => Read(path));
+    public Task<ConfigSharePackage> ReadAsync(string path) => ReadAsync(path, CancellationToken.None);
 
-    public ConfigSharePackage Read(string path)
+    public Task<ConfigSharePackage> ReadAsync(string path, CancellationToken cancellationToken) =>
+        Task.Run(() => Read(path, cancellationToken), cancellationToken);
+
+    public ConfigSharePackage Read(string path) => Read(path, CancellationToken.None);
+
+    private ConfigSharePackage Read(string path, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string directory = CreateTemporaryDirectory();
         try
         {
             // Opening the archive reads its central directory into memory, so the file size is
             // checked first: a valid package is not larger than its content and its headers.
-            if (new FileInfo(path).Length > MaxTotalBytes + MaxManifestBytes + MaxHeaderBytes)
+            using var input = File.OpenRead(path);
+            if (input.Length > MaxTotalBytes + MaxManifestBytes + MaxHeaderBytes)
                 throw new ConfigShareException("SHARE_TOO_LARGE", "The package file is too large.");
-            using var archive = ZipFile.OpenRead(path);
-            var entries = IndexEntries(archive, directory);
-            var manifest = ReadManifest(entries);
-            var references = ExtractResources(manifest, entries, directory);
+            cancellationToken.ThrowIfCancellationRequested();
+            using var archive = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
+            var entries = IndexEntries(archive, directory, cancellationToken);
+            var manifest = ReadManifest(entries, cancellationToken);
+            var references = ExtractResources(manifest, entries, directory, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             ConfigItem config = Clone(manifest.Config);
             config.jparams ??= [];
             config.variables ??= [];
             AddParentReferences(references);
-            ConfigShareResources.MapConfig(config, text => ReplaceConfigReferences(text, references));
             ConfigShareResources.MapConfig(config, text =>
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                return ReplaceConfigReferences(text, references);
+            });
+            ConfigShareResources.MapConfig(config, text =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 EnsureNoOutsideWrites(text, directory);
                 return text;
             });
@@ -181,20 +196,24 @@ public sealed class ConfigShareService
             var writer = new ConfigShareResourceWriter(MaxEntryBytes, MaxTotalBytes, references);
             foreach (var resource in manifest.Resources)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (resource.RewriteReferences)
                 {
                     string destination = SafeDestination(directory, resource.Path);
-                    writer.Rewrite(destination, destination);
+                    writer.Rewrite(destination, destination, cancellationToken);
                 }
                 else
                     writer.AccountUnchanged(resource.Length);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             Log($"Opened {Path.GetFileName(path)}: {manifest.Resources.Count} resources.");
             return new ConfigSharePackage(directory, Path.GetFullPath(path), manifest, config);
         }
         catch (Exception exception)
         {
             DeleteTemporaryDirectory(directory);
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw;
             throw Report("SHARE_IMPORT_FAILED", exception);
         }
     }
@@ -203,14 +222,17 @@ public sealed class ConfigShareService
     /// Checks the count, paths, sizes, links and compression ratio of every entry before
     /// anything is read, and indexes the entries by name.
     /// </summary>
-    private static Dictionary<string, ZipArchiveEntry> IndexEntries(ZipArchive archive, string directory)
+    private static Dictionary<string, ZipArchiveEntry> IndexEntries(
+        ZipArchive archive, string directory, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (archive.Entries.Count == 0 || archive.Entries.Count > MaxEntries)
             throw new ConfigShareException("SHARE_ARCHIVE_INVALID", "Invalid archive file count.");
         var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         foreach (var entry in archive.Entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             SafeDestination(directory, entry.FullName);
             if (!entries.TryAdd(entry.FullName, entry))
                 throw new ConfigShareException("SHARE_ARCHIVE_INVALID", "Duplicate entries.");
@@ -229,11 +251,12 @@ public sealed class ConfigShareService
         return entries;
     }
 
-    private static ConfigShareManifest ReadManifest(Dictionary<string, ZipArchiveEntry> entries)
+    private static ConfigShareManifest ReadManifest(
+        Dictionary<string, ZipArchiveEntry> entries, CancellationToken cancellationToken)
     {
         if (!entries.TryGetValue(ManifestName, out var manifestEntry) || manifestEntry.Length > MaxManifestBytes)
             throw new ConfigShareException("SHARE_ARCHIVE_INVALID", "The archive has no valid manifest.");
-        string json = Encoding.UTF8.GetString(ReadEntry(manifestEntry, MaxManifestBytes));
+        string json = Encoding.UTF8.GetString(ReadEntry(manifestEntry, MaxManifestBytes, cancellationToken));
         var manifest = JSONConvertor.DeserializeObject<ConfigShareManifest>(json)
             ?? throw new ConfigShareException("SHARE_ARCHIVE_INVALID", "The manifest is empty.");
         if (manifest.Version != 1)
@@ -251,21 +274,29 @@ public sealed class ConfigShareService
     /// from its share:// reference to the extracted file.
     /// </summary>
     private static Dictionary<string, string> ExtractResources(
-        ConfigShareManifest manifest, Dictionary<string, ZipArchiveEntry> entries, string directory)
+        ConfigShareManifest manifest, Dictionary<string, ZipArchiveEntry> entries, string directory,
+        CancellationToken cancellationToken)
     {
         var references = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var resource in manifest.Resources)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (resource == null || !resource.Path.StartsWith("resources/", StringComparison.Ordinal) ||
                 !entries.TryGetValue(resource.Path, out var entry) || resource.Length != entry.Length ||
                 !references.TryAdd(ReferencePrefix + resource.Path, SafeDestination(directory, resource.Path).Replace('\\', '/')))
                 throw new ConfigShareException("SHARE_ARCHIVE_INVALID", "Invalid or missing resource entry.");
-            byte[] data = ReadEntry(entry, MaxEntryBytes);
+            byte[] data = ReadEntry(entry, MaxEntryBytes, cancellationToken);
             if (!Convert.ToHexString(SHA256.HashData(data)).Equals(resource.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new ConfigShareException("SHARE_CHECKSUM_FAILED", $"Resource checksum mismatch: {resource.Path}");
+            cancellationToken.ThrowIfCancellationRequested();
             string destination = SafeDestination(directory, resource.Path);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.WriteAllBytes(destination, data);
+            using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.Read);
+            for (int offset = 0; offset < data.Length; offset += ResourceBlockBytes)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                output.Write(data.AsSpan(offset, Math.Min(ResourceBlockBytes, data.Length - offset)));
+            }
         }
         return references;
     }
@@ -487,15 +518,30 @@ public sealed class ConfigShareService
         return output.ToArray();
     }
 
-    private static byte[] ReadEntry(ZipArchiveEntry entry, long limit)
+    private static byte[] ReadEntry(ZipArchiveEntry entry, long limit, CancellationToken cancellationToken)
     {
         // The checked declared size sets the buffer: an entry that holds more data cannot grow it.
         if (entry.Length > limit)
             throw new ConfigShareException("SHARE_TOO_LARGE", $"The entry {entry.FullName} exceeds the size limit.");
-        byte[] data = new byte[entry.Length];
+        cancellationToken.ThrowIfCancellationRequested();
         using var input = entry.Open();
-        if (input.ReadAtLeast(data, data.Length, throwOnEndOfStream: false) != data.Length)
-            throw new InvalidDataException("Truncated ZIP entry.");
+        return ReadEntryContents(input, (int)entry.Length, cancellationToken);
+    }
+
+    internal static byte[] ReadEntryContents(Stream input, int length, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] data = new byte[length];
+        int offset = 0;
+        while (offset < length)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = input.Read(data.AsSpan(offset, Math.Min(ResourceBlockBytes, length - offset)));
+            if (count == 0)
+                throw new InvalidDataException("Truncated ZIP entry.");
+            offset += count;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
         if (input.ReadByte() != -1)
             throw new ConfigShareException("SHARE_TOO_LARGE", "Resource exceeds declared size.");
         return data;
@@ -503,7 +549,7 @@ public sealed class ConfigShareService
 
     private static void CopyBounded(Stream input, Stream output, long limit)
     {
-        byte[] buffer = new byte[81920];
+        byte[] buffer = new byte[ResourceBlockBytes];
         int count;
         long total = 0;
         while ((count = input.Read(buffer)) > 0)
