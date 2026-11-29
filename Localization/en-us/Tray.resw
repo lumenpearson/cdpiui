@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <root>
+  <data name="GuiActivationTooLong" xml:space="preserve">
+    <value>The file or link could not open because the startup command was too long. Open it again now that the tray is running.</value>
+  </data>
   <data name="SettingsRecoveryWarning" xml:space="preserve">
     <value>Settings.xml could not be read or recovered. Settings were reset to defaults. Open the app to review them.</value>
   </data>

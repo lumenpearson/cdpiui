@@ -45,6 +45,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CDPIUI.Shared\CDPIUI.Shared.csproj" />
+    <InternalsVisibleTo Include="CDPIUI.TrayIcon.Tests" />
   </ItemGroup>
 	<ItemGroup>
 		<None Update="Assets\**\*.*">
