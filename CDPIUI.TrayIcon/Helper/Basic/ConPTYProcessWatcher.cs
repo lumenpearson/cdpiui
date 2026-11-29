@@ -21,6 +21,30 @@ internal static class ConPTYProcessWatcher
         await Task.CompletedTask;
     }
 
+    // A timeout or failed wait does not prove the process exited. The watcher can still be in
+    // its own native wait, so finish it before closing the shared handle.
+    internal static async Task<Exception?> ReleaseAfterConfirmedExitAsync(
+        Func<uint> readWaitResult, Func<Task> retryDelay, Task? watcher, Action release)
+    {
+        while (readWaitResult() != WAIT_OBJECT_0)
+            await retryDelay();
+
+        try
+        {
+            if (watcher != null)
+                await watcher;
+            return null;
+        }
+        catch (Exception error)
+        {
+            return error;
+        }
+        finally
+        {
+            release();
+        }
+    }
+
     public static void TryCancel(CancellationTokenSource? cancellationTokenSource)
     {
         try
