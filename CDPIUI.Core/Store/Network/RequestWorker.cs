@@ -167,10 +167,7 @@ internal sealed class RequestWorker : IDisposable
     private static HttpRequestMessage CreateRequest(
         string url, string? token, string authenticationScheme, bool useStoreUserAgent, bool proxyEnable)
     {
-        // Downloads carry components and installers without signatures of their own, so plain HTTP
-        // would let anyone on the way replace them.
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var sourceUri) || sourceUri.Scheme != Uri.UriSchemeHttps)
-            throw new ArgumentException("The source URL must be an absolute HTTPS URL.", nameof(url));
+        Uri sourceUri = RequireHttpsSource(url);
 
         var request = new HttpRequestMessage(HttpMethod.Get, proxyEnable ? CreateProxyUri(url) : sourceUri);
         try
@@ -186,6 +183,14 @@ internal sealed class RequestWorker : IDisposable
             request.Dispose();
             throw;
         }
+    }
+
+    internal static Uri RequireHttpsSource(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var sourceUri) || sourceUri.Scheme != Uri.UriSchemeHttps)
+            throw new ArgumentException("The source URL must be an absolute HTTPS URL.", nameof(url));
+
+        return sourceUri;
     }
 
     /// <summary>
