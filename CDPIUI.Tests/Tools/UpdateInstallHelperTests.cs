@@ -328,6 +328,58 @@ public class UpdateInstallHelperTests : IDisposable
     }
 
     [Fact]
+    public async Task IncompleteRollbackRetainsRecoveryMaterial()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string first = Path.Combine(_target, "first.txt");
+        string backup = Path.Combine(_target, ".update-backup", "first.txt");
+        string blockedDestination = Path.Combine(_target, "blocked.txt");
+        string manifest = Path.Combine(_target, ".update-manifest");
+        File.WriteAllText(first, "original");
+        File.WriteAllText(manifest, "previous update manifest");
+        Directory.CreateDirectory(blockedDestination);
+        WriteArchive(("CDPIUI/first.txt", "replacement"),
+            ("CDPIUI/blocked.txt", "blocked replacement"), ("CDPIUI/remaining.txt", "unapplied"));
+
+        var helper = CreateHelper();
+        var states = new List<InstallState>();
+        helper.InstallationStateChanged = states.Add;
+        string? errorDetail = null;
+        helper.ErrorOccurred = (error, detail) =>
+        {
+            Assert.Equal(InstallError.NoOldVersion, error);
+            errorDetail = detail;
+        };
+        FileStream? heldBackup = null;
+        helper.CurrentFileChanged = change =>
+        {
+            if (change == "Copying blocked.txt")
+                heldBackup = File.OpenRead(backup);
+        };
+
+        try
+        {
+            await helper.RunInstallAsync(() => true);
+        }
+        finally
+        {
+            heldBackup?.Dispose();
+        }
+
+        Assert.Equal(InstallError.NoOldVersion, helper.FinishStatus);
+        Assert.Equal(InstallState.Error, states[^1]);
+        Assert.Equal("replacement", File.ReadAllText(first));
+        Assert.Equal("original", File.ReadAllText(backup));
+        Assert.Equal("blocked replacement", File.ReadAllText(Staged("blocked.txt")));
+        Assert.Equal("unapplied", File.ReadAllText(Staged("remaining.txt")));
+        Assert.Equal("previous update manifest", File.ReadAllText(manifest));
+        Assert.Contains(Path.GetDirectoryName(backup)!, errorDetail);
+        Assert.Contains(Path.GetDirectoryName(Staged("remaining.txt"))!, errorDetail);
+    }
+
+    [Fact]
     public async Task FailedApplyRestoresThePreviousFiles()
     {
         File.WriteAllText(Path.Combine(_target, "a.txt"), "old a");
