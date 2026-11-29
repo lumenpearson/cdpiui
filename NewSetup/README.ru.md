@@ -109,7 +109,7 @@ D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)
 
 | Действие | Последовательность и условие | Функция |
 |--------|------------------------|----------|
-| `LaunchApp` | После `InstallFinalize`. Условие: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Выполняет `[WindowsFolder]explorer.exe "[INSTALLLOCATION]CDPIUI.exe"` с `asyncNoWait`. |
+| `LaunchApp` | После `InstallFinalize`. Условие: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Выполняет `"[WindowsFolder]explorer.exe" "[INSTALLLOCATION]CDPIUI.exe"` с `asyncNoWait`. |
 | `UninstallCleanup` | Перед `RemoveFiles`. Условие: `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`. | Выполняет `CDPIUI_TrayIcon.exe --uninstall-cleanup`. Отложенное, без олицетворения (выполняется от имени SYSTEM), `Return="ignore"`. |
 
 Замечания о `LaunchApp`:
