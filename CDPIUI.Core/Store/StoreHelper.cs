@@ -70,9 +70,13 @@ public partial class StoreHelper :
     public Action? UpdateCheckStarted;
     public Action? UpdateCheckStopped;
 
-    private StoreHelper()
+    private StoreHelper() : this(downloadClient: null)
     {
-        _onlineItemsInstallationService = new() { APIWorker = _apiWorker };
+    }
+
+    internal StoreHelper(HttpClient? downloadClient)
+    {
+        _onlineItemsInstallationService = new(downloadClient) { APIWorker = _apiWorker };
         _userExperienceService = new(this);
         _itemRegistrar = new(_onlineItemsInstallationService);
         _updateChecker = new(_apiWorker, GetReadyToUseRepoUrl);
