@@ -1,5 +1,6 @@
 using System.Net;
 using CDPIUI.Core.Store.Network;
+using CDPIUI.Shared.Logger;
 
 namespace CDPIUI.Tests.Core;
 
@@ -34,15 +35,25 @@ public sealed class DownloadHashTests : IDisposable
     {
         using var handler = new RecordingDownloadHandler();
         using var client = new HttpClient(handler, disposeHandler: false);
-        using var worker = new DownloadWorker("hash-preflight", CancellationToken.None, client);
-        string destination = Path.Combine(Path.GetTempPath(), $"cdpiui-preflight-{Guid.NewGuid():N}");
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-hash-preflight-");
+        try
+        {
+            var requestWorker = new RequestWorker(client, useStoreProxy: false);
+            var logger = new LoggerBase(actualPath: null, LogSelevirity.WARN);
+            using var worker = new DownloadWorker("hash-preflight", CancellationToken.None, scratch.FullName, requestWorker, logger);
 
-        bool result = await worker.DownloadAndExtractAsync(
-            "https://example.invalid/catalogue-file.txt", destination, filetype: "temp", expectedSha256: "not-a-sha256");
+            bool result = await worker.DownloadAndExtractAsync(
+                "https://example.invalid/catalogue-file.txt", Path.Combine(scratch.FullName, "output"),
+                filetype: "temp", expectedSha256: "not-a-sha256");
 
-        Assert.False(result);
-        Assert.Equal("ERR_DOWNLOAD_HASH_MISMATCH", worker.LastError?.ErrorCode);
-        Assert.Equal(0, handler.RequestCount);
+            Assert.False(result);
+            Assert.Equal("ERR_DOWNLOAD_HASH_MISMATCH", worker.LastError?.ErrorCode);
+            Assert.Equal(0, handler.RequestCount);
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
     }
 
     private sealed class RecordingDownloadHandler : HttpMessageHandler

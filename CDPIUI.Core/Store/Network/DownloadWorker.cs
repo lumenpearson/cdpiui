@@ -14,6 +14,7 @@ using CDPIUI.Core.System;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Exceptions;
 using CDPIUI.Shared.Extensions;
+using CDPIUI.Shared.Logger;
 using CDPIUI.Shared.PrettyErrorConversionService;
 using static CDPIUI.Core.Basic.ErrorsHelper;
 using static CDPIUI.Core.Store.MSI.MsiInstallerService;
@@ -23,7 +24,9 @@ namespace CDPIUI.Core.Store.Network;
 internal class DownloadWorker : IDisposable
 {
     private readonly RequestWorker _requestWorker;
-    private readonly string _tempDirectory = Directories.DownloadManagerDirectory;
+    private readonly string _tempDirectory;
+    private readonly LoggerBase? _logger;
+    private LoggerBase DownloadLogger => _logger ?? Logger.Instance;
 
     private readonly CancellationToken _cancellationToken;
 
@@ -33,11 +36,18 @@ internal class DownloadWorker : IDisposable
     public ErrorModel? LastError { get; private set; }
 
     public DownloadWorker(string operationId, CancellationToken cancellationToken, HttpClient? client = null)
+        : this(operationId, cancellationToken, Directories.DownloadManagerDirectory, new RequestWorker(client), logger: null)
     {
-        _cancellationToken = cancellationToken;
+    }
 
+    internal DownloadWorker(
+        string operationId, CancellationToken cancellationToken, string tempDirectory, RequestWorker requestWorker, LoggerBase? logger)
+    {
         OperationId = operationId;
-        _requestWorker = new RequestWorker(client);
+        _cancellationToken = cancellationToken;
+        _tempDirectory = tempDirectory;
+        _requestWorker = requestWorker;
+        _logger = logger;
     }
 
     public event Action<Tuple<string, double>>? DownloadSpeedChanged;
@@ -124,7 +134,7 @@ internal class DownloadWorker : IDisposable
 
         StageChanged?.Invoke(Tuple.Create(OperationId, "Downloading"));
 
-        Logger.Instance.CreateDebugLog(nameof(DownloadWorker), $"Uri used: {url}");
+        DownloadLogger.CreateDebugLog(nameof(DownloadWorker), $"Uri used: {url}");
 
         _cancellationToken.ThrowIfCancellationRequested();
 
@@ -134,7 +144,7 @@ internal class DownloadWorker : IDisposable
             expected = NormalizeSha256(expectedSha256);
             if (expected == null)
             {
-                Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"The catalogue gives {url} a SHA-256 in an invalid format: \"{expectedSha256}\". Expected 64 hexadecimal characters, optionally after \"sha256:\".");
+                DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"The catalogue gives {url} a SHA-256 in an invalid format: \"{expectedSha256}\". Expected 64 hexadecimal characters, optionally after \"sha256:\".");
                 ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Invalid hash format");
                 return false;
             }
@@ -154,7 +164,7 @@ internal class DownloadWorker : IDisposable
         // Verify the downloaded bytes before extracting or installing a pinned file.
         if (expected != null && !HasSha256(tempDestination, expected))
         {
-            Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"The SHA-256 of {url} does not match the catalogue.");
+            DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"The SHA-256 of {url} does not match the catalogue.");
             ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Hash mismatch");
             return false;
         }
@@ -208,7 +218,7 @@ internal class DownloadWorker : IDisposable
         MsiCallback callback = await msiInstallerHelper.Run(_cancellationToken);
         msiInstallerHelper.callbackAction -= HandleMsiInstallerMessage;
 
-        Logger.Instance.CreateDebugLog(nameof(DownloadWorker), "TRY");
+        DownloadLogger.CreateDebugLog(nameof(DownloadWorker), "TRY");
 
         if (callback.State == MsiState.ExceptionHappens)
         {
@@ -234,11 +244,11 @@ internal class DownloadWorker : IDisposable
     /// stay. Archives of signed packs are checked in a separate folder by ZipService and
     /// never reach the destination unchecked.
     /// </param>
-    private static void CleanUp(string tempDestination, List<string> copiedFiles, bool removeOutputs)
+    private void CleanUp(string tempDestination, List<string> copiedFiles, bool removeOutputs)
     {
         try
         { if (File.Exists(tempDestination)) File.Delete(tempDestination); }
-        catch (Exception ex) { Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"Cannot remove the temporary file \"{tempDestination}\": {ex.Message}"); }
+        catch (Exception ex) { DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"Cannot remove the temporary file \"{tempDestination}\": {ex.Message}"); }
 
         if (!removeOutputs)
             return;
@@ -247,7 +257,7 @@ internal class DownloadWorker : IDisposable
         {
             try
             { if (File.Exists(file)) File.Delete(file); }
-            catch (Exception ex) { Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"Cannot remove \"{file}\": {ex.Message}"); }
+            catch (Exception ex) { DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"Cannot remove \"{file}\": {ex.Message}"); }
         }
     }
 
