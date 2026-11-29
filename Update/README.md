@@ -48,7 +48,7 @@ The project has no manifest of its own. The .NET SDK embeds the default manifest
 
 `Update/InstallHelper.cs` contains all the logic. The procedure starts when the window opens. The tool holds a named lock for the normalized installation path until the file operation finishes. If an update already holds that lock, a second invocation stops.
 
-Before stopping the application, the tool checks `<install>\.update-backup`. A nonempty backup or a backup path the tool cannot inspect stops the new update. The message shows the recovery path. The tool leaves the backup, staging folder and installed files in place. The tool also checks the existing staging tree before stopping the application.
+Before stopping the application, the tool checks `<install>\.update-in-progress` and `<install>\.update-backup`. A retained apply marker, a nonempty backup or a recovery path the tool cannot inspect stops the new update. The message shows the recovery path. The tool leaves the marker, backup, staging folder and installed files in place. The tool also checks the existing staging tree before stopping the application.
 
 1. **Stop the application.**
    - The tool sets the `Global\CDPIUI_TrayShutdown` event. The tray then exits as from its menu: it stops the components and restores the proxy settings.
@@ -67,14 +67,16 @@ Before stopping the application, the tool checks `<install>\.update-backup`. A n
    - The tool stops the update if the archive contains no files.
 3. **Apply the files.**
    - The tool checks every target, staging and backup path before the first move. It checks each set again before moving the corresponding file into the installation folder.
+   - The apply marker name is reserved. Before the first installed-file change, the tool creates and flushes its own marker so the next invocation can detect an interrupted apply.
    - Before this, the tool moves the existing file to the same relative path in `<install>\.update-backup`.
    - The tool does not remove installed files. A patch is differential: it contains only the files that changed. Thus a file that is not in the patch stays in the installation folder.
 4. **Roll back after a failure.**
    - If a move fails, the tool checks the recovery paths and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
    - If the restore is incomplete, the status becomes `NoOldVersion`.
-   - The error message tells the user to install the application again and lists the backup and staging paths. The tool preserves both folders and any old update manifest for manual recovery.
+   - The error message tells the user to install the application again and lists the marker, backup and staging paths. The tool preserves the marker, both folders and any old update manifest for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.
 5. **Finish the update.**
+   - The tool clears its own apply marker after a successful apply or a complete rollback.
    - The tool deletes the staging folder. It deletes the backup used by this update after applying the files or finishing a complete rollback.
    - The tool deletes the `<install>\.update-manifest` file, if it exists. Earlier versions of the tool wrote this file.
    - The tool starts the tray.
