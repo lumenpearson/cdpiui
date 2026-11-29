@@ -84,15 +84,20 @@ jobs:
             @('CDPIUI.Shared/CDPIUI.Shared.csproj', ''),
             @('CDPIUI.Core/CDPIUI.Core.csproj', '-p:Platform=x64'),
             @('CDPIUI.AddOns/CDPIUI.AddOns.csproj', ''),
-            @('CDPIUI.TrayIcon/CDPIUI.TrayIcon.csproj', '-p:Platform=x64'),
-            @('CDPIUI/CDPIUI.csproj', '-p:Platform=x64'),
+            @('CDPIUI.TrayIcon/CDPIUI.TrayIcon.csproj', @('-p:Platform=x64', '-p:RuntimeIdentifier=win-x64', '-p:SelfContained=false', '-p:PublishSingleFile=true')),
+            @('CDPIUI/CDPIUI.csproj', @('-p:Platform=x64', '-p:RuntimeIdentifier=win-x64', '-p:SelfContained=false')),
+            @('Update/Update.csproj', '-p:Platform=x64'),
+            @('EditHostFile/EditHostFile.csproj', '-p:Platform=x64'),
+            @('CDPIUI.ElevatedLauncher/CDPIUI.ElevatedLauncher.csproj', '-p:Platform=x64'),
+            @('NewSetup/NewSetup.wixproj', '-p:Platform=x64'),
             @('CDPIUI.Tests/CDPIUI.Tests.csproj', ''),
             @('CDPIUI.TrayIcon.Tests/CDPIUI.TrayIcon.Tests.csproj', '-p:Platform=x64')
           )
           foreach ($project in $projects) {
             $extra = @($project[1] | Where-Object { $_ })
-            dotnet restore $project[0] @extra --force -p:NuGetAuditMode=all -p:NuGetAuditLevel=moderate "-p:WarningsAsErrors=NU1902%3BNU1903%3BNU1904"
-            if ($LASTEXITCODE -ne 0) { throw "Vulnerable packages in $($project[0])" }
+            Write-Host "Audit packages for $($project[0])"
+            dotnet restore $project[0] @extra --force -p:Configuration=Release -p:NuGetAuditMode=all -p:NuGetAuditLevel=moderate "-p:WarningsAsErrors=NU1902%3BNU1903%3BNU1904"
+            if ($LASTEXITCODE -ne 0) { throw "Package audit restore failed for $($project[0])" }
           }
 
   gui:
