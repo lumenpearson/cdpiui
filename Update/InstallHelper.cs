@@ -14,6 +14,8 @@ namespace Update;
 
 public class InstallHelper
 {
+    private const string ApplyMarkerName = ".update-in-progress";
+
     private static InstallHelper _instance;
     private static readonly object SyncRoot = new object();
 
@@ -183,6 +185,7 @@ public class InstallHelper
 
     private string StagingFolder => Path.Combine(_targetFolder, ".update-staging");
     private string BackupFolder => Path.Combine(_targetFolder, ".update-backup");
+    private string ApplyMarkerPath => Path.GetFullPath(Path.Combine(_targetFolder, ApplyMarkerName));
     // Files written by the last update, so files dropped from a newer version can be removed.
     // A patch holds only the files that changed since the previous build, so a file that is
     // missing from it is not a removed file. Removing such files (by a manifest of the previous
@@ -218,7 +221,10 @@ public class InstallHelper
     {
         try
         {
-            // This check includes the selected installation root.
+            EnsureUpdatePath(_targetFolder);
+            if (!CheckApplyMarker())
+                return false;
+
             EnsureUpdatePath(StagingFolder);
             if (inspectStaging)
                 InspectWorkingDirectory(StagingFolder);
@@ -229,6 +235,22 @@ public class InstallHelper
             ReportUnsafePath(exception);
             return false;
         }
+    }
+
+    private bool CheckApplyMarker()
+    {
+        string marker = ApplyMarkerPath;
+        try
+        {
+            if (ArchivePaths.ReadExistingAttributes(marker) is null)
+                return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"Cannot inspect update marker {marker}: {ex.Message}");
+        }
+
+        return ReportRecoveryRequired(marker);
     }
 
     private bool CheckBackup()
@@ -247,9 +269,14 @@ public class InstallHelper
             Log($"Cannot inspect update backup {backup}: {ex.Message}");
         }
 
+        return ReportRecoveryRequired(backup);
+    }
+
+    private bool ReportRecoveryRequired(string path)
+    {
         FinishStatus = InstallError.RecoveryRequired;
-        Log($"Update stopped with recovery files at {backup}.");
-        ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.RecoveryRequired, backup));
+        Log($"Update stopped with recovery files at {path}.");
+        ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.RecoveryRequired, path));
         return false;
     }
 
@@ -270,13 +297,6 @@ public class InstallHelper
                 return null;
             }
 
-            if (!Directory.Exists(_targetFolder))
-                Directory.CreateDirectory(_targetFolder);
-
-            DeleteWorkingDirectory(StagingFolder);
-            Directory.CreateDirectory(StagingFolder);
-            _ownsStaging = true;
-
             using (var zip = ZipFile.OpenRead(_archiveFilePath))
             {
                 // The tray checked the same limits before it staged the package. The check here
@@ -291,6 +311,17 @@ public class InstallHelper
                     FinishStatus = InstallError.ExtractingFile;
                     return null;
                 }
+
+                foreach (var (_, relativePath) in fileEntries)
+                {
+                    if (TryGetDestination(_targetFolder, relativePath, out string destination))
+                        EnsureNotApplyMarkerPath(destination);
+                }
+
+                Directory.CreateDirectory(_targetFolder);
+                DeleteWorkingDirectory(StagingFolder);
+                Directory.CreateDirectory(StagingFolder);
+                _ownsStaging = true;
 
                 var staged = new List<string>();
                 var stagedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -385,12 +416,32 @@ public class InstallHelper
         if (!CheckWorkingPaths())
             return false;
 
+        UpdateApplyMarker marker = null;
+        try
+        {
+            bool applied = ApplyStagedWithMarker(stagedFiles, ref marker);
+            if (marker != null && FinishStatus != InstallError.NoOldVersion && !TryCompleteApplyMarker(marker))
+                return false;
+
+            return applied;
+        }
+        finally
+        {
+            marker?.Dispose();
+        }
+    }
+
+    private bool ApplyStagedWithMarker(List<string> stagedFiles, ref UpdateApplyMarker marker)
+    {
         // Relative path and whether an installed file was moved to the backup folder.
         var applied = new List<KeyValuePair<string, bool>>();
         try
         {
             foreach (string path in stagedFiles)
                 GetApplyPaths(path);
+
+            if (stagedFiles.Count != 0 && !TryBeginApply(out marker))
+                return false;
 
             for (int i = 0; i < stagedFiles.Count; i++)
             {
@@ -425,13 +476,52 @@ public class InstallHelper
             {
                 FinishStatus = InstallError.NoOldVersion;
                 string detail = string.Join(Environment.NewLine, ex.Message,
-                    Path.GetFullPath(BackupFolder), Path.GetFullPath(StagingFolder));
+                    ApplyMarkerPath, Path.GetFullPath(BackupFolder), Path.GetFullPath(StagingFolder));
                 ErrorOccurred?.Invoke(FinishStatus, detail);
             }
             else if (ex is UnsafeUpdatePathException unsafePath)
                 ReportUnsafePath(unsafePath);
             return false;
         }
+    }
+
+    private bool TryBeginApply(out UpdateApplyMarker marker)
+    {
+        marker = null;
+        try
+        {
+            EnsureUpdatePath(_targetFolder);
+            marker = UpdateApplyMarker.Create(ApplyMarkerPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"Cannot record update apply: {ex.Message}");
+            return ReportRecoveryRequired(ApplyMarkerPath);
+        }
+    }
+
+    private bool TryCompleteApplyMarker(UpdateApplyMarker marker)
+    {
+        try
+        {
+            marker.MarkComplete();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"Cannot clear update apply: {ex.Message}");
+            return ReportRecoveryRequired(ApplyMarkerPath);
+        }
+    }
+
+    private void EnsureNotApplyMarkerPath(string destination)
+    {
+        string relativePath = Path.GetRelativePath(_targetFolder, destination);
+        int separator = relativePath.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+        string firstName = separator < 0 ? relativePath : relativePath.Substring(0, separator);
+        if (string.Equals(firstName.TrimEnd(' ', '.'), ApplyMarkerName, StringComparison.OrdinalIgnoreCase))
+            throw new UnsafeUpdatePathException(destination);
     }
 
     private string GetCheckedDestination(string root, string relativePath)
@@ -441,10 +531,13 @@ public class InstallHelper
         return path;
     }
 
-    private (string Destination, string Staged, string Backup) GetApplyPaths(string relativePath) =>
-        (GetCheckedDestination(_targetFolder, relativePath),
-         GetCheckedDestination(StagingFolder, relativePath),
-         GetCheckedDestination(BackupFolder, relativePath));
+    private (string Destination, string Staged, string Backup) GetApplyPaths(string relativePath)
+    {
+        string destination = GetCheckedDestination(_targetFolder, relativePath);
+        EnsureNotApplyMarkerPath(destination);
+        return (destination, GetCheckedDestination(StagingFolder, relativePath),
+            GetCheckedDestination(BackupFolder, relativePath));
+    }
 
     private bool Rollback(List<KeyValuePair<string, bool>> applied)
     {
