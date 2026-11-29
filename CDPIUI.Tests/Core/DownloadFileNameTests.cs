@@ -10,6 +10,31 @@ public sealed class DownloadFileNameTests
     [InlineData("ProxiFyre")]
     public void PlainNameIsAccepted(string name) => Assert.True(DownloadWorker.IsPlainFileName(name));
 
+    [Fact]
+    public void NamedDownloadReplacesItsExistingRegularFile()
+    {
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-download-copy-");
+        try
+        {
+            string source = Path.Combine(scratch.FullName, "download.tmp");
+            string itemFolder = scratch.CreateSubdirectory("item").FullName;
+            string expected = Path.Combine(itemFolder, "edannotationfile.json");
+            File.WriteAllText(source, "new annotation");
+            File.WriteAllText(expected, "previous annotation");
+
+            string actual = DownloadWorker.CopyDownloadedFile(source, itemFolder, "https://example.com/annotation.json",
+                executableFileName: null, filetype: ".json", filename: "edannotationfile");
+
+            Assert.Equal(expected, actual);
+            Assert.Equal("new annotation", File.ReadAllText(expected));
+            Assert.Equal("new annotation", File.ReadAllText(source));
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData(" ")]

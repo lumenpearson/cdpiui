@@ -27,7 +27,7 @@ public sealed class ZipServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task DomainListsMergeIntoTheBackupOfALinkedList()
+    public async Task DomainListsMergeIntoTheExistingBackup()
     {
         string target = Path.Combine(_directory, "item");
         Directory.CreateDirectory(target);
