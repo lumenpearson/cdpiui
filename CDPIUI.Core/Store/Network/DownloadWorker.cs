@@ -127,6 +127,19 @@ internal class DownloadWorker : IDisposable
         Logger.Instance.CreateDebugLog(nameof(DownloadWorker), $"Uri used: {url}");
 
         _cancellationToken.ThrowIfCancellationRequested();
+
+        string? expected = null;
+        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        {
+            expected = NormalizeSha256(expectedSha256);
+            if (expected == null)
+            {
+                Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"The catalogue gives {url} a SHA-256 in an invalid format: \"{expectedSha256}\". Expected 64 hexadecimal characters, optionally after \"sha256:\".");
+                ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Invalid hash format");
+                return false;
+            }
+        }
+
         try
         {
             await _requestWorker.DownloadFileAsync(url, tempDestination, ReportDownloadProgress,
@@ -138,23 +151,12 @@ internal class DownloadWorker : IDisposable
             return false;
         }
 
-        // A catalogue entry with a hash pins the file: a changed release asset or a replaced
-        // download is rejected before anything is extracted or installed.
-        if (!string.IsNullOrWhiteSpace(expectedSha256))
+        // Verify the downloaded bytes before extracting or installing a pinned file.
+        if (expected != null && !HasSha256(tempDestination, expected))
         {
-            string? expected = NormalizeSha256(expectedSha256);
-            if (expected == null)
-            {
-                Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"The catalogue gives {url} a SHA-256 in an invalid format: \"{expectedSha256}\". Expected 64 hexadecimal characters, optionally after \"sha256:\".");
-                ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Invalid hash format");
-                return false;
-            }
-            if (!HasSha256(tempDestination, expected))
-            {
-                Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"The SHA-256 of {url} does not match the catalogue.");
-                ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Hash mismatch");
-                return false;
-            }
+            Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"The SHA-256 of {url} does not match the catalogue.");
+            ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Hash mismatch");
+            return false;
         }
         return true;
     }
