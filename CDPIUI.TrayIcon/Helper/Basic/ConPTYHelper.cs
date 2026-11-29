@@ -171,6 +171,9 @@ public class ConPTYHelper
 
         var outputReader = new ConPTYOutputReader(_prefix, AppendOutput);
         ExecutableLease? lease = null;
+        Task? exitWatcher = null;
+        PrettyErrorCode? errorAfterExit = null;
+        string errorObject = "process";
 
         try
         {
@@ -199,7 +202,7 @@ public class ConPTYHelper
             var safeOutputReadHandle = new SafeFileHandle(_hOutputRead, ownsHandle: true);
             _hOutputRead = IntPtr.Zero;
 
-            _ = Task.Run(() => ConPTYProcessWatcher.CancelOnExitAsync(pi, cancellationTokenSource));
+            exitWatcher = Task.Run(() => ConPTYProcessWatcher.CancelOnExitAsync(pi, cancellationTokenSource));
 
             await outputReader.ReadAsync(safeOutputReadHandle, token);
         }
@@ -208,26 +211,41 @@ public class ConPTYHelper
             PrettyErrorCode lastError = outputReader.LastError;
             Logger.Instance.CreateInfoLog(nameof(ConPTYHelper), $"Process will be stopped {lastError}.");
             if (lastError != PrettyErrorCode.SUCCESS && _stopActionCaller == StopActionCallers.Unknown)
-                ShowErrorMessage(lastError);
+                errorAfterExit = lastError;
         }
         catch (Exception ex)
         {
             if (ex.Message != "External component has thrown an exception.")
-                ShowErrorMessage(ErrorHelper.Convertor.GetLoggedErrorCode(nameof(ConPTYHelper), ex), _object: "console");
-
+            {
+                errorAfterExit = ErrorHelper.Convertor.GetLoggedErrorCode(nameof(ConPTYHelper), ex);
+                errorObject = "console";
+            }
         }
         finally
         {
-            // CloseRunHandles ends and waits for a process that still runs (stop and cancel
-            // paths); only then may its files change.
-            CloseRunHandles(pi, lpAttrList, hInputRead, hOutputWrite);
-            lease?.Dispose();
+            Exception? watcherError = await CloseRunAsync(pi.hProcess, lpAttrList, hInputRead, hOutputWrite, exitWatcher, lease);
 
-            SendStopMessage("Process will be stopped");
-
-            processState = false;
-            ChangeProcessState(processState);
-            _processInfo = default;
+            try
+            {
+                if (watcherError != null)
+                    Logger.Instance.CreateWarningLog(nameof(ConPTYHelper), $"The process exit watcher failed: {watcherError.Message}");
+                // Error subscribers also mark the process stopped. Notify them only after exit.
+                if (errorAfterExit is PrettyErrorCode error)
+                    ShowErrorMessage(error, errorObject);
+                SendStopMessage("Process will be stopped");
+            }
+            finally
+            {
+                processState = false;
+                try
+                {
+                    ChangeProcessState(processState);
+                }
+                finally
+                {
+                    _processInfo = default;
+                }
+            }
         }
     }
 
@@ -305,18 +323,60 @@ public class ConPTYHelper
         OutputAdded?.Invoke(output);
     }
 
-    private void CloseRunHandles(PROCESS_INFORMATION pi, IntPtr lpAttrList, IntPtr hInputRead, IntPtr hOutputWrite)
+    private async Task<Exception?> CloseRunAsync(
+        IntPtr processHandle, IntPtr lpAttrList, IntPtr hInputRead, IntPtr hOutputWrite, Task? exitWatcher, ExecutableLease? lease)
     {
-        // The process handle was left open on the cancel and error paths.
-        if (pi.hProcess != IntPtr.Zero)
+        Exception? watcherError = null;
+        try
         {
-            if (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT)
-            {
-                TerminateProcess(pi.hProcess, 0);
-                WaitForSingleObject(pi.hProcess, ProcessExitWaitMs);
-            }
-            CloseHandle(pi.hProcess);
+            RequestProcessExit(processHandle);
+            CloseConsoleHandles(lpAttrList, hInputRead, hOutputWrite);
         }
+        finally
+        {
+            if (processHandle == IntPtr.Zero)
+            {
+                lease?.Dispose();
+            }
+            else
+            {
+                watcherError = await ConPTYProcessWatcher.ReleaseAfterConfirmedExitAsync(
+                    () => WaitForSingleObject(processHandle, 0),
+                    () => Task.Delay(1000),
+                    exitWatcher,
+                    () =>
+                    {
+                        CloseHandle(processHandle);
+                        lease?.Dispose();
+                    });
+            }
+        }
+        return watcherError;
+    }
+
+    private static void RequestProcessExit(IntPtr processHandle)
+    {
+        if (processHandle == IntPtr.Zero)
+            return;
+
+        uint result = WaitForSingleObject(processHandle, 0);
+        int terminationError = 0;
+        if (result == WAIT_TIMEOUT)
+        {
+            if (!TerminateProcess(processHandle, 0))
+                terminationError = Marshal.GetLastWin32Error();
+            result = WaitForSingleObject(processHandle, ProcessExitWaitMs);
+        }
+
+        if (result != WAIT_OBJECT_0)
+        {
+            Logger.Instance.CreateWarningLog(nameof(ConPTYHelper),
+                $"Process exit remains unconfirmed (wait result {result}, termination error {terminationError}). The file lease remains active.");
+        }
+    }
+
+    private void CloseConsoleHandles(IntPtr lpAttrList, IntPtr hInputRead, IntPtr hOutputWrite)
+    {
         if (lpAttrList != IntPtr.Zero)
         {
             DeleteProcThreadAttributeList(lpAttrList);
@@ -369,15 +429,6 @@ public class ConPTYHelper
 
         try
         {
-            // The handle belongs to RunProcessWithConPTY, which closes it; here the process is
-            // only ended, and without an endless wait that could block the calling UI thread.
-            if (_processInfo.hProcess != IntPtr.Zero)
-            {
-                TerminateProcess(_processInfo.hProcess, 0);
-                WaitForSingleObject(_processInfo.hProcess, ProcessExitWaitMs);
-                _processInfo = default;
-            }
-
             if (_pseudoConsoleHandle != IntPtr.Zero)
             {
                 ClosePseudoConsole(_pseudoConsoleHandle);
