@@ -110,18 +110,8 @@ internal sealed class StoreItemRegistrar
     {
         foreach (var dependency in dependencies ?? [])
         {
-            if (dependency.Length < 2 || !DatabaseHelper.Instance.IsItemInstalled(dependency[0]))
-                continue;
-
-            DatabaseStoreItem dependencyItem = DatabaseHelper.Instance.GetItemById(dependency[0]);
-            if (dependencyItem == null)
-                continue;
-            // A reinstall added the same entry again every time.
-            dependencyItem.RequiredItemIds ??= [];
-            if (dependencyItem.RequiredItemIds.Any(r => r.Item1 == id))
-                continue;
-            dependencyItem.RequiredItemIds.Add(Tuple.Create(id, dependency[1]));
-            DatabaseHelper.Instance.AddOrUpdateItem(dependencyItem);
+            if (dependency is { Length: >= 2 })
+                DatabaseHelper.Instance.AddRequiredItemReference(dependency[0], id, dependency[1]);
         }
     }
 }
