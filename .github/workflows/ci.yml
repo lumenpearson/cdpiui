@@ -89,7 +89,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet test CDPIUI.TrayIcon.Tests/CDPIUI.TrayIcon.Tests.csproj -c Release -p:Platform=x64
 
-      # Direct and transitive packages with a known vulnerability of moderate or higher severity fail the job.
+      # Fail if advisory data is unavailable or a direct or transitive package has a known vulnerability of moderate or higher severity.
       - name: Check packages for known vulnerabilities
         shell: pwsh
         run: |
@@ -109,7 +109,7 @@ jobs:
           foreach ($project in $projects) {
             $extra = @($project[1] | Where-Object { $_ })
             Write-Host "Audit packages for $($project[0])"
-            dotnet restore $project[0] @extra --force -p:Configuration=Release -p:NuGetAuditMode=all -p:NuGetAuditLevel=moderate "-p:WarningsAsErrors=NU1902%3BNU1903%3BNU1904"
+            dotnet restore $project[0] @extra --force -p:Configuration=Release -p:NuGetAuditMode=all -p:NuGetAuditLevel=moderate "-p:WarningsAsErrors=NU1900%3BNU1902%3BNU1903%3BNU1904"
             if ($LASTEXITCODE -ne 0) { throw "Package audit restore failed for $($project[0])" }
           }
 
