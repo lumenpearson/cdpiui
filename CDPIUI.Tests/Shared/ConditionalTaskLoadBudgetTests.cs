@@ -14,7 +14,7 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
         long second = WriteTask("second", Guid.NewGuid());
         var limits = new ConditionalTaskLoadLimits(2, Math.Max(first, second), first + second, 10);
 
-        IReadOnlyList<ConditionalTask> tasks = ConditionalTaskFileService.LoadDirectory(_directory, limits);
+        IReadOnlyList<ConditionalTask> tasks = ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits);
 
         Assert.Collection(tasks, task => AssertTask("first", task), task => AssertTask("second", task));
     }
@@ -27,7 +27,7 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
         var limits = new ConditionalTaskLoadLimits(1, Math.Max(first, second), first + second, 10);
 
         var exception = Assert.Throws<ConditionalTaskLoadLimitException>(
-            () => ConditionalTaskFileService.LoadDirectory(_directory, limits));
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits));
 
         Assert.Contains("task files", exception.Message);
     }
@@ -39,7 +39,7 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
         var limits = new ConditionalTaskLoadLimits(1, size - 1, size * 2, 5);
 
         var exception = Assert.Throws<ConditionalTaskLoadLimitException>(
-            () => ConditionalTaskFileService.LoadDirectory(_directory, limits));
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits));
 
         Assert.Contains("first.cdpitask", exception.Message);
         Assert.Contains("per-file byte limit", exception.Message);
@@ -54,7 +54,7 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
         var limits = new ConditionalTaskLoadLimits(2, Math.Max(first, second), first + second - 1, 10);
 
         var exception = Assert.Throws<ConditionalTaskLoadLimitException>(
-            () => ConditionalTaskFileService.LoadDirectory(_directory, limits));
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits));
 
         Assert.Contains("total byte limit", exception.Message);
     }
@@ -67,7 +67,7 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
         var limits = new ConditionalTaskLoadLimits(2, Math.Max(first, second), first + second, 9);
 
         var exception = Assert.Throws<ConditionalTaskLoadLimitException>(
-            () => ConditionalTaskFileService.LoadDirectory(_directory, limits));
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits));
 
         Assert.Contains("task objects", exception.Message);
     }
@@ -80,10 +80,35 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
         var limits = new ConditionalTaskLoadLimits(2, Math.Max(first, second), first + second - 1, 10);
 
         Assert.Throws<ConditionalTaskLoadLimitException>(
-            () => ConditionalTaskFileService.LoadDirectory(_directory, limits));
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits));
         File.Delete(Path.Combine(_directory, "second.cdpitask"));
 
-        AssertTask("first", Assert.Single(ConditionalTaskFileService.LoadDirectory(_directory, limits)));
+        AssertTask("first", Assert.Single(ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits)));
+    }
+
+    [Fact]
+    public void RejectedExecutionSnapshotStillAllowsDeterministicEditorLookup()
+    {
+        Guid id = Guid.NewGuid();
+        long duplicate = WriteTask("z-copy", id);
+        long accepted = WriteTask("a-first", id);
+        long other = WriteTask("other", Guid.NewGuid());
+        var limits = new ConditionalTaskLoadLimits(2, Math.Max(duplicate, Math.Max(accepted, other)),
+            duplicate + accepted + other, 15);
+
+        Assert.Throws<ConditionalTaskLoadLimitException>(
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits));
+
+        var skipped = new List<string>();
+        IReadOnlyList<ConditionalTask> metadata = ConditionalTaskFileService.LoadDirectory(
+            _directory, (file, _) => skipped.Add(Path.GetFileName(file)));
+
+        Assert.Collection(metadata, task =>
+        {
+            AssertTask("a-first", task);
+            Assert.Equal(id.ToString("D"), task.Id);
+        }, task => AssertTask("other", task));
+        Assert.Equal("z-copy.cdpitask", Assert.Single(skipped));
     }
 
     [Fact]
@@ -99,7 +124,7 @@ public sealed class ConditionalTaskLoadBudgetTests : IDisposable
             """, Encoding.Unicode);
         long bytes = new FileInfo(path).Length;
 
-        ConditionalTask task = Assert.Single(ConditionalTaskFileService.LoadDirectory(
+        ConditionalTask task = Assert.Single(ConditionalTaskFileService.LoadExecutionSnapshot(
             _directory, new ConditionalTaskLoadLimits(1, bytes, bytes, 3)));
 
         Assert.Equal("Пример", task.Name);

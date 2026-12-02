@@ -31,8 +31,8 @@ Select [Import task from file] or [Export selected task] on the toolbar. Each ta
 
 ### Task reload limits
 
-The tray can load up to 256 task files. Each file can use up to 1 MiB. All files together can use up to 8 MiB and 4,096 task objects, including tasks, triggers, actions and parameters.
+Each task file can use up to 1 MiB. When the tray reloads tasks for execution, it can load up to 256 files, 8 MiB and 4,096 task objects in total. Task objects include tasks, triggers, actions and parameters.
 
-If a reload exceeds a limit, the tray keeps the last accepted tasks and logs the reason. Reduce the size or number of tasks to apply the next reload.
+If a reload exceeds a limit, the tray keeps the last accepted tasks and logs the reason. You can still open the task editor and use valid files to reduce the size or number of tasks.
 
 Next: [Triggers and actions](cdpiui://Help/ConditionalLaunch/TriggersAndActions/).

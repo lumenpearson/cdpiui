@@ -5,8 +5,10 @@ namespace CDPIUI.Shared.ConditionalLaunch;
 
 internal sealed class ConditionalTaskLoadLimits(int files, long fileBytes, long totalBytes, int objects)
 {
+    internal const long MaximumTaskFileBytes = 1024 * 1024;
+
     internal static ConditionalTaskLoadLimits Default { get; } = new(
-        files: 256, fileBytes: 1024 * 1024, totalBytes: 8 * 1024 * 1024, objects: 4096);
+        files: 256, fileBytes: MaximumTaskFileBytes, totalBytes: 8 * 1024 * 1024, objects: 4096);
 
     internal int Files { get; } = files;
     internal long FileBytes { get; } = fileBytes;
@@ -14,7 +16,7 @@ internal sealed class ConditionalTaskLoadLimits(int files, long fileBytes, long 
     internal int Objects { get; } = objects;
 }
 
-// A limit rejects the snapshot. Parse and validation errors can still skip an individual task.
+// Execution snapshot limits reject the full load. Metadata lookups can skip a file over its own limit.
 internal sealed class ConditionalTaskLoadLimitException(string message) : IOException(message)
 {
 }
@@ -24,7 +26,15 @@ internal sealed class ConditionalTaskLoadBudget(ConditionalTaskLoadLimits limits
     private long _totalBytes;
     private int _objects;
 
-    internal void ReadFile(string filePath, MemoryStream snapshot)
+    internal long MaximumFileBytes => limits.FileBytes;
+
+    private long TotalBytesRemaining => limits.TotalBytes - _totalBytes;
+
+    internal static void ReadFile(
+        string filePath,
+        MemoryStream snapshot,
+        long maximumFileBytes,
+        ConditionalTaskLoadBudget? executionBudget)
     {
         using var input = new FileStream(
             filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.SequentialScan);
@@ -32,9 +42,8 @@ internal sealed class ConditionalTaskLoadBudget(ConditionalTaskLoadLimits limits
         long fileBytes = 0;
         while (true)
         {
-            long fileRemaining = limits.FileBytes - fileBytes;
-            long totalRemaining = limits.TotalBytes - _totalBytes;
-            long remaining = Math.Min(fileRemaining, totalRemaining);
+            long fileRemaining = maximumFileBytes - fileBytes;
+            long remaining = Math.Min(fileRemaining, executionBudget?.TotalBytesRemaining ?? fileRemaining);
             // Probe one byte past the remaining allowance to distinguish the exact limit from rejection.
             int bytesToRead = (int)Math.Min(remaining, buffer.Length - 1) + 1;
             int read = input.Read(buffer[..bytesToRead]);
@@ -43,17 +52,23 @@ internal sealed class ConditionalTaskLoadBudget(ConditionalTaskLoadLimits limits
 
             if (read > fileRemaining)
                 throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
-                    $"Conditional task file '{Path.GetFileName(filePath)}' exceeds the per-file byte limit of {limits.FileBytes}."));
-            if (read > totalRemaining)
-                throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
-                    $"Conditional task loading exceeds the total byte limit of {limits.TotalBytes}."));
+                    $"Conditional task file '{Path.GetFileName(filePath)}' exceeds the per-file byte limit of {maximumFileBytes}."));
 
+            executionBudget?.CountBytes(read);
             fileBytes = checked(fileBytes + read);
-            _totalBytes = checked(_totalBytes + read);
             snapshot.Write(buffer[..read]);
         }
 
         snapshot.Position = 0;
+    }
+
+    private void CountBytes(int count)
+    {
+        if (count > TotalBytesRemaining)
+            throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
+                $"Conditional task loading exceeds the total byte limit of {limits.TotalBytes}."));
+
+        _totalBytes = checked(_totalBytes + count);
     }
 
     internal void CountTask(ConditionalTask task)

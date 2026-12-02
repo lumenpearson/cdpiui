@@ -182,23 +182,37 @@ public static class ConditionalTaskFileService
         return Path.Combine(dataDirectory, DirectoryName);
     }
 
-    /// <param name="onError">Receives the path and the error of every file that is skipped</param>
+    /// <summary>Reads valid task files for editor and import lookups.</summary>
+    /// <param name="onError">Receives the path and the error of every file that is skipped.</param>
     public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null) =>
-        LoadDirectory(directoryPath, ConditionalTaskLoadLimits.Default, onError);
+        ReadDirectory(directoryPath, executionLimits: null, onError);
 
-    internal static IReadOnlyList<ConditionalTask> LoadDirectory(
+    /// <summary>Loads the next set of tasks for tray execution under the full snapshot budget.</summary>
+    /// <exception cref="IOException">A limit was exceeded or the directory could not be read.</exception>
+    public static IReadOnlyList<ConditionalTask> LoadExecutionSnapshot(
+        string directoryPath,
+        Action<string, Exception>? onError = null) =>
+        LoadExecutionSnapshot(directoryPath, ConditionalTaskLoadLimits.Default, onError);
+
+    internal static IReadOnlyList<ConditionalTask> LoadExecutionSnapshot(
         string directoryPath,
         ConditionalTaskLoadLimits limits,
-        Action<string, Exception>? onError = null)
+        Action<string, Exception>? onError = null) =>
+        ReadDirectory(directoryPath, limits, onError);
+
+    private static IReadOnlyList<ConditionalTask> ReadDirectory(
+        string directoryPath,
+        ConditionalTaskLoadLimits? executionLimits,
+        Action<string, Exception>? onError)
     {
         var files = new List<string>();
         try
         {
             foreach (string filePath in Directory.EnumerateFiles(directoryPath, $"*{FileExtension}"))
             {
-                if (files.Count == limits.Files)
+                if (executionLimits != null && files.Count == executionLimits.Files)
                     throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
-                        $"Conditional task loading exceeds the limit of {limits.Files} task files."));
+                        $"Conditional task loading exceeds the limit of {executionLimits.Files} task files."));
                 files.Add(filePath);
             }
         }
@@ -207,7 +221,7 @@ public static class ConditionalTaskFileService
             return Array.Empty<ConditionalTask>();
         }
 
-        var budget = new ConditionalTaskLoadBudget(limits);
+        var executionBudget = executionLimits == null ? null : new ConditionalTaskLoadBudget(executionLimits);
         var tasks = new List<ConditionalTask>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Sorted, so the same copy of a duplicated task wins on every load.
@@ -215,13 +229,13 @@ public static class ConditionalTaskFileService
         {
             try
             {
-                ConditionalTask task = Load(filePath, limits, budget);
+                ConditionalTask task = Load(filePath, executionBudget);
                 // A copied task file would otherwise run the same task twice.
                 if (!ids.Add(task.Id))
                     throw new InvalidDataException($"Another task file already has the identifier {task.Id}.");
                 tasks.Add(task);
             }
-            catch (Exception ex) when (ex is not ConditionalTaskLoadLimitException)
+            catch (Exception ex) when (executionBudget == null || ex is not ConditionalTaskLoadLimitException)
             {
                 // Invalid task files are skipped. The editor reports import errors to the user separately.
                 onError?.Invoke(filePath, ex);
@@ -231,29 +245,23 @@ public static class ConditionalTaskFileService
         return tasks;
     }
 
-    public static ConditionalTask Load(string filePath)
-    {
-        var limits = ConditionalTaskLoadLimits.Default;
-        return Load(filePath, limits, new ConditionalTaskLoadBudget(limits));
-    }
+    public static ConditionalTask Load(string filePath) => Load(filePath, executionBudget: null);
 
-    private static ConditionalTask Load(
-        string filePath,
-        ConditionalTaskLoadLimits limits,
-        ConditionalTaskLoadBudget budget)
+    private static ConditionalTask Load(string filePath, ConditionalTaskLoadBudget? executionBudget)
     {
+        long maximumFileBytes = executionBudget?.MaximumFileBytes ?? ConditionalTaskLoadLimits.MaximumTaskFileBytes;
         using var stream = new MemoryStream();
-        budget.ReadFile(filePath, stream);
+        ConditionalTaskLoadBudget.ReadFile(filePath, stream, maximumFileBytes, executionBudget);
         using var reader = XmlReader.Create(stream, new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
             XmlResolver = null,
-            MaxCharactersInDocument = limits.FileBytes,
+            MaxCharactersInDocument = maximumFileBytes,
         });
         if (Serializer.Deserialize(reader) is not ConditionalTask task)
             throw new InvalidDataException("The file does not contain a conditional task.");
 
-        budget.CountTask(task);
+        executionBudget?.CountTask(task);
         Normalize(task);
         Validate(task);
         task.FilePath = Path.GetFullPath(filePath);

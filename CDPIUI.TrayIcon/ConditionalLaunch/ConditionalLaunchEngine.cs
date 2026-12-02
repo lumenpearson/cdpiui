@@ -111,7 +111,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
 
         int skippedFiles = 0;
         ConditionalTaskSnapshotReload.Reload(
-            () => ConditionalTaskFileService.LoadDirectory(directory, (path, error) =>
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(directory, (path, error) =>
             {
                 skippedFiles++;
                 Logger.Instance.CreateWarningLog(
