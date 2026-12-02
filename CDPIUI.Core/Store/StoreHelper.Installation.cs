@@ -190,7 +190,7 @@ public partial class StoreHelper
         }
         else
         {
-            _onlineItemsInstallationService.CreateDownloadWorker(qi.OperationId, _cancellationTokenSource!);
+            _onlineItemsInstallationService.CreateDownloadWorker(qi, _cancellationTokenSource!);
 
             if (cancellationToken.IsCancellationRequested)
                 return OperationResultModel<EmptyResult>.UnSuccessResult();

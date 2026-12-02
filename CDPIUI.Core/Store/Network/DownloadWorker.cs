@@ -24,6 +24,7 @@ namespace CDPIUI.Core.Store.Network;
 internal class DownloadWorker : IDisposable
 {
     private readonly RequestWorker _requestWorker;
+    private readonly RequestWorker.ResponseBudget? _componentAssetBudget;
     private readonly string _tempDirectory;
     private readonly LoggerBase? _logger;
     private LoggerBase DownloadLogger => _logger ?? Logger.Instance;
@@ -35,18 +36,22 @@ internal class DownloadWorker : IDisposable
 
     public ErrorModel? LastError { get; private set; }
 
-    public DownloadWorker(string operationId, CancellationToken cancellationToken, HttpClient? client = null)
-        : this(operationId, cancellationToken, Directories.DownloadManagerDirectory, new RequestWorker(client), logger: null)
+    public DownloadWorker(string operationId, CancellationToken cancellationToken, HttpClient? client,
+        RequestWorker.ResponseBudget? componentAssetBudget)
+        : this(operationId, cancellationToken, Directories.DownloadManagerDirectory,
+            new RequestWorker(client), logger: null, componentAssetBudget)
     {
     }
 
     internal DownloadWorker(
-        string operationId, CancellationToken cancellationToken, string tempDirectory, RequestWorker requestWorker, LoggerBase? logger)
+        string operationId, CancellationToken cancellationToken, string tempDirectory, RequestWorker requestWorker,
+        LoggerBase? logger, RequestWorker.ResponseBudget? componentAssetBudget = null)
     {
         OperationId = operationId;
         _cancellationToken = cancellationToken;
         _tempDirectory = tempDirectory;
         _requestWorker = requestWorker;
+        _componentAssetBudget = componentAssetBudget;
         _logger = logger;
     }
 
@@ -152,8 +157,16 @@ internal class DownloadWorker : IDisposable
 
         try
         {
-            await _requestWorker.DownloadFileAsync(url, tempDestination, ReportDownloadProgress,
-                cancellationToken: _cancellationToken);
+            if (_componentAssetBudget is RequestWorker.ResponseBudget budget)
+            {
+                await _requestWorker.DownloadComponentAssetAsync(
+                    url, tempDestination, budget, ReportDownloadProgress, _cancellationToken);
+            }
+            else
+            {
+                await _requestWorker.DownloadFileAsync(url, tempDestination, ReportDownloadProgress,
+                    cancellationToken: _cancellationToken);
+            }
         }
         catch (HttpRequestException ex) when (ex.StatusCode.HasValue)
         {

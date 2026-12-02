@@ -169,6 +169,26 @@ internal sealed class RequestWorker : IDisposable
         DownloadAsync(url, destinationPath, openDestination: null, progress, token, authenticationScheme,
             useStoreUserAgent, completionOption, cancellationToken);
 
+    internal async Task DownloadComponentAssetAsync(
+        string url,
+        string destinationPath,
+        ResponseBudget budget,
+        Action<long, long, TimeSpan>? progress,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(budget.Timeout);
+        try
+        {
+            await DownloadAsync(url, destinationPath, openDestination: null, progress, token: null, "Bearer",
+                useStoreUserAgent: false, HttpCompletionOption.ResponseHeadersRead, deadline.Token, budget.MaxBytes);
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The Store component asset exceeded its download deadline.", ex);
+        }
+    }
+
     // The caller owns the stream returned by the factory.
     internal async Task DownloadRepositoryArchiveAsync(
         string url,

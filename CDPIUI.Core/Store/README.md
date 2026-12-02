@@ -236,6 +236,12 @@ An update is available when the latest release tag is newer than the installed v
 
 When `STORE/ProxyEnable` is `true` and the Store host is GitHub, the client sends the requests through the Store proxy (`Secret.ProxyURL`). A proxy request has the `X-Key` header with `Secret.ProxyKey`. It does not have the Store token (`Secret.GitHubToken` or `Secret.GitLabToken`). Thus the proxy must use a GitHub token of its own. Without a token, the proxy gets the lower rate limit of anonymous API requests. A direct request does not have the `X-Key` header.
 
+Each ordinary Store item asset has a provisional 256 MiB transfer limit and a 30-minute request deadline.
+This also covers vendor installers and downloads requested by an install action.
+A size refusal or a timeout stops that asset before extraction, copying or installer start.
+The existing 60-second read stall check still applies.
+The application update uses its own download workflow. Compatibility measurements are pending for the provisional limits.
+
 ### SHA-256 of a download
 
 `DownloadWorker.DownloadAndExtractAsync` accepts a digest in `expectedSha256`. Before it downloads the file, the client trims the value, removes an optional leading `sha256:` prefix, then ignores the remaining whitespace. A nonblank value must leave exactly 64 hexadecimal digits. The prefix and the digits are case-insensitive.

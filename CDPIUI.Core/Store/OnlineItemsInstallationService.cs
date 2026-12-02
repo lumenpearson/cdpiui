@@ -6,6 +6,7 @@ using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.Store.Network.Models;
 using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
+using CDPIUI.Shared;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Extensions;
 using CDPIUI.Shared.Models;
@@ -23,6 +24,10 @@ internal enum ItemsVersionControlTypes
 
 internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
 {
+    // Trial values pending compatibility checks for the supported package routes.
+    private static readonly RequestWorker.ResponseBudget ComponentAssetBudget =
+        new(256 * 1024 * 1024, TimeSpan.FromMinutes(30));
+
     public DownloadWorker? DownloadWorker { get; private set; }
     public required APIWorker APIWorker { get; init; }
 
@@ -39,7 +44,7 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
         CancellationTokenSource cancellationTokenSource,
         StoreFirstInstallStage? firstInstall)
     {
-        CreateDownloadWorker(qi.OperationId, cancellationTokenSource);
+        CreateDownloadWorker(qi, cancellationTokenSource);
 
         var result = await InstallationWorker(qi, item, firstInstall);
 
@@ -297,11 +302,15 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
             .SuccessResult(links);
     }
 
-    internal void CreateDownloadWorker(string operationId, CancellationTokenSource cancellationTokenSource)
+    internal void CreateDownloadWorker(QueueItemModel item, CancellationTokenSource cancellationTokenSource)
     {
         DeleteDownloadWorker();
 
-        DownloadWorker = new(operationId, cancellationTokenSource.Token, downloadClient);
+        // Install action downloads use the same operation worker as the item's primary assets.
+        RequestWorker.ResponseBudget? budget = item.ItemId == SharedConstants.ApplicationStoreId
+            ? null
+            : ComponentAssetBudget;
+        DownloadWorker = new(item.OperationId, cancellationTokenSource.Token, downloadClient, budget);
         ConnectHandlersToDownloadWorker();
     }
 

@@ -1,0 +1,201 @@
+using System.Net;
+using System.Text;
+using CDPIUI.Core.Store.Network;
+using CDPIUI.Shared.Basic.Filesystem;
+using CDPIUI.Shared.Logger;
+
+namespace CDPIUI.Tests.Core.Store;
+
+public sealed class StoreComponentAssetBudgetTests
+{
+    private const string SourceUrl = "https://example.invalid/component.txt";
+    private const string ThreeByteDigest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    private const string FourByteDigest = "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589";
+    private static readonly RequestWorker.ResponseBudget Budget = new(4, TimeSpan.FromSeconds(30));
+
+    [Theory]
+    [InlineData("abc", ThreeByteDigest, true)]
+    [InlineData("abcd", FourByteDigest, true)]
+    [InlineData("abc", ThreeByteDigest, false)]
+    [InlineData("abcd", FourByteDigest, false)]
+    public async Task OrdinaryAssetWithinBudgetPreservesProgressAndDigest(
+        string content, string digest, bool declaresLength)
+    {
+        using var fixture = new AssetFixture(content, declaresLength ? content.Length : null, Budget);
+
+        Assert.True(await fixture.DownloadAsync(digest));
+
+        Assert.Equal(content, File.ReadAllText(fixture.InstalledFile));
+        Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+        Assert.Equal(new[] { "Downloading", "Completed" }, fixture.Stages);
+        if (declaresLength)
+            Assert.Equal(100d, fixture.Progress.Last());
+        else
+            Assert.Empty(fixture.Progress);
+    }
+
+    [Theory]
+    [InlineData(5, 0)]
+    [InlineData(null, 5)]
+    public async Task SizeRefusalKeepsInstalledFileAndRemovesOwnedStage(int? declaredLength, int bytesRead)
+    {
+        using var fixture = new AssetFixture("abcde", declaredLength, Budget);
+
+        Assert.False(await fixture.DownloadAsync());
+
+        Assert.Equal(bytesRead, fixture.Body.BytesRead);
+        Assert.Equal(new[] { "Downloading", "ErrorHappens" }, fixture.Stages);
+        Assert.Equal("installed version", File.ReadAllText(fixture.InstalledFile));
+        Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+    }
+
+    [Fact]
+    public async Task BodyOverflowStopsBeforeStagingTheExtraByte()
+    {
+        using var fixture = new AssetFixture("abcdef", declaredLength: null, Budget);
+        string temporaryFile = Path.Combine(fixture.StagingDirectory, "owned-transfer.tmp");
+
+        HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            fixture.Request.DownloadComponentAssetAsync(
+                SourceUrl, temporaryFile, Budget, progress: null, CancellationToken.None));
+
+        Assert.Equal(HttpRequestError.ConfigurationLimitExceeded, error.HttpRequestError);
+        Assert.Equal(5, fixture.Body.BytesRead);
+        Assert.Equal("abcd", File.ReadAllText(temporaryFile));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptedTransferKeepsInstalledFileAndRemovesOwnedStage(bool callerCancels)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var bodyWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var budget = callerCancels ? Budget : new RequestWorker.ResponseBudget(4, TimeSpan.FromSeconds(1));
+        using var fixture = new AssetFixture("ab", declaredLength: null, budget, cancellation.Token, bodyWaiting);
+
+        Task<bool> transfer = fixture.DownloadAsync();
+        try
+        {
+            await bodyWaiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (callerCancels)
+                cancellation.Cancel();
+
+            Assert.False(await transfer.WaitAsync(TimeSpan.FromSeconds(5)));
+            if (callerCancels)
+            {
+                Assert.Null(fixture.Worker.LastError);
+                Assert.Equal(new[] { "Downloading" }, fixture.Stages);
+            }
+            else
+            {
+                Assert.Equal("ERR_NET_DOWNLOAD_TIMEOUT", fixture.Worker.LastError?.ErrorCode);
+                Assert.Equal(new[] { "Downloading", "ErrorHappens" }, fixture.Stages);
+            }
+
+            Assert.Equal("installed version", File.ReadAllText(fixture.InstalledFile));
+            Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+        }
+        finally
+        {
+            // Release the inert fixture even if a test assertion fails before cancellation.
+            cancellation.Cancel();
+            await transfer.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
+    public async Task DigestMismatchStillKeepsInstalledFileAndRemovesOwnedStage()
+    {
+        using var fixture = new AssetFixture("abcd", declaredLength: 4, Budget);
+
+        Assert.False(await fixture.DownloadAsync(ThreeByteDigest));
+
+        Assert.Equal("ERR_DOWNLOAD_HASH_MISMATCH", fixture.Worker.LastError?.ErrorCode);
+        Assert.Equal("installed version", File.ReadAllText(fixture.InstalledFile));
+        Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+    }
+
+    [Fact]
+    public async Task DownloadWithoutComponentProfileKeepsExistingTransferBehavior()
+    {
+        using var fixture = new AssetFixture("abcde", declaredLength: 5, budget: null);
+
+        Assert.True(await fixture.DownloadAsync());
+
+        Assert.Equal("abcde", File.ReadAllText(fixture.InstalledFile));
+        Assert.Equal(100d, fixture.Progress.Last());
+        Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+    }
+
+    private sealed class AssetFixture : IDisposable
+    {
+        private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("cdpiui-asset-budget-tests-");
+        private readonly HttpClient _client;
+        private readonly string _installDirectory;
+
+        internal AssetFixture(string text, int? declaredLength, RequestWorker.ResponseBudget? budget,
+            CancellationToken cancellationToken = default, TaskCompletionSource? bodyWaiting = null)
+        {
+            _installDirectory = _root.CreateSubdirectory("installed").FullName;
+            StagingDirectory = _root.CreateSubdirectory("staging").FullName;
+            InstalledFile = Path.Combine(_installDirectory, "component.txt");
+            File.WriteAllText(InstalledFile, "installed version");
+
+            Body = new AssetBody(Encoding.UTF8.GetBytes(text), bodyWaiting);
+            var content = new StreamContent(Body);
+            content.Headers.ContentLength = declaredLength;
+            _client = new HttpClient(new AssetHandler(content));
+            Request = new RequestWorker(_client, useStoreProxy: false);
+            var logger = new LoggerBase(actualPath: null, LogSelevirity.WARN);
+            Worker = new DownloadWorker("component-asset", cancellationToken, StagingDirectory, Request, logger, budget);
+            Worker.StageChanged += change => Stages.Add(change.Item2);
+            Worker.ProgressChanged += change => Progress.Add(change.Item2);
+        }
+
+        internal AssetBody Body { get; }
+        internal RequestWorker Request { get; }
+        internal DownloadWorker Worker { get; }
+        internal string InstalledFile { get; }
+        internal string StagingDirectory { get; }
+        internal List<string> Stages { get; } = [];
+        internal List<double> Progress { get; } = [];
+
+        internal Task<bool> DownloadAsync(string? digest = null) =>
+            Worker.DownloadAndExtractAsync(SourceUrl, _installDirectory,
+                executableFileName: "component", filetype: FileExtensionTypes.raw, expectedSha256: digest);
+
+        public void Dispose()
+        {
+            Worker.Dispose();
+            _client.Dispose();
+            _root.Delete(recursive: true);
+        }
+    }
+
+    private sealed class AssetHandler(HttpContent content) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+    }
+
+    private sealed class AssetBody(byte[] content, TaskCompletionSource? bodyWaiting) : MemoryStream(content)
+    {
+        public override bool CanSeek => false;
+        internal int BytesRead { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int read = await base.ReadAsync(buffer[..Math.Min(2, buffer.Length)], cancellationToken);
+            BytesRead += read;
+            if (read == 0 && bodyWaiting is not null)
+            {
+                bodyWaiting.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+
+            return read;
+        }
+    }
+}
