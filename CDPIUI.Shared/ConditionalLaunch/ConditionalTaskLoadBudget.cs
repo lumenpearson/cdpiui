@@ -51,8 +51,7 @@ internal sealed class ConditionalTaskLoadBudget(ConditionalTaskLoadLimits limits
                 break;
 
             if (read > fileRemaining)
-                throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
-                    $"Conditional task file '{Path.GetFileName(filePath)}' exceeds the per-file byte limit of {maximumFileBytes}."));
+                throw FileLimitExceeded(filePath, maximumFileBytes);
 
             executionBudget?.CountBytes(read);
             fileBytes = checked(fileBytes + read);
@@ -61,6 +60,10 @@ internal sealed class ConditionalTaskLoadBudget(ConditionalTaskLoadLimits limits
 
         snapshot.Position = 0;
     }
+
+    internal static ConditionalTaskLoadLimitException FileLimitExceeded(string filePath, long maximumFileBytes) =>
+        new(FormattableString.Invariant(
+            $"Conditional task file '{Path.GetFileName(filePath)}' exceeds the per-file byte limit of {maximumFileBytes}."));
 
     private void CountBytes(int count)
     {

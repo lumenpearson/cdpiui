@@ -252,6 +252,16 @@ public static class ConditionalTaskFileService
         long maximumFileBytes = executionBudget?.MaximumFileBytes ?? ConditionalTaskLoadLimits.MaximumTaskFileBytes;
         using var stream = new MemoryStream();
         ConditionalTaskLoadBudget.ReadFile(filePath, stream, maximumFileBytes, executionBudget);
+        ConditionalTask task = ReadTask(stream, maximumFileBytes, executionBudget);
+        task.FilePath = Path.GetFullPath(filePath);
+        return task;
+    }
+
+    private static ConditionalTask ReadTask(
+        Stream stream,
+        long maximumFileBytes,
+        ConditionalTaskLoadBudget? executionBudget = null)
+    {
         using var reader = XmlReader.Create(stream, new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
@@ -264,11 +274,13 @@ public static class ConditionalTaskFileService
         executionBudget?.CountTask(task);
         Normalize(task);
         Validate(task);
-        task.FilePath = Path.GetFullPath(filePath);
         return task;
     }
 
-    public static string Save(ConditionalTask task, string directoryPath, string? filePath = null)
+    public static string Save(ConditionalTask task, string directoryPath, string? filePath = null) =>
+        Save(task, directoryPath, filePath, ConditionalTaskLoadLimits.MaximumTaskFileBytes);
+
+    internal static string Save(ConditionalTask task, string directoryPath, string? filePath, long maximumFileBytes)
     {
         Validate(task);
         task.Version = ConditionalTask.CurrentVersion;
@@ -288,21 +300,28 @@ public static class ConditionalTaskFileService
         if (!filePath.StartsWith(targetDirectory, StringComparison.OrdinalIgnoreCase))
             filePath = Path.Combine(directoryPath, $"{task.Id}{FileExtension}");
 
-        WriteTask(task, filePath);
+        WriteTask(task, filePath, maximumFileBytes);
 
         task.FilePath = filePath;
         return filePath;
     }
 
     // Writes next to the target and swaps the file in, so a crash never leaves a truncated task.
-    private static void WriteTask(ConditionalTask task, string filePath)
+    private static void WriteTask(ConditionalTask task, string filePath, long maximumFileBytes)
     {
         string tempPath = filePath + ".tmp";
         try
         {
-            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
             {
                 Serializer.Serialize(stream, task);
+
+                if (stream.Length > maximumFileBytes)
+                    throw ConditionalTaskLoadBudget.FileLimitExceeded(filePath, maximumFileBytes);
+
+                // Check the serialized candidate before replacing a task that the reader already accepts.
+                stream.Position = 0;
+                ReadTask(stream, maximumFileBytes);
                 stream.Flush(true);
             }
 
@@ -318,14 +337,17 @@ public static class ConditionalTaskFileService
         }
     }
 
-    public static void Export(ConditionalTask task, string filePath)
+    public static void Export(ConditionalTask task, string filePath) =>
+        Export(task, filePath, ConditionalTaskLoadLimits.MaximumTaskFileBytes);
+
+    internal static void Export(ConditionalTask task, string filePath, long maximumFileBytes)
     {
         Validate(task);
         task.Version = ConditionalTask.CurrentVersion;
         if (!string.Equals(Path.GetExtension(filePath), FileExtension, StringComparison.OrdinalIgnoreCase))
             filePath += FileExtension;
 
-        WriteTask(task, Path.GetFullPath(filePath));
+        WriteTask(task, Path.GetFullPath(filePath), maximumFileBytes);
     }
 
     public static void Validate(ConditionalTask task)
