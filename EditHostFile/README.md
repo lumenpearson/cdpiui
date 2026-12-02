@@ -77,10 +77,10 @@ the file without the CDPI UI block, in the same encoding.
 
 For each write, the tool does these steps:
 
-1. Write the new content to `hosts.cdpiui.tmp`.
+1. Create a uniquely named temporary file beside the target and write the new content to it.
 2. Flush the file to the disk.
 3. Replace the target with `File.Replace`. If the target does not exist, use `File.Move`.
-4. Delete the temporary file if it remains.
+4. If the write fails, delete only the temporary file created by this write.
 
 Thus the hosts file is never half written.
 
