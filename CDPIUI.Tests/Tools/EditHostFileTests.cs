@@ -33,6 +33,47 @@ public class EditHostFileTests : IDisposable
     }
 
     [Fact]
+    public void WritePreservesANeighboringFileAndTheSelectedTextFormat()
+    {
+        string neighbor = _hosts + ".cdpiui.tmp";
+        const string neighborText = "separate file";
+        const string replacement = "# Привет\n127.0.0.1 localhost\n";
+        var encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+        File.WriteAllText(neighbor, neighborText);
+        File.WriteAllText(_hosts, "original");
+
+        Program.Write(_hosts, new Program.HostsText { Text = replacement, Encoding = encoding, NewLine = "\n" });
+
+        Assert.Equal(neighborText, File.ReadAllText(neighbor));
+        byte[] expected = [.. encoding.GetPreamble(), .. encoding.GetBytes(replacement)];
+        Assert.Equal(expected, File.ReadAllBytes(_hosts));
+        Assert.Equal(2, Directory.GetFiles(_root).Length);
+    }
+
+    [Fact]
+    public void FailedReplacementPreservesTheTargetAndRemovesItsStage()
+    {
+        if (!OperatingSystem.IsWindows())
+            return; // Windows sharing rules block replacement while the scratch file is open.
+
+        byte[] original = Encoding.UTF8.GetBytes("127.0.0.1 localhost\r\n");
+        File.WriteAllBytes(_hosts, original);
+        using (File.Open(_hosts, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var replacement = new Program.HostsText
+            {
+                Text = "# updated\r\n",
+                Encoding = new UTF8Encoding(false),
+                NewLine = "\r\n",
+            };
+            Assert.ThrowsAny<IOException>(() => Program.Write(_hosts, replacement));
+        }
+
+        Assert.Equal(original, File.ReadAllBytes(_hosts));
+        Assert.Equal(_hosts, Assert.Single(Directory.GetFiles(_root)));
+    }
+
+    [Fact]
     public void AnsiFileWithoutBomKeepsItsBytes()
     {
         Encoding ansi = Program.GetAnsiEncoding();
