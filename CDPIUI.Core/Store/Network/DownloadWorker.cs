@@ -10,11 +10,13 @@ using System.Threading.Tasks;
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.MSI;
+using CDPIUI.Core.Store.Network.Models;
 using CDPIUI.Core.System;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Exceptions;
 using CDPIUI.Shared.Extensions;
 using CDPIUI.Shared.Logger;
+using CDPIUI.Shared.Models;
 using CDPIUI.Shared.PrettyErrorConversionService;
 using static CDPIUI.Core.Basic.ErrorsHelper;
 using static CDPIUI.Core.Store.MSI.MsiInstallerService;
@@ -23,6 +25,10 @@ namespace CDPIUI.Core.Store.Network;
 
 internal class DownloadWorker : IDisposable
 {
+    private const int MaxPreparedAssets = 32;
+    private const int MaxPreparedBytes = 512 * 1024 * 1024;
+    private static readonly TimeSpan PreparationTimeout = TimeSpan.FromHours(1);
+
     private readonly RequestWorker _requestWorker;
     private readonly RequestWorker.ResponseBudget? _componentAssetBudget;
     private readonly string _tempDirectory;
@@ -63,7 +69,7 @@ internal class DownloadWorker : IDisposable
 
     public bool IsRestartNeeded = false;
 
-    public async Task<bool> DownloadAndExtractAsync(
+    public Task<bool> DownloadAndExtractAsync(
         string url,
         string destinationPath,
         bool extractArchive = false,
@@ -73,31 +79,183 @@ internal class DownloadWorker : IDisposable
         string filetype = "",
         bool removeAfterAction = false,
         string filename = "",
-        string? expectedSha256 = null
-    )
+        string? expectedSha256 = null) =>
+        DownloadAndApplyAsync(url, destinationPath, extractArchive, extractSkipFiletypes, extractRootFolder,
+            executableFileName, filetype, removeAfterAction, filename, expectedSha256, prepared: null);
+
+    internal async Task<OperationResultModel<EmptyResult>> PrepareAndApplyComponentAssetsAsync(
+        IReadOnlyList<DownloadLinkModel> assets,
+        string destinationPath,
+        Func<Task<OperationResultModel<EmptyResult>>> beforeApply)
+    {
+        LastError = null;
+        IsRestartNeeded = false;
+        var prepared = new List<FileStream>();
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+        preparation.CancelAfter(PreparationTimeout);
+        try
+        {
+            if (_componentAssetBudget is not RequestWorker.ResponseBudget limit)
+                throw new InvalidOperationException("The update requires a component asset budget.");
+            if (assets.Count > MaxPreparedAssets)
+                throw new HttpRequestException(HttpRequestError.ConfigurationLimitExceeded,
+                    $"The component update exceeds the {MaxPreparedAssets}-asset limit.");
+
+            int remainingBytes = MaxPreparedBytes;
+            foreach (DownloadLinkModel asset in assets)
+            {
+                preparation.Token.ThrowIfCancellationRequested();
+                var budget = new RequestWorker.ResponseBudget(Math.Min(limit.MaxBytes, remainingBytes), limit.Timeout);
+                FileStream? stream = await PrepareComponentAssetAsync(asset, budget, preparation.Token);
+                if (stream == null)
+                    return ComponentAssetFailure();
+
+                prepared.Add(stream);
+                remainingBytes -= checked((int)stream.Length);
+            }
+
+            preparation.CancelAfter(Timeout.InfiniteTimeSpan);
+            preparation.Token.ThrowIfCancellationRequested();
+
+            var readiness = await beforeApply();
+            if (!readiness.Success)
+                return readiness;
+
+            bool restartNeeded = false;
+            for (int index = 0; index < assets.Count; index++)
+            {
+                DownloadLinkModel asset = assets[index];
+                FileExtensionTypes type = asset.type.ToEnum(FileExtensionTypes.temp);
+                bool applied = await DownloadAndApplyAsync(asset.link!, destinationPath,
+                    FileSystemService.CompressedFileTypes.Contains(type), extractSkipFiletypes: [],
+                    asset.archive_root_folder, asset.target_executable_file, type.ToString(),
+                    removeAfterAction: asset.actions == "remove", filename: "", expectedSha256: null, prepared[index]);
+                if (!applied)
+                    return ComponentAssetFailure();
+
+                restartNeeded |= IsRestartNeeded;
+            }
+
+            IsRestartNeeded = restartNeeded;
+            return OperationResultModel<EmptyResult>.SuccessResult();
+        }
+        catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
+        {
+            return OperationResultModel<EmptyResult>.UnSuccessResult();
+        }
+        catch (OperationCanceledException ex) when (preparation.IsCancellationRequested)
+        {
+            HandleError(new TimeoutException("The component asset preparation exceeded its deadline.", ex));
+            return ComponentAssetFailure();
+        }
+        catch (Exception ex)
+        {
+            HandleError(ex);
+            return ComponentAssetFailure();
+        }
+        finally
+        {
+            foreach (FileStream stream in prepared)
+                ReleasePreparedAsset(stream);
+        }
+    }
+
+    private OperationResultModel<EmptyResult> ComponentAssetFailure() =>
+        LastError == null
+            ? OperationResultModel<EmptyResult>.UnSuccessResult()
+            : OperationResultModel<EmptyResult>.FailureResult(LastError);
+
+    private async Task<FileStream?> PrepareComponentAssetAsync(
+        DownloadLinkModel asset, RequestWorker.ResponseBudget budget, CancellationToken cancellationToken)
+    {
+        string path = Path.Combine(_tempDirectory, $"component-asset-{Guid.NewGuid():N}.tmp");
+        FileStream? stream = null;
+        try
+        {
+            // Keep the exclusive file open through verification and apply. The handle owns
+            // deletion on refusal as well as after successful use.
+            if (!await DownloadToTempFileAsync(asset.link!, path, asset.sha256, budget, () =>
+                stream ??= new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                    81920, FileOptions.Asynchronous | FileOptions.DeleteOnClose), cancellationToken))
+                return null;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stream == null)
+                throw new InvalidOperationException("The component transfer did not open its staged file.");
+
+            stream.Position = 0;
+            FileStream prepared = stream;
+            stream = null;
+            return prepared;
+        }
+        finally
+        {
+            if (stream != null)
+                ReleasePreparedAsset(stream);
+        }
+    }
+
+    private void ReleasePreparedAsset(FileStream stream)
+    {
+        try
+        {
+            stream.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"Cannot release a prepared component asset: {ex.Message}");
+        }
+    }
+
+    private async Task<bool> DownloadAndApplyAsync(
+        string url,
+        string destinationPath,
+        bool extractArchive,
+        IEnumerable<string>? extractSkipFiletypes,
+        string? extractRootFolder,
+        string? executableFileName,
+        string filetype,
+        bool removeAfterAction,
+        string filename,
+        string? expectedSha256,
+        Stream? prepared)
     {
         LastError = null;
         IsRestartNeeded = false;
         bool success = false;
         List<string> _extractedFiles = [];
-
-        string tempFileName = FileSystemService.GetNewTempFileName(nameof(DownloadWorker), FileSystemService.GetFileExtension(FileExtensionTypes.temp));
-        string tempDestination = Path.Combine(_tempDirectory, tempFileName);
+        string? tempDestination = null;
+        if (prepared == null)
+        {
+            string tempFileName = FileSystemService.GetNewTempFileName(nameof(DownloadWorker), FileSystemService.GetFileExtension(FileExtensionTypes.temp));
+            tempDestination = Path.Combine(_tempDirectory, tempFileName);
+        }
 
         try
         {
-            if (!await DownloadToTempFileAsync(url, tempDestination, expectedSha256))
+            if (tempDestination != null && !await DownloadToTempFileAsync(url, tempDestination, expectedSha256))
                 return false;
 
             _cancellationToken.ThrowIfCancellationRequested();
             if (extractArchive)
             {
                 StageChanged?.Invoke(Tuple.Create(OperationId, "Extracting"));
-                await ZipService.ExtractZip(tempDestination, extractRootFolder, destinationPath, extractSkipFiletypes, isCatalogCheckRequired: filetype == FileExtensionTypes.signedZip.ToString());
+                bool checkCatalog = filetype == FileExtensionTypes.signedZip.ToString();
+                if (prepared == null)
+                    await ZipService.ExtractZip(tempDestination!, extractRootFolder, destinationPath, extractSkipFiletypes, checkCatalog);
+                else
+                    await ZipService.ExtractZip(prepared, extractRootFolder, destinationPath, extractSkipFiletypes, checkCatalog);
+            }
+            else if (prepared == null)
+            {
+                _extractedFiles.Add(CopyDownloadedFile(tempDestination!, destinationPath, url, executableFileName, filetype, filename));
             }
             else
             {
-                _extractedFiles.Add(CopyDownloadedFile(tempDestination, destinationPath, url, executableFileName, filetype, filename));
+                string copiedPath = GetDownloadDestination(destinationPath, url, executableFileName, filetype, filename);
+                using var output = new FileStream(copiedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                _extractedFiles.Add(copiedPath);
+                await prepared.CopyToAsync(output, _cancellationToken);
             }
 
             if (IsInstallerFiletype(filetype))
@@ -133,15 +291,18 @@ internal class DownloadWorker : IDisposable
     /// Downloads <paramref name="url"/> to <paramref name="tempDestination"/>. Returns false, with
     /// the error reported, when the server answers with an error status or the hash does not match.
     /// </summary>
-    private async Task<bool> DownloadToTempFileAsync(string url, string tempDestination, string? expectedSha256)
+    private async Task<bool> DownloadToTempFileAsync(string url, string tempDestination, string? expectedSha256,
+        RequestWorker.ResponseBudget? preparedBudget = null, Func<Stream>? openDestination = null,
+        CancellationToken? preparationToken = null)
     {
+        CancellationToken cancellationToken = preparationToken ?? _cancellationToken;
         Directory.CreateDirectory(_tempDirectory);
 
         StageChanged?.Invoke(Tuple.Create(OperationId, "Downloading"));
 
         DownloadLogger.CreateDebugLog(nameof(DownloadWorker), $"Uri used: {url}");
 
-        _cancellationToken.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         string? expected = null;
         if (!string.IsNullOrWhiteSpace(expectedSha256))
@@ -157,15 +318,15 @@ internal class DownloadWorker : IDisposable
 
         try
         {
-            if (_componentAssetBudget is RequestWorker.ResponseBudget budget)
+            if ((preparedBudget ?? _componentAssetBudget) is RequestWorker.ResponseBudget budget)
             {
                 await _requestWorker.DownloadComponentAssetAsync(
-                    url, tempDestination, budget, ReportDownloadProgress, _cancellationToken);
+                    url, tempDestination, budget, ReportDownloadProgress, cancellationToken, openDestination);
             }
             else
             {
                 await _requestWorker.DownloadFileAsync(url, tempDestination, ReportDownloadProgress,
-                    cancellationToken: _cancellationToken);
+                    cancellationToken: cancellationToken);
             }
         }
         catch (HttpRequestException ex) when (ex.StatusCode.HasValue)
@@ -175,7 +336,9 @@ internal class DownloadWorker : IDisposable
         }
 
         // Verify the downloaded bytes before extracting or installing a pinned file.
-        if (expected != null && !HasSha256(tempDestination, expected))
+        if (expected != null && !(openDestination == null
+            ? HasSha256(tempDestination, expected)
+            : await MatchesPreparedSha256Async(openDestination(), expected, cancellationToken)))
         {
             DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"The SHA-256 of {url} does not match the catalogue.");
             ReportFailure("ERR_DOWNLOAD_HASH_MISMATCH", "Hash mismatch");
@@ -190,8 +353,15 @@ internal class DownloadWorker : IDisposable
         string url,
         string? executableFileName,
         string filetype,
-        string filename
-    )
+        string filename)
+    {
+        string copiedPath = GetDownloadDestination(destinationPath, url, executableFileName, filetype, filename);
+        File.Copy(tempDestination, copiedPath, overwrite: true);
+        return copiedPath;
+    }
+
+    private static string GetDownloadDestination(
+        string destinationPath, string url, string? executableFileName, string filetype, string filename)
     {
         var enFiletype = filetype.ToEnum<FileExtensionTypes>(FileExtensionTypes.none);
         string extension = enFiletype == FileExtensionTypes.none ? filetype : FileSystemService.GetFileExtension(enFiletype);
@@ -219,7 +389,6 @@ internal class DownloadWorker : IDisposable
 
         string copiedPath = Path.GetFullPath(Path.Combine(destinationPath, outputName));
         ArchivePaths.EnsureNoReparsePoints(destinationPath, copiedPath);
-        File.Copy(tempDestination, copiedPath, overwrite: true);
         return copiedPath;
     }
 
@@ -257,10 +426,10 @@ internal class DownloadWorker : IDisposable
     /// stay. Archives of signed packs are checked in a separate folder by ZipService and
     /// never reach the destination unchecked.
     /// </param>
-    private void CleanUp(string tempDestination, List<string> copiedFiles, bool removeOutputs)
+    private void CleanUp(string? tempDestination, List<string> copiedFiles, bool removeOutputs)
     {
         try
-        { if (File.Exists(tempDestination)) File.Delete(tempDestination); }
+        { if (tempDestination != null && File.Exists(tempDestination)) File.Delete(tempDestination); }
         catch (Exception ex) { DownloadLogger.CreateWarningLog(nameof(DownloadWorker), $"Cannot remove the temporary file \"{tempDestination}\": {ex.Message}"); }
 
         if (!removeOutputs)
@@ -320,6 +489,14 @@ internal class DownloadWorker : IDisposable
         using var stream = File.OpenRead(file);
         string actual = Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(stream));
         return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<bool> MatchesPreparedSha256Async(
+        Stream stream, string expected, CancellationToken cancellationToken)
+    {
+        stream.Position = 0;
+        byte[] digest = await global::System.Security.Cryptography.SHA256.HashDataAsync(stream, cancellationToken);
+        return string.Equals(Convert.ToHexString(digest), expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private void ReportDownloadProgress(long totalRead, long totalBytes, TimeSpan elapsed)

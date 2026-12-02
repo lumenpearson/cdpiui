@@ -11,17 +11,33 @@ namespace CDPIUI.Core.System;
 
 internal class ZipService
 {
-    public static async Task ExtractZip(
+    public static Task ExtractZip(
         string zipFilePath,
         string? zipFolderToUnpack,
         string extractTo,
         IEnumerable<string>? filesToSkip = null,
-        bool isCatalogCheckRequired = false
-    )
+        bool isCatalogCheckRequired = false) =>
+        ExtractZip(() => ZipFile.OpenRead(zipFilePath), zipFolderToUnpack, extractTo, filesToSkip, isCatalogCheckRequired);
+
+    internal static Task ExtractZip(
+        Stream source,
+        string? zipFolderToUnpack,
+        string extractTo,
+        IEnumerable<string>? filesToSkip,
+        bool isCatalogCheckRequired) =>
+        ExtractZip(() => new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true),
+            zipFolderToUnpack, extractTo, filesToSkip, isCatalogCheckRequired);
+
+    private static async Task ExtractZip(
+        Func<ZipArchive> openArchive,
+        string? zipFolderToUnpack,
+        string extractTo,
+        IEnumerable<string>? filesToSkip,
+        bool isCatalogCheckRequired)
     {
         if (!isCatalogCheckRequired)
         {
-            await ExtractEntries(zipFilePath, zipFolderToUnpack, extractTo, filesToSkip, mergeTextFiles: true);
+            await ExtractEntries(openArchive, zipFolderToUnpack, extractTo, filesToSkip, mergeTextFiles: true);
             return;
         }
 
@@ -31,7 +47,7 @@ internal class ZipService
             ".verify-" + Guid.NewGuid().ToString("N");
         try
         {
-            await ExtractEntries(zipFilePath, zipFolderToUnpack, verifyDirectory, filesToSkip, mergeTextFiles: false);
+            await ExtractEntries(openArchive, zipFolderToUnpack, verifyDirectory, filesToSkip, mergeTextFiles: false);
             await VerifyCatalog(verifyDirectory);
             MoveContents(verifyDirectory, extractTo);
         }
@@ -63,7 +79,7 @@ internal class ZipService
     }
 
     private static async Task ExtractEntries(
-        string zipFilePath,
+        Func<ZipArchive> openArchive,
         string? zipFolderToUnpack,
         string extractTo,
         IEnumerable<string>? filesToSkip,
@@ -75,7 +91,7 @@ internal class ZipService
         if (!Directory.Exists(extractTo))
             Directory.CreateDirectory(extractTo);
 
-        using (var archive = ZipFile.OpenRead(zipFilePath))
+        using (var archive = openArchive())
         {
             var entries = archive.Entries;
             ArchivePaths.EnsureWithinLimits(entries);

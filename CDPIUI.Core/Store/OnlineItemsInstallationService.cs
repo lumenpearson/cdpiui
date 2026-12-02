@@ -42,11 +42,12 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
         QueueItemModel qi,
         RepoItemModel item,
         CancellationTokenSource cancellationTokenSource,
-        StoreFirstInstallStage? firstInstall)
+        StoreFirstInstallStage? firstInstall,
+        Func<Task<OperationResultModel<EmptyResult>>>? prepareInstalledDestination = null)
     {
         CreateDownloadWorker(qi, cancellationTokenSource);
 
-        var result = await InstallationWorker(qi, item, firstInstall);
+        var result = await InstallationWorker(qi, item, firstInstall, prepareInstalledDestination);
 
         return result;
     }
@@ -107,7 +108,8 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
 
 
     private async Task<OperationResultModel<ILinkModel>> InstallationWorker(
-        QueueItemModel qi, RepoItemModel item, StoreFirstInstallStage? firstInstall)
+        QueueItemModel qi, RepoItemModel item, StoreFirstInstallStage? firstInstall,
+        Func<Task<OperationResultModel<EmptyResult>>>? prepareInstalledDestination)
     {
         string id = qi.ItemId;
         string version = qi.Version;
@@ -135,6 +137,12 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
             return OperationResultModel<ILinkModel>
                 .FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.NULL_REFERENCE));
 
+        if (prepareInstalledDestination != null)
+        {
+            return await InstallPreparedAssetsAsync(DownloadWorker, linksResult.Result, item, id, itemFolder,
+                prepareInstalledDestination);
+        }
+
         if (firstInstall != null)
         {
             try
@@ -152,25 +160,8 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
 
         foreach (var downloadLink in linksResult.Result)
         {
-            DownloadLinkModel downloadLinkModel;
-            if (downloadLink is APILinkModel apiLink)
-            {
-                downloadLinkModel = new()
-                {
-                    link = apiLink.link,
-                    version = apiLink.version,
-                    type = item.filetype,
-                    archive_root_folder = item.archive_root_folder,
-                    actions = "keep",
-                    target_executable_file = item.target_executable_file,
-                    sha256 = item.sha256,
-                };
-            }
-            else if (downloadLink is DownloadLinkModel m)
-            {
-                downloadLinkModel = m;
-            }
-            else
+            DownloadLinkModel? downloadLinkModel = GetDownloadAsset(downloadLink, item);
+            if (downloadLinkModel == null)
             {
                 return OperationResultModel<ILinkModel>
                     .FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.UNKNOWN));
@@ -213,6 +204,53 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
             version = tag
         });
     }
+
+    private static async Task<OperationResultModel<ILinkModel>> InstallPreparedAssetsAsync(
+        DownloadWorker worker, IReadOnlyList<ILinkModel> links, RepoItemModel item, string itemId, string itemFolder,
+        Func<Task<OperationResultModel<EmptyResult>>> prepareInstalledDestination)
+    {
+        var assets = new List<DownloadLinkModel>();
+        foreach (ILinkModel link in links)
+        {
+            DownloadLinkModel? asset = GetDownloadAsset(link, item);
+            if (asset == null)
+                return OperationResultModel<ILinkModel>.FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.UNKNOWN));
+            assets.Add(asset);
+        }
+
+        var result = await worker.PrepareAndApplyComponentAssetsAsync(assets, itemFolder, prepareInstalledDestination);
+        if (!result.Success)
+        {
+            return result.ErrorHappens
+                ? OperationResultModel<ILinkModel>.FailureResult(result.Error)
+                : OperationResultModel<ILinkModel>.UnSuccessResult();
+        }
+
+        if (worker.IsRestartNeeded)
+            CoreEvents.Instance.InvokeRestartRequired(itemId);
+
+        return OperationResultModel<ILinkModel>.SuccessResult(new APILinkModel
+        {
+            link = assets.LastOrDefault(asset => asset.link != null)?.link ?? "",
+            version = assets.LastOrDefault(asset => !string.IsNullOrEmpty(asset.version))?.version ?? "",
+        });
+    }
+
+    private static DownloadLinkModel? GetDownloadAsset(ILinkModel link, RepoItemModel item) => link switch
+    {
+        APILinkModel apiLink => new DownloadLinkModel
+        {
+            link = apiLink.link,
+            version = apiLink.version,
+            type = item.filetype,
+            archive_root_folder = item.archive_root_folder,
+            actions = "keep",
+            target_executable_file = item.target_executable_file,
+            sha256 = item.sha256,
+        },
+        DownloadLinkModel download => download,
+        _ => null,
+    };
 
     internal static bool CanStageDownloads(RepoItemModel item, IReadOnlyList<ILinkModel> links)
     {

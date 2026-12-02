@@ -133,6 +133,7 @@ public partial class StoreHelper
     {
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath;
+        bool isLocalPack = !string.IsNullOrEmpty(packFilePath);
         NowProcessItemActions?.Invoke(id);
 
         if (!StoreItemIds.IsValid(id))
@@ -141,6 +142,7 @@ public partial class StoreHelper
 
         List<Tuple<string, string>> requiredItems = [];
         bool restartAfterUpdate = false;
+        DatabaseStoreItem? stagedComponent = null;
         CancellationToken cancellationToken = _cancellationToken.GetValueOrDefault();
         if (DatabaseHelper.Instance.IsItemInstalled(id))
         {
@@ -151,11 +153,17 @@ public partial class StoreHelper
 
             DatabaseStoreItem installedItem = DatabaseHelper.Instance.GetItemById(id);
             requiredItems = installedItem.RequiredItemIds;
-            // Running executables cannot be overwritten (issue #37).
-            ComponentStopResult? stop = await StopComponentForFileChanges(installedItem, cancellationToken);
-            if (stop is not ComponentStopResult confirmed)
-                return OperationResultModel<EmptyResult>.FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.TIMEOUT));
-            restartAfterUpdate = confirmed.WasRunning;
+            if (!isLocalPack && installedItem.Type == "component" &&
+                id != SharedConstants.ApplicationStoreId && id != SharedConstants.LocalUserItemsId)
+            {
+                stagedComponent = installedItem;
+            }
+            else
+            {
+                var stopped = await StopInstalledItemAsync(installedItem);
+                if (!stopped.Success)
+                    return stopped;
+            }
         }
 
         if (cancellationToken.IsCancellationRequested)
@@ -163,10 +171,9 @@ public partial class StoreHelper
 
         string itemsDirectory = Directories.StoreItemsDirectory;
         string itemFolder = Path.Combine(itemsDirectory, id);
-        bool isLocalPack = !string.IsNullOrEmpty(packFilePath);
 
         // An ordinary local pack validates its metadata before replacing the entire folder.
-        if (firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
+        if (stagedComponent == null && firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
         {
             var createDirResult = StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
             if (createDirResult.ErrorHappens)
@@ -179,7 +186,8 @@ public partial class StoreHelper
 
         if (!isLocalPack)
         {
-            var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall);
+            var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall,
+                stagedComponent is DatabaseStoreItem component ? () => PrepareInstalledDestinationAsync(component) : null);
 
             if (!onlineDownloadResult.Success)
                 return onlineDownloadResult.ToEmptyResult();
@@ -231,6 +239,28 @@ public partial class StoreHelper
         if (restartAfterUpdate)
             await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
         return addResult;
+
+        async Task<OperationResultModel<EmptyResult>> PrepareInstalledDestinationAsync(DatabaseStoreItem component)
+        {
+            var stopped = await StopInstalledItemAsync(component);
+            if (!stopped.Success)
+                return stopped;
+
+            if (cancellationToken.IsCancellationRequested)
+                return OperationResultModel<EmptyResult>.UnSuccessResult();
+
+            return StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
+        }
+
+        async Task<OperationResultModel<EmptyResult>> StopInstalledItemAsync(DatabaseStoreItem installedItem)
+        {
+            // Running executables cannot be overwritten (issue #37).
+            ComponentStopResult? stop = await StopComponentForFileChanges(installedItem, cancellationToken);
+            if (stop is not ComponentStopResult confirmed)
+                return OperationResultModel<EmptyResult>.FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.TIMEOUT));
+            restartAfterUpdate = confirmed.WasRunning;
+            return OperationResultModel<EmptyResult>.SuccessResult();
+        }
     }
 
     private async Task<OperationResultModel<EmptyResult>> PrepareApplicationUpdate(string itemFolder)
@@ -249,7 +279,8 @@ public partial class StoreHelper
     }
 
     private async Task<OperationResultModel<Tuple<string, string, RepoItemModel>>> DownloadItemOnline(
-        string itemId, QueueItemModel qi, StoreFirstInstallStage? firstInstall)
+        string itemId, QueueItemModel qi, StoreFirstInstallStage? firstInstall,
+        Func<Task<OperationResultModel<EmptyResult>>>? prepareInstalledDestination)
     {
         RepoItemModel item;
         string tag;
@@ -265,7 +296,7 @@ public partial class StoreHelper
 
         // Set by ProcessAsync for the whole installation.
         var result = await _onlineItemsInstallationService.DownloadAndInstallItemFromOnlineStore(
-            qi, item, _cancellationTokenSource!, firstInstall);
+            qi, item, _cancellationTokenSource!, firstInstall, prepareInstalledDestination);
 
         if (!result.Success && result.ErrorHappens)
         {

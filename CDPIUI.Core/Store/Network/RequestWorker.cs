@@ -181,13 +181,14 @@ internal sealed class RequestWorker : IDisposable
         string destinationPath,
         ResponseBudget budget,
         Action<long, long, TimeSpan>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<Stream>? openDestination = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(budget.Timeout);
         try
         {
-            await DownloadAsync(url, destinationPath, openDestination: null, progress, token: null, "Bearer",
+            await DownloadAsync(url, destinationPath, openDestination, progress, token: null, "Bearer",
                 useStoreUserAgent: false, HttpCompletionOption.ResponseHeadersRead, deadline.Token, budget.MaxBytes);
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
