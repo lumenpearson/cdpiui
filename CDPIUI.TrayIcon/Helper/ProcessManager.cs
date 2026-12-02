@@ -220,23 +220,31 @@ public class ProcessManager : IProcessService
         await StartProcess();
     }
 
-    public static async Task StopService()
+    public static Task StopService() => RunWinDivertStopAsync(removeRegistration: true, RunWinDivertCommandAsync);
+
+    internal static Task StopNetworkService() => RunWinDivertStopAsync(removeRegistration: false, RunWinDivertCommandAsync);
+
+    internal static async Task RunWinDivertStopAsync(bool removeRegistration, Func<string, Task> runCommand)
+    {
+        await runCommand("stop WinDivert");
+        if (removeRegistration)
+            await runCommand("delete WinDivert");
+    }
+
+    private static async Task RunWinDivertCommandAsync(string command)
     {
         string sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
-        foreach (string command in new[] { "stop WinDivert", "delete WinDivert" })
+        try
         {
-            try
-            {
-                var (exitCode, output) = await ExecuteCommand(sc, command);
-                // 1060: the service does not exist, 1062: it is not running. Other codes were
-                // printed to a console the tray does not have.
-                if (exitCode != 0 && exitCode != 1060 && exitCode != 1062)
-                    Logger.Instance.CreateWarningLog(nameof(ProcessManager), $"sc {command} failed with {exitCode}: {output.Trim()}");
-            }
-            catch (Exception ex)
-            {
-                Logger.Instance.CreateErrorLog(nameof(ProcessManager), $"Cannot run sc {command}: {ex.Message}");
-            }
+            var (exitCode, output) = await ExecuteCommand(sc, command);
+            // 1060: the service does not exist, 1062: it is not running. Other codes were
+            // printed to a console the tray does not have.
+            if (exitCode != 0 && exitCode != 1060 && exitCode != 1062)
+                Logger.Instance.CreateWarningLog(nameof(ProcessManager), $"sc {command} failed with {exitCode}: {output.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateErrorLog(nameof(ProcessManager), $"Cannot run sc {command}: {ex.Message}");
         }
     }
 

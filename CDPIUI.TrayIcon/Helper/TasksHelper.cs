@@ -88,13 +88,17 @@ public class TasksHelper : TasksManageService<ProcessManager>
     // service could be deleted under a running winws2.
     List<string> _serviceUsedComponentsIds = ["CSGIVS036", "CSZTBN012", "CSZTBN062"];
 
+    public Task StopService() => StopServiceAfterComponentsAsync(ProcessManager.StopService);
+
+    internal Task StopNetworkService() => StopServiceAfterComponentsAsync(ProcessManager.StopNetworkService);
+
     // Each stop joins its component's queue before the first await, so it runs after the
     // commands for that component that came first and does not cut into a start or restart.
-    public async Task StopService()
+    private async Task StopServiceAfterComponentsAsync(Func<Task> stopService)
     {
         await Task.WhenAll(_serviceUsedComponentsIds.Select(id =>
             ComponentCommandQueue.Run(id, () => StopTask(id))));
-        await ProcessManager.StopService();
+        await stopService();
     }
 
     // Stops every task in its component's queue, for user and conditional task commands.
