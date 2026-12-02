@@ -220,7 +220,7 @@ internal class APIWorker : IAPIWorker
 
 
         using var requestWorker = new RequestWorker();
-        var response = await requestWorker.GetStringAsync(apiUrl, Token, "token", useStoreUserAgent: true);
+        var response = await requestWorker.GetReleaseJsonAsync(apiUrl, Token, "token", useStoreUserAgent: true);
         Logger.Instance.CreateDebugLog(nameof(APIWorker), version ?? "Version not provided");
         Logger.Instance.CreateDebugLog(nameof(APIWorker), apiUrl);
 

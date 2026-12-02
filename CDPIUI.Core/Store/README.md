@@ -44,6 +44,8 @@ If the GitHub download fails, the client downloads the GitLab archive.
 The repository archive gets these checks:
 
 - The URL must be an absolute HTTPS URL (`RequestWorker.CreateRequest`).
+- The compressed response has a 64 MiB limit. A length header above the limit stops the request before the client creates a temporary archive. The client also counts the bytes in the body before each write.
+- The download has a 120-second deadline from the start of the request. A body read with no data for 60 seconds also stops the download.
 - The archive must be within the limits of `ArchivePaths.EnsureWithinLimits` (see [Archive limits](#archive-limits)).
 - Each entry path must stay in the target folder, and the path must not go through a link (`ArchivePaths.GetDestinationOrThrow`, `EnsureNoReparsePoints`).
 
@@ -208,6 +210,10 @@ The client selects the release asset with these rules:
 1. The asset name is equal to the `filetype` value, or the name ends with the extension of the type (see [Download types](#download-types)).
 2. If `preffered_to_download_file_name` is set, the name contains it.
 3. Exactly one asset must agree. No asset gives `INVALID_URI`. More than one asset gives `TOO_MANY_VARIANTS`.
+
+The release response has an 8 MiB limit and a 100-second deadline from the start of the request.
+The client checks the body size before it decodes JSON. Both the archive and release limits apply when the length header is absent.
+The limits are provisional pending measurements of normal GitHub and GitLab responses on the supported connection paths.
 
 The client sends the release API request with the token (`Secret.GitHubToken` or `Secret.GitLabToken`) when it is set. Without a token the request is anonymous: public repositories work with the lower rate limit of the API, and private repositories return an HTTP error.
 
