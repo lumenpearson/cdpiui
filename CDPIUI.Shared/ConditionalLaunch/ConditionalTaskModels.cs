@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Xml;
 using System.Xml.Serialization;
 
 namespace CDPIUI.Shared.ConditionalLaunch;
@@ -182,18 +183,31 @@ public static class ConditionalTaskFileService
     }
 
     /// <param name="onError">Receives the path and the error of every file that is skipped</param>
-    public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null)
+    public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null) =>
+        LoadDirectory(directoryPath, ConditionalTaskLoadLimits.Default, onError);
+
+    internal static IReadOnlyList<ConditionalTask> LoadDirectory(
+        string directoryPath,
+        ConditionalTaskLoadLimits limits,
+        Action<string, Exception>? onError = null)
     {
-        string[] files;
+        var files = new List<string>();
         try
         {
-            files = Directory.GetFiles(directoryPath, $"*{FileExtension}");
+            foreach (string filePath in Directory.EnumerateFiles(directoryPath, $"*{FileExtension}"))
+            {
+                if (files.Count == limits.Files)
+                    throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
+                        $"Conditional task loading exceeds the limit of {limits.Files} task files."));
+                files.Add(filePath);
+            }
         }
         catch (DirectoryNotFoundException)
         {
             return Array.Empty<ConditionalTask>();
         }
 
+        var budget = new ConditionalTaskLoadBudget(limits);
         var tasks = new List<ConditionalTask>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Sorted, so the same copy of a duplicated task wins on every load.
@@ -201,13 +215,13 @@ public static class ConditionalTaskFileService
         {
             try
             {
-                ConditionalTask task = Load(filePath);
+                ConditionalTask task = Load(filePath, limits, budget);
                 // A copied task file would otherwise run the same task twice.
                 if (!ids.Add(task.Id))
                     throw new InvalidDataException($"Another task file already has the identifier {task.Id}.");
                 tasks.Add(task);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not ConditionalTaskLoadLimitException)
             {
                 // Invalid task files are skipped. The editor reports import errors to the user separately.
                 onError?.Invoke(filePath, ex);
@@ -219,10 +233,27 @@ public static class ConditionalTaskFileService
 
     public static ConditionalTask Load(string filePath)
     {
-        using var stream = File.OpenRead(filePath);
-        if (Serializer.Deserialize(stream) is not ConditionalTask task)
+        var limits = ConditionalTaskLoadLimits.Default;
+        return Load(filePath, limits, new ConditionalTaskLoadBudget(limits));
+    }
+
+    private static ConditionalTask Load(
+        string filePath,
+        ConditionalTaskLoadLimits limits,
+        ConditionalTaskLoadBudget budget)
+    {
+        using var stream = new MemoryStream();
+        budget.ReadFile(filePath, stream);
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = limits.FileBytes,
+        });
+        if (Serializer.Deserialize(reader) is not ConditionalTask task)
             throw new InvalidDataException("The file does not contain a conditional task.");
 
+        budget.CountTask(task);
         Normalize(task);
         Validate(task);
         task.FilePath = Path.GetFullPath(filePath);
