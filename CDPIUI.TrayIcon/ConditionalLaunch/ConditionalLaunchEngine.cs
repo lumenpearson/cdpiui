@@ -109,31 +109,26 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         if (string.IsNullOrWhiteSpace(directory))
             return;
 
-        IReadOnlyList<ConditionalTask> loadedTasks;
         int skippedFiles = 0;
-        try
-        {
-            loadedTasks = ConditionalTaskFileService.LoadDirectory(directory, (path, error) =>
+        ConditionalTaskSnapshotReload.Reload(
+            () => ConditionalTaskFileService.LoadExecutionSnapshot(directory, (path, error) =>
             {
                 skippedFiles++;
                 Logger.Instance.CreateWarningLog(
                     nameof(ConditionalLaunchEngine),
                     $"Skipped conditional task file \"{path}\": {error.Message}");
-            });
-        }
-        catch (Exception ex)
-        {
-            Logger.Instance.CreateErrorLog(
+            }),
+            loadedTasks =>
+            {
+                lock (_sync)
+                {
+                    if (!_disposed)
+                        ApplyLoadedTasks(loadedTasks, skippedFiles);
+                }
+            },
+            error => Logger.Instance.CreateErrorLog(
                 nameof(ConditionalLaunchEngine),
-                $"Cannot load conditional tasks: {ex}");
-            return;
-        }
-
-        lock (_sync)
-        {
-            if (!_disposed)
-                ApplyLoadedTasks(loadedTasks, skippedFiles);
-        }
+                $"Cannot load conditional tasks: {error}"));
     }
 
     // The caller holds _sync.

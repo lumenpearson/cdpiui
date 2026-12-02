@@ -29,4 +29,10 @@ To test a task without a trigger:
 
 Select [Import task from file] or [Export selected task] on the toolbar. Each task is in one `.cdpitask` file.
 
+### Task reload limits
+
+Each task file can use up to 1 MiB. When the tray reloads tasks for execution, it can load up to 256 files, 8 MiB and 4,096 task objects in total. Task objects include tasks, triggers, actions and parameters.
+
+If a reload exceeds a limit, the tray keeps the last accepted tasks and logs the reason. You can still open the task editor and use valid files to reduce the size or number of tasks.
+
 Next: [Triggers and actions](cdpiui://Help/ConditionalLaunch/TriggersAndActions/).
