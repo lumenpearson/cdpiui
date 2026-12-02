@@ -2,8 +2,10 @@ using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.Store.Network.Models;
+using CDPIUI.Shared;
 using CDPIUI.Shared.Logger;
 using CDPIUI.Shared.Models;
 
@@ -11,6 +13,20 @@ namespace CDPIUI.Tests.Core.Store;
 
 public sealed class StorePreparedComponentAssetsTests
 {
+    [Fact]
+    public void InstalledOnlineComponentsAndAddonsSelectPrimaryAssetPreparation()
+    {
+        Assert.True(StoreHelper.ShouldPrepareInstalledPrimaryAssets("ASPEWK002", "addon", isLocalPack: false));
+        Assert.True(StoreHelper.ShouldPrepareInstalledPrimaryAssets("EXAMPLE001", "component", isLocalPack: false));
+
+        Assert.False(StoreHelper.ShouldPrepareInstalledPrimaryAssets("ASPEWK002", "Addon", isLocalPack: false));
+        Assert.False(StoreHelper.ShouldPrepareInstalledPrimaryAssets("ASPEWK002", "addon", isLocalPack: true));
+        Assert.False(StoreHelper.ShouldPrepareInstalledPrimaryAssets("ASPEWK002", null, isLocalPack: false));
+        Assert.False(StoreHelper.ShouldPrepareInstalledPrimaryAssets("EXAMPLE001", "configlist", isLocalPack: false));
+        Assert.False(StoreHelper.ShouldPrepareInstalledPrimaryAssets(SharedConstants.ApplicationStoreId, "component", isLocalPack: false));
+        Assert.False(StoreHelper.ShouldPrepareInstalledPrimaryAssets(SharedConstants.LocalUserItemsId, "addon", isLocalPack: false));
+    }
+
     [Theory]
     [InlineData("abcd", true)]
     [InlineData("abce", false)]

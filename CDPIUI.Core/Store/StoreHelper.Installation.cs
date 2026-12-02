@@ -142,7 +142,7 @@ public partial class StoreHelper
 
         List<Tuple<string, string>> requiredItems = [];
         bool restartAfterUpdate = false;
-        DatabaseStoreItem? stagedComponent = null;
+        DatabaseStoreItem? stagedItem = null;
         CancellationToken cancellationToken = _cancellationToken.GetValueOrDefault();
         if (DatabaseHelper.Instance.IsItemInstalled(id))
         {
@@ -153,10 +153,9 @@ public partial class StoreHelper
 
             DatabaseStoreItem installedItem = DatabaseHelper.Instance.GetItemById(id);
             requiredItems = installedItem.RequiredItemIds;
-            if (!isLocalPack && installedItem.Type == "component" &&
-                id != SharedConstants.ApplicationStoreId && id != SharedConstants.LocalUserItemsId)
+            if (ShouldPrepareInstalledPrimaryAssets(id, installedItem.Type, isLocalPack))
             {
-                stagedComponent = installedItem;
+                stagedItem = installedItem;
             }
             else
             {
@@ -173,7 +172,7 @@ public partial class StoreHelper
         string itemFolder = Path.Combine(itemsDirectory, id);
 
         // An ordinary local pack validates its metadata before replacing the entire folder.
-        if (stagedComponent == null && firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
+        if (stagedItem == null && firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
         {
             var createDirResult = StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
             if (createDirResult.ErrorHappens)
@@ -187,7 +186,7 @@ public partial class StoreHelper
         if (!isLocalPack)
         {
             var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall,
-                stagedComponent is DatabaseStoreItem component ? () => PrepareInstalledDestinationAsync(component) : null);
+                stagedItem is DatabaseStoreItem installed ? () => PrepareInstalledDestinationAsync(installed) : null);
 
             if (!onlineDownloadResult.Success)
                 return onlineDownloadResult.ToEmptyResult();
@@ -240,9 +239,9 @@ public partial class StoreHelper
             await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
         return addResult;
 
-        async Task<OperationResultModel<EmptyResult>> PrepareInstalledDestinationAsync(DatabaseStoreItem component)
+        async Task<OperationResultModel<EmptyResult>> PrepareInstalledDestinationAsync(DatabaseStoreItem installedItem)
         {
-            var stopped = await StopInstalledItemAsync(component);
+            var stopped = await StopInstalledItemAsync(installedItem);
             if (!stopped.Success)
                 return stopped;
 
@@ -262,6 +261,10 @@ public partial class StoreHelper
             return OperationResultModel<EmptyResult>.SuccessResult();
         }
     }
+
+    internal static bool ShouldPrepareInstalledPrimaryAssets(string itemId, string? installedType, bool isLocalPack) =>
+        !isLocalPack && (installedType is "component" or "addon") &&
+        itemId != SharedConstants.ApplicationStoreId && itemId != SharedConstants.LocalUserItemsId;
 
     private async Task<OperationResultModel<EmptyResult>> PrepareApplicationUpdate(string itemFolder)
     {

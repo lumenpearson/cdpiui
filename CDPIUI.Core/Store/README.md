@@ -242,7 +242,8 @@ A size refusal or a timeout stops that asset before extraction, copying or insta
 The existing 60-second read stall check still applies.
 The application update uses its own download workflow. Compatibility measurements are pending for the provisional limits.
 
-For an online update of an installed component, the Store prepares every primary asset and checks its advertised digest before it stops the component or changes its folder.
+For online updates of installed items of type `component` or `addon`, the Store prepares every primary asset and checks its advertised digest before changing the item folder.
+For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing workflows.
 The preparation limits are provisional. One update can prepare up to 32 assets, 512 MiB in total, and take up to 60 minutes for transfers and digest checks.
 The files are applied in their existing order after preparation. Install action downloads retain their existing place in the sequence.
 
