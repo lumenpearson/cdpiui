@@ -1,3 +1,4 @@
+using System.Text;
 using CDPIUI.Shared.ConditionalLaunch;
 
 namespace CDPIUI.Tests.Shared;
@@ -44,6 +45,68 @@ public sealed class ConditionalTaskFileServiceTests : IDisposable
 
         Assert.Equal("Renamed", loaded.Name);
         Assert.Single(Directory.GetFiles(_directory));
+    }
+
+    [Fact]
+    public void TaskSavedAtTheSerializedByteLimitCanBeReloaded()
+    {
+        ConditionalTask task = CreateTask("Проверка & статус");
+        long byteLimit = MeasureSerializedSize(task);
+
+        string path = ConditionalTaskFileService.Save(task, _directory, filePath: null, maximumFileBytes: byteLimit);
+        ConditionalTask loaded = Assert.Single(ConditionalTaskFileService.LoadExecutionSnapshot(
+            _directory, new ConditionalTaskLoadLimits(1, byteLimit, byteLimit, 3)));
+
+        Assert.Equal(byteLimit, new FileInfo(path).Length);
+        Assert.Equal(task.Name, loaded.Name);
+        Assert.Equal(task.Id, loaded.Id);
+    }
+
+    [Fact]
+    public void RejectedSaveKeepsTheOriginalLegacyFile()
+    {
+        AssertRejectedWritePreservesOriginal((task, path, byteLimit) =>
+            ConditionalTaskFileService.Save(task, _directory, path, byteLimit));
+    }
+
+    [Fact]
+    public void RejectedExportKeepsTheOriginalLegacyFile()
+    {
+        AssertRejectedWritePreservesOriginal((task, path, byteLimit) =>
+            ConditionalTaskFileService.Export(task, path, byteLimit));
+    }
+
+    private void AssertRejectedWritePreservesOriginal(Action<ConditionalTask, string, long> write)
+    {
+        ConditionalTask replacement = CreateTask("Проверка & статус после изменения имени");
+        long byteLimit = MeasureSerializedSize(replacement) - 1;
+        string path = Path.Combine(_directory, "legacy.cdpitask");
+        File.WriteAllText(path, $"""
+            <ConditionalTask Version="1" Id="{replacement.Id}">
+              <Name>Пример</Name>
+              <Trigger Type="ProcessStarted" DelaySeconds="5" />
+              <Actions><Action Type="ShowNotification" /></Actions>
+            </ConditionalTask>
+            """, Encoding.Unicode);
+        byte[] original = File.ReadAllBytes(path);
+        var limits = new ConditionalTaskLoadLimits(1, byteLimit, byteLimit, 3);
+        Assert.Equal("Пример", Assert.Single(ConditionalTaskFileService.LoadExecutionSnapshot(_directory, limits)).Name);
+
+        var error = Assert.Throws<ConditionalTaskLoadLimitException>(() => write(replacement, path, byteLimit));
+
+        Assert.Contains("per-file byte limit", error.Message);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(1, ConditionalTaskFileService.Load(path).Version);
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    private long MeasureSerializedSize(ConditionalTask task)
+    {
+        string sizingDirectory = Path.Combine(_directory, "sizing");
+        Directory.CreateDirectory(sizingDirectory);
+        string sizingPath = Path.Combine(sizingDirectory, "sizing.cdpitask");
+        ConditionalTaskFileService.Export(task, sizingPath);
+        return new FileInfo(sizingPath).Length;
     }
 
     [Fact]
