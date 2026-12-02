@@ -172,12 +172,23 @@ public sealed partial class EditConfigWindowWelcomeContentDialog : ContentDialog
     {
         LoadingStackPanel.Visibility = Visibility.Visible;
         SomethingWentWrongStackPanel.Visibility = Visibility.Collapsed;
+        ImportInputLimitMessage.Visibility = Visibility.Collapsed;
         var result = ConfigImportHelper.ImportConfigFromFile((ComponentChooseComboBox.SelectedItem as ViewComponentModel)?.StoreId);
         if (result.Success && result.Result.IsSuccessful)
             CloseWithResult(EditConfigWelcomeWindowResult.ImportConfigFromFile, result.Result.Config);
         else if (result.Success)
         {
-            SomethingWentWrongStackPanel.Visibility = Visibility.Visible;
+            ConfigImportIssue limitIssue = result.Result.Issues.FirstOrDefault(
+                issue => issue.Code == ConfigImportInputLimitException.ErrorCode);
+            if (limitIssue == null)
+            {
+                SomethingWentWrongStackPanel.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ImportInputLimitMessage.Text = ConfigImportIssueText.GetMessage(limitIssue);
+                ImportInputLimitMessage.Visibility = Visibility.Visible;
+            }
         }
         LoadingStackPanel.Visibility = Visibility.Collapsed;
     }
