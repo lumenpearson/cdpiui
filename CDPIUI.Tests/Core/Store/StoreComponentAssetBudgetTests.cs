@@ -1,6 +1,9 @@
 using System.Net;
 using System.Text;
+using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Network;
+using CDPIUI.Core.Store.Queue;
+using CDPIUI.Shared;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Logger;
 
@@ -32,6 +35,47 @@ public sealed class StoreComponentAssetBudgetTests
             Assert.Equal(100d, fixture.Progress.Last());
         else
             Assert.Empty(fixture.Progress);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfiguredProxyPreservesTheAssetLimit(bool withinBudget)
+    {
+        string body = withinBudget ? "abcd" : "abcde";
+        using var fixture = new AssetFixture(body, withinBudget ? body.Length : null, Budget, viaProxy: true);
+
+        Assert.Equal(withinBudget, await fixture.DownloadAsync(withinBudget ? FourByteDigest : null));
+
+        Uri requestUri = Assert.IsType<Uri>(fixture.Handler.RequestUri);
+        Assert.Equal("https", requestUri.Scheme);
+        Assert.Equal("proxy.example.invalid", requestUri.Host);
+        Assert.Equal("/v1/fetch", requestUri.AbsolutePath);
+        Assert.StartsWith("?u=", requestUri.Query);
+        string encodedSource = Uri.UnescapeDataString(requestUri.Query[3..]);
+        string paddedSource = encodedSource.PadRight((encodedSource.Length + 3) / 4 * 4, '=');
+        Assert.Equal(SourceUrl, Encoding.UTF8.GetString(Convert.FromBase64String(paddedSource)));
+        Assert.Equal("fixture-proxy-key", fixture.Handler.ProxyKey);
+        Assert.False(fixture.Handler.HasAuthorization);
+        Assert.Equal(withinBudget ? "abcd" : "installed version", File.ReadAllText(fixture.InstalledFile));
+        Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+        if (withinBudget)
+            Assert.Equal(100d, fixture.Progress.Last());
+        else
+            Assert.Empty(fixture.Progress);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QueueOperationSelectsTheComponentProfile(bool applicationUpdate)
+    {
+        string itemId = applicationUpdate ? SharedConstants.ApplicationStoreId : "fixture-component";
+        var item = new QueueItemModel(itemId, "fixture-operation");
+
+        RequestWorker.ResponseBudget? budget = OnlineItemsInstallationService.GetComponentAssetBudget(item);
+
+        Assert.Equal(!applicationUpdate, budget.HasValue);
     }
 
     [Theory]
@@ -135,7 +179,8 @@ public sealed class StoreComponentAssetBudgetTests
         private readonly string _installDirectory;
 
         internal AssetFixture(string text, int? declaredLength, RequestWorker.ResponseBudget? budget,
-            CancellationToken cancellationToken = default, TaskCompletionSource? bodyWaiting = null)
+            CancellationToken cancellationToken = default, TaskCompletionSource? bodyWaiting = null,
+            bool viaProxy = false)
         {
             _installDirectory = _root.CreateSubdirectory("installed").FullName;
             StagingDirectory = _root.CreateSubdirectory("staging").FullName;
@@ -145,8 +190,11 @@ public sealed class StoreComponentAssetBudgetTests
             Body = new AssetBody(Encoding.UTF8.GetBytes(text), bodyWaiting);
             var content = new StreamContent(Body);
             content.Headers.ContentLength = declaredLength;
-            _client = new HttpClient(new AssetHandler(content));
-            Request = new RequestWorker(_client, useStoreProxy: false);
+            Handler = new AssetHandler(content);
+            _client = new HttpClient(Handler);
+            Request = viaProxy
+                ? new RequestWorker(_client, proxyUrl: "https://proxy.example.invalid", proxyKey: "fixture-proxy-key")
+                : new RequestWorker(_client, useStoreProxy: false);
             var logger = new LoggerBase(actualPath: null, LogSelevirity.WARN);
             Worker = new DownloadWorker("component-asset", cancellationToken, StagingDirectory, Request, logger, budget);
             Worker.StageChanged += change => Stages.Add(change.Item2);
@@ -154,6 +202,7 @@ public sealed class StoreComponentAssetBudgetTests
         }
 
         internal AssetBody Body { get; }
+        internal AssetHandler Handler { get; }
         internal RequestWorker Request { get; }
         internal DownloadWorker Worker { get; }
         internal string InstalledFile { get; }
@@ -175,9 +224,18 @@ public sealed class StoreComponentAssetBudgetTests
 
     private sealed class AssetHandler(HttpContent content) : HttpMessageHandler
     {
+        internal Uri? RequestUri { get; private set; }
+        internal string? ProxyKey { get; private set; }
+        internal bool HasAuthorization { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestUri = request.RequestUri;
+            ProxyKey = request.Headers.TryGetValues("X-Key", out var keys) ? keys.Single() : null;
+            HasAuthorization = request.Headers.Authorization is not null;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        }
     }
 
     private sealed class AssetBody(byte[] content, TaskCompletionSource? bodyWaiting) : MemoryStream(content)

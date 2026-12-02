@@ -307,12 +307,12 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
         DeleteDownloadWorker();
 
         // Install action downloads use the same operation worker as the item's primary assets.
-        RequestWorker.ResponseBudget? budget = item.ItemId == SharedConstants.ApplicationStoreId
-            ? null
-            : ComponentAssetBudget;
-        DownloadWorker = new(item.OperationId, cancellationTokenSource.Token, downloadClient, budget);
+        DownloadWorker = new(item.OperationId, cancellationTokenSource.Token, downloadClient, GetComponentAssetBudget(item));
         ConnectHandlersToDownloadWorker();
     }
+
+    internal static RequestWorker.ResponseBudget? GetComponentAssetBudget(QueueItemModel item) =>
+        item.ItemId == SharedConstants.ApplicationStoreId ? null : ComponentAssetBudget;
 
     private void DeleteDownloadWorker()
     {
