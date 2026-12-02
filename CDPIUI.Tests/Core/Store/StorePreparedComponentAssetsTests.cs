@@ -78,6 +78,40 @@ public sealed class StorePreparedComponentAssetsTests
         }
     }
 
+    [Fact]
+    public async Task CancellationDuringPreparedCopyFinishesTheInstalledFile()
+    {
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-prepared-copy-tests-");
+        try
+        {
+            string destination = Path.Combine(scratch.FullName, "component.txt");
+            File.WriteAllText(destination, "old version");
+            using var cancellation = new CancellationTokenSource();
+            using var prepared = new CopyThatCancels(cancellation);
+            var copiedFiles = new List<string>();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                DownloadWorker.CopyPreparedFileAsync(prepared, destination, copiedFiles, cancellation.Token));
+
+            Assert.Equal("new version", File.ReadAllText(destination));
+            Assert.Equal(destination, Assert.Single(copiedFiles));
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    private sealed class CopyThatCancels(CancellationTokenSource cancellation) : MemoryStream
+    {
+        public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+        {
+            await destination.WriteAsync("new "u8.ToArray(), cancellationToken);
+            cancellation.Cancel();
+            await destination.WriteAsync("version"u8.ToArray(), cancellationToken);
+        }
+    }
+
     private static DownloadLinkModel Asset(string name, string digest, string type = "raw") => new()
     {
         link = $"https://example.invalid/{name}",

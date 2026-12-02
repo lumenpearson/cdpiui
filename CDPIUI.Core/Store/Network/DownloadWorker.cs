@@ -253,9 +253,7 @@ internal class DownloadWorker : IDisposable
             else
             {
                 string copiedPath = GetDownloadDestination(destinationPath, url, executableFileName, filetype, filename);
-                using var output = new FileStream(copiedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                _extractedFiles.Add(copiedPath);
-                await prepared.CopyToAsync(output, _cancellationToken);
+                await CopyPreparedFileAsync(prepared, copiedPath, _extractedFiles, _cancellationToken);
             }
 
             if (IsInstallerFiletype(filetype))
@@ -285,6 +283,20 @@ internal class DownloadWorker : IDisposable
             CleanUp(tempDestination, _extractedFiles, removeOutputs: removeAfterAction || (!success && IsInstallerFiletype(filetype)));
         }
         return success;
+    }
+
+    internal static async Task CopyPreparedFileAsync(
+        Stream prepared, string destination, List<string> copiedFiles, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            copiedFiles.Add(destination);
+            // Finish writing the destination once it has been opened.
+            await prepared.CopyToAsync(output, CancellationToken.None);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     /// <summary>
