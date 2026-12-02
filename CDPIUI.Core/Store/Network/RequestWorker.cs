@@ -51,17 +51,110 @@ internal sealed class RequestWorker : IDisposable
         return await client.SendAsync(request, completionOption, cancellationToken);
     }
 
-    public async Task<string> GetStringAsync(
+    internal readonly record struct ResponseBudget(int MaxBytes, TimeSpan Timeout);
+
+    private static readonly ResponseBudget RepositoryArchiveBudget = new(64 * 1024 * 1024, TimeSpan.FromMinutes(2));
+    private static readonly ResponseBudget ReleaseJsonBudget = new(8 * 1024 * 1024, TimeSpan.FromSeconds(100));
+    private static readonly TimeSpan ReadStallTimeout = TimeSpan.FromSeconds(60);
+
+    // Check UTF-32 before UTF-16 because the LE preambles share their first two bytes.
+    private static readonly Encoding[] ReleaseBomEncodings = [Encoding.UTF32, Encoding.Unicode, Encoding.BigEndianUnicode];
+
+    public async Task<string> GetReleaseJsonAsync(
         string url,
         string? token = null,
         string authenticationScheme = "Bearer",
         bool useStoreUserAgent = false,
+        ResponseBudget? budget = null,
         CancellationToken cancellationToken = default)
     {
-        using var response = await GetAsync(url, token, authenticationScheme, useStoreUserAgent,
-            completionOption: HttpCompletionOption.ResponseContentRead, cancellationToken: cancellationToken);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync(cancellationToken);
+        ResponseBudget limits = budget ?? ReleaseJsonBudget;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(limits.Timeout);
+        try
+        {
+            using var response = await GetAsync(url, token, authenticationScheme, useStoreUserAgent,
+                completionOption: HttpCompletionOption.ResponseHeadersRead, cancellationToken: deadline.Token);
+            response.EnsureSuccessStatusCode();
+
+            ReadOnlyMemory<byte> body = await ReadReleaseBodyAsync(response.Content, limits.MaxBytes, deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            string json = DecodeReleaseBody(body.Span, response.Content.Headers.ContentType?.CharSet);
+            deadline.Token.ThrowIfCancellationRequested();
+            return json;
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The Store release response exceeded its download deadline.", ex);
+        }
+    }
+
+    private static async Task<ReadOnlyMemory<byte>> ReadReleaseBodyAsync(
+        HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        if (content.Headers.ContentLength > maxBytes)
+            throw ResponseTooLarge(maxBytes);
+
+        using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var bytes = new byte[Math.Min(maxBytes, 4096)];
+        int length = 0;
+        while (length < maxBytes)
+        {
+            if (length == bytes.Length)
+                Array.Resize(ref bytes, (int)Math.Min((long)bytes.Length * 2, maxBytes));
+
+            int read = await ReadBodyChunkAsync(stream, bytes.AsMemory(length), stall, cancellationToken);
+            if (read == 0)
+                return bytes.AsMemory(0, length);
+            length += read;
+        }
+
+        // At the limit one additional read distinguishes EOF from an oversized body.
+        var probe = new byte[1];
+        if (await ReadBodyChunkAsync(stream, probe, stall, cancellationToken) != 0)
+            throw ResponseTooLarge(maxBytes);
+
+        return bytes.AsMemory(0, length);
+    }
+
+    private static string DecodeReleaseBody(ReadOnlySpan<byte> body, string? charset)
+    {
+        if (body.IsEmpty)
+            return string.Empty;
+
+        // Match HttpContent.ReadAsStringAsync: a declared charset takes precedence over a BOM.
+        Encoding encoding = Encoding.UTF8;
+        if (charset is not null)
+        {
+            if (charset.Length > 2 && charset[0] == '"' && charset[^1] == '"')
+                charset = charset[1..^1];
+            try
+            {
+                encoding = Encoding.GetEncoding(charset);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new InvalidOperationException("The Store response specifies an invalid character encoding.", ex);
+            }
+        }
+        else
+        {
+            foreach (Encoding candidate in ReleaseBomEncodings)
+            {
+                if (body.StartsWith(candidate.Preamble))
+                {
+                    encoding = candidate;
+                    break;
+                }
+            }
+        }
+
+        ReadOnlySpan<byte> preamble = encoding.Preamble;
+        if (body.StartsWith(preamble))
+            body = body[preamble.Length..];
+
+        return encoding.GetString(body);
     }
 
     public Task DownloadFileAsync(
@@ -77,15 +170,28 @@ internal sealed class RequestWorker : IDisposable
             useStoreUserAgent, completionOption, cancellationToken);
 
     // The caller owns the stream returned by the factory.
-    internal Task DownloadToStreamAsync(
+    internal async Task DownloadRepositoryArchiveAsync(
         string url,
         string destinationPath,
         Func<Stream> openDestination,
         string? token,
         bool useStoreUserAgent,
-        HttpCompletionOption completionOption) =>
-        DownloadAsync(url, destinationPath, openDestination, progress: null, token, "Bearer",
-            useStoreUserAgent, completionOption, CancellationToken.None);
+        ResponseBudget? budget = null,
+        CancellationToken cancellationToken = default)
+    {
+        ResponseBudget limits = budget ?? RepositoryArchiveBudget;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(limits.Timeout);
+        try
+        {
+            await DownloadAsync(url, destinationPath, openDestination, progress: null, token, "Bearer",
+                useStoreUserAgent, HttpCompletionOption.ResponseHeadersRead, deadline.Token, limits.MaxBytes);
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The Store repository archive exceeded its download deadline.", ex);
+        }
+    }
 
     private async Task DownloadAsync(
         string url,
@@ -96,13 +202,16 @@ internal sealed class RequestWorker : IDisposable
         string authenticationScheme,
         bool useStoreUserAgent,
         HttpCompletionOption completionOption,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long maxBytes = long.MaxValue)
     {
         using var response = await GetAsync(url, token, authenticationScheme, useStoreUserAgent,
             completionOption: completionOption, cancellationToken: cancellationToken);
         response.EnsureSuccessStatusCode();
 
         long totalBytes = response.Content.Headers.ContentLength ?? -1L;
+        if (totalBytes > maxBytes)
+            throw ResponseTooLarge(maxBytes);
         EnsureFreeSpace(destinationPath, totalBytes);
         using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
@@ -115,23 +224,16 @@ internal sealed class RequestWorker : IDisposable
         var stopwatch = Stopwatch.StartNew();
         var lastUpdate = stopwatch.Elapsed;
 
-        // HttpClient.Timeout ends with the response headers: a connection that stops sending
-        // the body would wait forever, so every read gets its own deadline.
-        using var stallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         while (true)
         {
-            stallCts.CancelAfter(ReadStallTimeout);
-            int read;
-            try
-            {
-                read = await contentStream.ReadAsync(buffer.AsMemory(0, buffer.Length), stallCts.Token);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                throw new TimeoutException($"The download stopped: no data for {ReadStallTimeout.TotalSeconds} seconds.");
-            }
+            long remaining = maxBytes - totalRead;
+            int readSize = remaining < buffer.Length ? (int)remaining + 1 : buffer.Length;
+            int read = await ReadBodyChunkAsync(contentStream, buffer.AsMemory(0, readSize), stall, cancellationToken);
             if (read == 0)
                 break;
+            if (read > remaining)
+                throw ResponseTooLarge(maxBytes);
 
             await fileStream.WriteAsync(buffer, 0, read, cancellationToken);
             totalRead += read;
@@ -143,9 +245,32 @@ internal sealed class RequestWorker : IDisposable
                 lastUpdate = now;
             }
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private static readonly TimeSpan ReadStallTimeout = TimeSpan.FromSeconds(60);
+    private static async ValueTask<int> ReadBodyChunkAsync(
+        Stream source, Memory<byte> buffer, CancellationTokenSource stall, CancellationToken cancellationToken)
+    {
+        // With ResponseHeadersRead, the HttpClient timeout ends at the response headers.
+        stall.CancelAfter(ReadStallTimeout);
+        try
+        {
+            return await source.ReadAsync(buffer, stall.Token);
+        }
+        catch (OperationCanceledException ex) when (stall.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The download stopped: no data for {ReadStallTimeout.TotalSeconds} seconds.", ex);
+        }
+        finally
+        {
+            // The interval only covers the read. Keep the timer for the next chunk.
+            stall.CancelAfter(Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private static HttpRequestException ResponseTooLarge(long maxBytes) =>
+        new(HttpRequestError.ConfigurationLimitExceeded, $"The Store response body exceeds its {maxBytes}-byte limit.");
 
     private static void EnsureFreeSpace(string destinationPath, long requiredBytes)
     {
