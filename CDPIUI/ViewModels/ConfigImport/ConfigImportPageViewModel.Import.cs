@@ -75,9 +75,44 @@ public sealed partial class ConfigImportPageViewModel
         Results.Clear();
         MissingFiles.Clear();
 
-        await Task.Run(() => ImportWork(filePaths));
-        if (_isUnloaded)
+        List<ConfigImportTarget> targets = [.. Components.Select(ConfigImportTargetFactory.Create)];
+        List<ConfigImportPreviewResult> analyzed;
+        try
+        {
+            analyzed = await Task.Run(() => ImportWork(filePaths, targets));
+        }
+        catch (ConfigImportInputLimitException exception)
+        {
+            Logger.Instance.CreateWarningLog(LogSource, $"{exception.Message} {exception.InputPath}");
+            if (!_isUnloaded)
+            {
+                IsLoading = false;
+                NextButtonText = _localizer.GetLocalizedString("ConfigImportNextButton");
+                GoToStep(ConfigImportStep.Selection);
+                SetNextEnabled(Components.Count > 0);
+                if (_view.IsViewLoaded)
+                {
+                    string message = ConfigImportIssueText.GetMessage(ConfigImportInputLimitException.ErrorCode, exception.Message);
+                    await _view.ShowErrorAsync($"{message}\n{Path.GetFileName(exception.InputPath)}");
+                }
+            }
             return false;
+        }
+
+        if (_isUnloaded)
+        {
+            DisposePreviewPackages(analyzed);
+            return false;
+        }
+
+        foreach (ConfigImportPreviewResult item in analyzed)
+        {
+            Results.Add(new ConfigImportPresetViewModel(
+                item.Result,
+                Components,
+                GetInitialComponent(item.Result.Target.ComponentId),
+                item.TargetWasDetected));
+        }
 
         await PrepareSharedComponentsAsync();
         if (_isUnloaded)
@@ -95,44 +130,41 @@ public sealed partial class ConfigImportPageViewModel
         return true;
     }
 
-    private async Task ImportWork(string[] filePaths)
+    private List<ConfigImportPreviewResult> ImportWork(string[] filePaths, IReadOnlyList<ConfigImportTarget> targets)
     {
-        List<ConfigImportTarget> targets = [.. Components.Select(ConfigImportTargetFactory.Create)];
-        for (int index = 0; index < filePaths.Length; index++)
+        var preview = new ConfigImportPreview();
+        var analyzed = new List<ConfigImportPreviewResult>();
+        try
         {
-
-            string text = string.Format(
-                _localizer.GetLocalizedString("ConfigImportProgressCounter"),
-                index + 1,
-                filePaths.Length,
-                Path.GetFileName(filePaths[index]));
-
-            _dispatcherQueue.TryEnqueue(() =>
+            for (int index = 0; index < filePaths.Length; index++)
             {
-                if (!_isUnloaded)
-                    LoadingStateText = text;
-            });
+                string text = string.Format(
+                    _localizer.GetLocalizedString("ConfigImportProgressCounter"),
+                    index + 1,
+                    filePaths.Length,
+                    Path.GetFileName(filePaths[index]));
 
-            AnalyzedConfigImport analyzed = await Task.Run(() =>
-                _fileAnalyzer.Analyze(Path.GetFullPath(filePaths[index]), targets, _requestedTargetId));
-            DatabaseStoreItem initialComponent = GetInitialComponent(analyzed.Result.Target.ComponentId);
-
-            bool queued = _dispatcherQueue.TryEnqueue(() =>
-            {
-                if (_isUnloaded)
+                _dispatcherQueue.TryEnqueue(() =>
                 {
-                    analyzed.Result.SharedPackage?.Dispose();
-                    return;
-                }
-                Results.Add(new ConfigImportPresetViewModel(
-                analyzed.Result,
-                Components,
-                initialComponent,
-                analyzed.TargetWasDetected));
-            });
-            if (!queued)
-                analyzed.Result.SharedPackage?.Dispose();
+                    if (!_isUnloaded)
+                        LoadingStateText = text;
+                });
+
+                analyzed.Add(preview.Analyze(Path.GetFullPath(filePaths[index]), targets, _requestedTargetId));
+            }
+            return analyzed;
         }
+        catch
+        {
+            DisposePreviewPackages(analyzed);
+            throw;
+        }
+    }
+
+    private static void DisposePreviewPackages(IEnumerable<ConfigImportPreviewResult> analyzed)
+    {
+        foreach (ConfigImportPreviewResult item in analyzed)
+            item.Result.SharedPackage?.Dispose();
     }
 
     private async Task PrepareSharedComponentsAsync()

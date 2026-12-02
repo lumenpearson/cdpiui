@@ -14,7 +14,9 @@ public static class BatchFileEncoding
 
     public static string Decode(byte[] bytes) => Detect(bytes).GetString(bytes).TrimStart('\uFEFF');
 
-    public static Encoding Detect(byte[] bytes)
+    public static Encoding Detect(byte[] bytes) => Detect(bytes.AsSpan());
+
+    public static Encoding Detect(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             return new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
@@ -25,7 +27,7 @@ public static class BatchFileEncoding
 
         try
         {
-            _ = new UTF8Encoding(false, true).GetString(bytes);
+            _ = new UTF8Encoding(false, true).GetCharCount(bytes);
             return new UTF8Encoding(false);
         }
         catch (DecoderFallbackException)

@@ -14,13 +14,32 @@ namespace CDPIUI.AddOns.ConfigImport;
 public sealed class ConfigImportService
 {
     public const string CurrentVersionPlaceholder = "%CURRENT%";
+    private static readonly ConfigImportTarget EmptyTarget = new(string.Empty, string.Empty, string.Empty, null);
 
     public ConfigImportResult Import(string filePath, ConfigImportTarget? target = null, string requestedTarget = "")
+    {
+        var input = new ConfigImportInputReader(ConfigImportInputLimits.Default);
+        try
+        {
+            return Import(filePath, target, requestedTarget, input);
+        }
+        catch (ConfigImportInputLimitException exception)
+        {
+            return CreateResult(target ?? EmptyTarget, TryGetFullPath(filePath) ?? filePath, null,
+                [new(ConfigImportIssueSeverity.Error, ConfigImportInputLimitException.ErrorCode, exception.Message, exception.InputPath)]);
+        }
+    }
+
+    internal static ConfigImportResult Import(
+        string filePath,
+        ConfigImportTarget? target,
+        string requestedTarget,
+        ConfigImportInputReader input)
     {
         if (ConfigShare.ConfigShareService.IsSupported(filePath))
             return ConfigSharePackageImporter.Import(filePath, target);
 
-        target ??= GetConfigImportTarget(filePath, requestedTarget);
+        target ??= GetConfigImportTarget(filePath, requestedTarget, input);
 
         string fullPath = TryGetFullPath(filePath) ?? filePath;
         if (!ValidateRequest(fullPath, target, out ConfigImportResult? invalidResult))
@@ -28,9 +47,9 @@ public sealed class ConfigImportService
 
         string executable = ConfigImportExecutables.Normalize(target.Executable);
         if (ConfigImportExecutables.IsZapret(executable))
-            return ZapretTargetImporter.Import(fullPath, target, executable);
+            return ZapretTargetImporter.Import(fullPath, target, executable, input);
 
-        return GenericCommandImporter.Import(fullPath, target, executable);
+        return GenericCommandImporter.Import(fullPath, target, executable, input);
     }
 
     public ConfigImportResult Retarget(ConfigImportResult result, ConfigImportTarget target)
@@ -157,7 +176,7 @@ public sealed class ConfigImportService
     public IReadOnlyList<ConfigImportTarget> FindMatchingTargets(
         string filePath,
         IEnumerable<ConfigImportTarget> targets) =>
-        ConfigImportTargetMatcher.FindMatchingTargets(filePath, targets);
+        ConfigImportTargetMatcher.FindMatchingTargets(filePath, targets, new ConfigImportInputReader(ConfigImportInputLimits.Default));
 
     internal static bool TryParseSet(string line, out string name, out string value) =>
         GenericBatchSyntax.TryParseSet(line, out name, out value);
@@ -210,20 +229,25 @@ public sealed class ConfigImportService
             GeneratedFiles = [],
         };
 
-    private ConfigImportTarget GetConfigImportTarget(string filePath, string requestedTarget)
+    private static ConfigImportTarget GetConfigImportTarget(
+        string filePath,
+        string requestedTarget,
+        ConfigImportInputReader input)
     {
         var components = DatabaseHelper.Instance.GetItemsByType("component");
         // A component without an executable cannot run an imported config, as in the target list.
         List<ConfigImportTarget> targets = [.. components.Where(item => !string.IsNullOrWhiteSpace(item.Executable)).Select(ConfigImportTargets.Create)];
 
-        var matches = FindMatchingTargets(filePath, targets);
-        return matches.FirstOrDefault()
-            ?? FindRequestedTarget(targets, requestedTarget)
-            ?? targets.FirstOrDefault()
-            ?? new ConfigImportTarget(string.Empty, string.Empty, string.Empty, null);
+        return SelectTarget(targets, ConfigImportTargetMatcher.FindMatchingTargets(filePath, targets, input), requestedTarget);
     }
 
-    private static ConfigImportTarget? FindRequestedTarget(IReadOnlyList<ConfigImportTarget> targets, string requestedTarget) =>
-        targets.FirstOrDefault(target =>
-            string.Equals(target.ComponentId, requestedTarget, StringComparison.OrdinalIgnoreCase));
+    internal static ConfigImportTarget SelectTarget(
+        IReadOnlyList<ConfigImportTarget> targets,
+        IReadOnlyList<ConfigImportTarget> matches,
+        string requestedTarget) =>
+        matches.FirstOrDefault()
+            ?? targets.FirstOrDefault(target =>
+                string.Equals(target.ComponentId, requestedTarget, StringComparison.OrdinalIgnoreCase))
+            ?? targets.FirstOrDefault()
+            ?? EmptyTarget;
 }

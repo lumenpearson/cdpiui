@@ -5,7 +5,7 @@ namespace CDPIUI.AddOns.ConfigImport.Generic;
 /// <summary>
 /// Collects the issues and the files of one generic command-file import and builds its result.
 /// </summary>
-internal sealed class GenericImportContext(ConfigImportTarget target, string sourcePath)
+internal sealed class GenericImportContext(ConfigImportTarget target, string sourcePath, ConfigImportInputReader input)
 {
     private readonly List<ConfigImportIssue> _issues = [];
     private readonly List<string> _sourceFiles = [];
@@ -16,6 +16,7 @@ internal sealed class GenericImportContext(ConfigImportTarget target, string sou
     private readonly HashSet<string> _missingReferencedFileSet = new(StringComparer.OrdinalIgnoreCase);
 
     public ConfigImportTarget Target { get; } = target;
+    public ConfigImportInputReader Input { get; } = input;
 
     public void AddError(string code, string message, string? path, int? line = null) =>
         _issues.Add(new(ConfigImportIssueSeverity.Error, code, message, path, line));

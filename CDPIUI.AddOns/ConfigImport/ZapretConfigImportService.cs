@@ -16,7 +16,25 @@ public sealed class ZapretConfigImportService
         ZapretConfigImportOptions? options = null)
     {
         options ??= new ZapretConfigImportOptions();
-        var context = new ZapretImportContext(options);
+        var input = new ConfigImportInputReader(ConfigImportInputLimits.Default);
+        try
+        {
+            return Import(filePath, options, input);
+        }
+        catch (ConfigImportInputLimitException exception)
+        {
+            var rejected = new ZapretImportContext(options, input);
+            rejected.AddError(ConfigImportInputLimitException.ErrorCode, exception.Message, exception.InputPath);
+            return rejected.CreateResult();
+        }
+    }
+
+    internal ZapretConfigImportResult Import(
+        string filePath,
+        ZapretConfigImportOptions options,
+        ConfigImportInputReader input)
+    {
+        var context = new ZapretImportContext(options, input);
 
         try
         {
@@ -57,7 +75,7 @@ public sealed class ZapretConfigImportService
                 payload.Generation,
                 payload.Variables.Values);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not ConfigImportInputLimitException)
         {
             context.AddError("IMPORT_FAILED", exception.Message, filePath);
             return context.CreateResult();

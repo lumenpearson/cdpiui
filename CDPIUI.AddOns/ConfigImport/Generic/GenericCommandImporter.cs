@@ -14,9 +14,10 @@ internal static class GenericCommandImporter
     public static ConfigImportResult Import(
         string filePath,
         ConfigImportTarget target,
-        string executable)
+        string executable,
+        ConfigImportInputReader input)
     {
-        var context = new GenericImportContext(target, filePath);
+        var context = new GenericImportContext(target, filePath, input);
         try
         {
             string extension = Path.GetExtension(filePath);
@@ -45,7 +46,7 @@ internal static class GenericCommandImporter
 
             return context.CreateResult(config);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not ConfigImportInputLimitException)
         {
             context.AddError("IMPORT_FAILED", exception.Message, filePath);
             return context.CreateResult();
@@ -58,7 +59,7 @@ internal static class GenericCommandImporter
         GenericImportContext context)
     {
         context.AddSourceFile(filePath);
-        IReadOnlyList<BatchLogicalLine> lines = BatchLogicalLineReader.Read(filePath);
+        IReadOnlyList<BatchLogicalLine> lines = BatchLogicalLineReader.Read(context.Input.ReadText(filePath));
         List<(string Arguments, int LineNumber, Dictionary<string, GenericBatchVariable> Variables)> launches =
             CollectLaunches(lines, filePath, executable);
 
@@ -85,7 +86,7 @@ internal static class GenericCommandImporter
         if (TryResolveTextInclude(arguments, filePath, selected.Variables, out string includePath))
         {
             context.AddSourceFile(includePath);
-            arguments = ReadTextArguments(includePath, executable, selected.Variables);
+            arguments = ReadTextArguments(context.Input.ReadText(includePath), includePath, executable, selected.Variables);
             argumentsSourcePath = includePath;
         }
 
@@ -148,7 +149,9 @@ internal static class GenericCommandImporter
         GenericImportContext context)
     {
         context.AddSourceFile(filePath);
+        string text = context.Input.ReadText(filePath);
         string arguments = ReadTextArguments(
+            text,
             filePath,
             executable,
             GenericVariableTable.Create());
@@ -164,7 +167,7 @@ internal static class GenericCommandImporter
             GenericVariableTable.Create(),
             context);
         return GenericConfigItemFactory.Create(
-            ReadTextConfigName(filePath) ?? Path.GetFileNameWithoutExtension(filePath),
+            ReadTextConfigName(text) ?? Path.GetFileNameWithoutExtension(filePath),
             arguments,
             GenericVariableTable.Create(),
             context.Target);
@@ -173,10 +176,11 @@ internal static class GenericCommandImporter
     private static ConfigItem? ImportJson(string filePath, GenericImportContext context)
     {
         context.AddSourceFile(filePath);
-        ConfigItem? config = JSONConvertor.LoadJson<ConfigItem>(filePath);
+        string json = context.Input.ReadText(filePath);
+        ConfigItem? config = JSONConvertor.DeserializeObject<ConfigItem>(json);
         if (config == null || string.IsNullOrWhiteSpace(config.startup_string))
         {
-            OldConfigItem? oldConfig = JSONConvertor.LoadJson<OldConfigItem>(filePath);
+            OldConfigItem? oldConfig = JSONConvertor.DeserializeObject<OldConfigItem>(json);
             if (string.IsNullOrWhiteSpace(oldConfig?.custom_parameters))
             {
                 context.AddError("JSON_CONFIG_INVALID", "The JSON file is not a supported Config.", filePath);
@@ -199,11 +203,12 @@ internal static class GenericCommandImporter
     }
 
     private static string ReadTextArguments(
+        string text,
         string filePath,
         string executable,
         IReadOnlyDictionary<string, GenericBatchVariable> variables)
     {
-        IReadOnlyList<BatchLogicalLine> lines = BatchLogicalLineReader.Read(filePath);
+        IReadOnlyList<BatchLogicalLine> lines = BatchLogicalLineReader.Read(text);
         var content = new StringBuilder();
         foreach (BatchLogicalLine line in lines)
         {
@@ -221,9 +226,10 @@ internal static class GenericCommandImporter
         return content.ToString();
     }
 
-    private static string? ReadTextConfigName(string filePath)
+    private static string? ReadTextConfigName(string text)
     {
-        foreach (string line in File.ReadLines(filePath))
+        using var reader = new StringReader(text);
+        while (reader.ReadLine() is { } line)
         {
             Match match = GenericBatchSyntax.ConfigNameRegex().Match(line);
             if (match.Success)
