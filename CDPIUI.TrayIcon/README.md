@@ -175,6 +175,10 @@ Component start and stop notifications show only if `NOTIFICATIONS/procState` is
 3. For an `.msi` package, the copy must have an Authenticode signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.HasPinnedSignature`). The release workflow signs `Setup.msi` with the catalog certificate. This certificate is self-signed. Thus the tray accepts a chain to an untrusted root, but it does not accept a changed file or another signer. Then the tray runs `msiexec.exe /i "<copy>" /qn+`, closes the GUI and exits.
 4. For a ZIP package, the tray checks the limits of `ArchivePaths` (number of entries, total size, compression ratio) and rejects links. Then it extracts the package and verifies the `catalog.cat` of each layer with `CatalogVerifier` and `Secret.TrustedCertificates`. Then it runs `Update.exe --directory-to-zip "<copy>" --destination-directory "<tray directory>"`.
 
+The tray reserves the installed updater and its pending replacement for application maintenance.
+Component starts, help capture and GoodCheck use the component policy.
+In an MSI installation the tray also checks the configured GoodCheck child programs before approval.
+
 ## Elevated start of a program
 
 The tray starts components (`ConPTYHelper`), the `--help` capture and GoodCheck with administrator rights. The GUI sends the path and the arguments. Before each start, the tray does these checks:
@@ -197,7 +201,7 @@ GoodCheck starts the components itself: the program from the `ZapretFolder`, `Go
 
 `ExecutableLease` (the locks, the fingerprint and the write targets) and `ExecutableApprovals` (the approval file and the Store item folder) are in `CDPIUI.Shared/Security`, so `CDPIUI.Tests` can test them. `ExecutableTrust` in the tray decides and asks the user.
 
-A portable copy only does the argument check of step 3 (the file writing options), because the user can change the tray itself.
+A portable copy checks the role of the selected program and the file writing options from step 3. The user can change the portable tray itself.
 
 A limit that the tray cannot close: a process started by the component (`ChildProcessJob` keeps it) can run after the component exits and its files are released.
 

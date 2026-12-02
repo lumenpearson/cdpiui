@@ -148,8 +148,8 @@ class Programm
     /// </summary>
     private static void FinishUpdate(string[] args)
     {
-        string updateFilePath = Path.Combine(Utils.GetDataDirectory(), "Update.exe");
-        string newUpdateFilePath = Path.Combine(Utils.GetDataDirectory(), "_Update.exe");
+        string updateFilePath = Path.Combine(Utils.GetDataDirectory(), ApplicationUpdateLaunchPolicy.UpdaterFileName);
+        string newUpdateFilePath = Path.Combine(Utils.GetDataDirectory(), ApplicationUpdateLaunchPolicy.PendingUpdaterFileName);
         try
         {
             if (File.Exists(newUpdateFilePath))

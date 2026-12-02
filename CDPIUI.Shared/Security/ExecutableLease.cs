@@ -104,6 +104,21 @@ public sealed class ExecutableLease : IDisposable
         return new ExecutableLease(root, files);
     }
 
+    /// <summary>Reads a Windows file identity. A path that no longer exists has no identity.</summary>
+    public static (ulong Volume, ulong Low, ulong High)? ReadFileIdentity(string path)
+    {
+        try
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            return NativeMethods.ReadFileIdentity(stream.SafeFileHandle);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
     public bool Holds(string path)
     {
         string fullPath = Path.GetFullPath(path);
@@ -282,8 +297,19 @@ public sealed class ExecutableLease : IDisposable
         public uint FileIndexLow;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInformation
+    {
+        public ulong VolumeSerialNumber;
+        public ulong FileIdLow;
+        public ulong FileIdHigh;
+    }
+
     private static class NativeMethods
     {
+        private const int FileIdInfo = 18;
+        private const int ErrorNotSupported = 50;
+        private const int ErrorInvalidParameter = 87;
         private const uint FileReadAttributes = 0x0080;
         // A handle with attribute access only is exempt from share checks: without data access
         // (listing the folder) its share mode would not stop a rename.
@@ -306,6 +332,10 @@ public sealed class ExecutableLease : IDisposable
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(
+            SafeFileHandle file, int informationClass, out FileIdInformation information, int size);
 
         // Only read sharing: while the handle is open nobody can delete or rename the folder, or
         // open it for writing, which setting a reparse point needs.
@@ -383,6 +413,21 @@ public sealed class ExecutableLease : IDisposable
                 return path;
 
             return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+        }
+
+        public static (ulong Volume, ulong Low, ulong High) ReadFileIdentity(SafeFileHandle handle)
+        {
+            if (GetFileInformationByHandleEx(handle, FileIdInfo, out FileIdInformation id, Marshal.SizeOf<FileIdInformation>()))
+                return (id.VolumeSerialNumber, id.FileIdLow, id.FileIdHigh);
+
+            int error = Marshal.GetLastWin32Error();
+            if (error is not (ErrorNotSupported or ErrorInvalidParameter))
+                throw new IOException("Cannot read the file identifier.", Marshal.GetHRForLastWin32Error());
+
+            // FAT and some other file systems provide only the older file index.
+            ByHandleFileInformation information = GetInformation(handle);
+            ulong index = ((ulong)information.FileIndexHigh << 32) | information.FileIndexLow;
+            return (information.VolumeSerialNumber, index, 0);
         }
 
         private static ByHandleFileInformation GetInformation(SafeFileHandle handle)

@@ -141,10 +141,12 @@ public class Utils
             return;
         }
 
+        string applicationDirectory = GetDataDirectory();
         if (!UpdatePackageHandoff.TryLaunch(stagedFile,
             () => isMsi
                 ? RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedFile}\" /qn+")
-                : RunHelper.Run(Path.Combine(GetDataDirectory(), "Update.exe"), $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{GetDataDirectory()}\" --language {LocaleHelper.GetLanguage()}"),
+                : RunHelper.Run(Path.Combine(applicationDirectory, ApplicationUpdateLaunchPolicy.UpdaterFileName),
+                    $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{applicationDirectory}\" --language {LocaleHelper.GetLanguage()}"),
             PackageStaging.Release))
         {
             Logger.Instance.CreateErrorLog(nameof(Utils), "The update process did not start.");
