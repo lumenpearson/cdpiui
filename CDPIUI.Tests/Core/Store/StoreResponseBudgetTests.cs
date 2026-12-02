@@ -38,6 +38,7 @@ public class StoreResponseBudgetTests
         await DownloadArchiveAsync(worker, () => destination);
 
         Assert.Equal(bytes, destination.ToArray());
+        Assert.True(Assert.Single(source.ReadTokens).CanBeCanceled);
     }
 
     [Fact]
@@ -83,10 +84,12 @@ public class StoreResponseBudgetTests
     [InlineData("  {}")]
     public async Task ReleaseJsonAcceptsBodiesWithinTheBudgetWithoutALengthHeader(string json)
     {
-        using var client = CreateClient(new StreamContent(new ChunkedResponseStream(Encoding.UTF8.GetBytes(json))));
+        using var source = new ChunkedResponseStream(Encoding.UTF8.GetBytes(json));
+        using var client = CreateClient(new StreamContent(source));
         using var worker = new RequestWorker(client, useStoreProxy: false);
 
         Assert.Equal(json, await worker.GetReleaseJsonAsync(SourceUrl, budget: Budget));
+        Assert.True(Assert.Single(source.ReadTokens).CanBeCanceled);
     }
 
     [Fact]
@@ -271,9 +274,11 @@ public class StoreResponseBudgetTests
     {
         public override bool CanSeek => false;
         public int BytesRead { get; private set; }
+        public HashSet<CancellationToken> ReadTokens { get; } = [];
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            ReadTokens.Add(cancellationToken);
             int read = await base.ReadAsync(buffer[..Math.Min(buffer.Length, 2)], cancellationToken);
             BytesRead += read;
             if (read == 0 && waitingForBody is not null)

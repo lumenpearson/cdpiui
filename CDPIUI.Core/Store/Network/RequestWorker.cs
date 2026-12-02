@@ -96,6 +96,7 @@ internal sealed class RequestWorker : IDisposable
             throw ResponseTooLarge(maxBytes);
 
         using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var bytes = new byte[Math.Min(maxBytes, 4096)];
         int length = 0;
         while (length < maxBytes)
@@ -103,7 +104,7 @@ internal sealed class RequestWorker : IDisposable
             if (length == bytes.Length)
                 Array.Resize(ref bytes, (int)Math.Min((long)bytes.Length * 2, maxBytes));
 
-            int read = await ReadBodyChunkAsync(stream, bytes.AsMemory(length), cancellationToken);
+            int read = await ReadBodyChunkAsync(stream, bytes.AsMemory(length), stall, cancellationToken);
             if (read == 0)
                 return bytes.AsMemory(0, length);
             length += read;
@@ -111,7 +112,7 @@ internal sealed class RequestWorker : IDisposable
 
         // At the limit one additional read distinguishes EOF from an oversized body.
         var probe = new byte[1];
-        if (await ReadBodyChunkAsync(stream, probe, cancellationToken) != 0)
+        if (await ReadBodyChunkAsync(stream, probe, stall, cancellationToken) != 0)
             throw ResponseTooLarge(maxBytes);
 
         return bytes.AsMemory(0, length);
@@ -223,11 +224,12 @@ internal sealed class RequestWorker : IDisposable
         var stopwatch = Stopwatch.StartNew();
         var lastUpdate = stopwatch.Elapsed;
 
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         while (true)
         {
             long remaining = maxBytes - totalRead;
             int readSize = remaining < buffer.Length ? (int)remaining + 1 : buffer.Length;
-            int read = await ReadBodyChunkAsync(contentStream, buffer.AsMemory(0, readSize), cancellationToken);
+            int read = await ReadBodyChunkAsync(contentStream, buffer.AsMemory(0, readSize), stall, cancellationToken);
             if (read == 0)
                 break;
             if (read > remaining)
@@ -248,10 +250,9 @@ internal sealed class RequestWorker : IDisposable
     }
 
     private static async ValueTask<int> ReadBodyChunkAsync(
-        Stream source, Memory<byte> buffer, CancellationToken cancellationToken)
+        Stream source, Memory<byte> buffer, CancellationTokenSource stall, CancellationToken cancellationToken)
     {
         // With ResponseHeadersRead, the HttpClient timeout ends at the response headers.
-        using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         stall.CancelAfter(ReadStallTimeout);
         try
         {
@@ -260,6 +261,11 @@ internal sealed class RequestWorker : IDisposable
         catch (OperationCanceledException ex) when (stall.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"The download stopped: no data for {ReadStallTimeout.TotalSeconds} seconds.", ex);
+        }
+        finally
+        {
+            // The interval only covers the read. Keep the timer for the next chunk.
+            stall.CancelAfter(Timeout.InfiniteTimeSpan);
         }
     }
 
