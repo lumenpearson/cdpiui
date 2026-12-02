@@ -96,10 +96,9 @@ internal static class StoreRepositoryDownloader
         WithTemporaryArchiveAsync(Path.GetTempPath(), async (path, openDestination) =>
         {
             using var requestWorker = new RequestWorker();
-            await requestWorker.DownloadToStreamAsync(zipUrl, path, openDestination,
+            await requestWorker.DownloadRepositoryArchiveAsync(zipUrl, path, openDestination,
                 token: GetDownloadToken(versionControl),
-                useStoreUserAgent: true,
-                completionOption: HttpCompletionOption.ResponseContentRead);
+                useStoreUserAgent: true);
         }, consume);
 
     internal static async Task WithTemporaryArchiveAsync(
