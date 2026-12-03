@@ -446,7 +446,7 @@ public static class ExecutableTrust
 
         CatalogVerification result = await CatalogVerifier.VerifyAsync(catalog, itemDirectory, Secret.TrustedCertificates, dataFiles);
         if (result != CatalogVerification.Success)
-            Logger.Instance.CreateInfoLog(nameof(ExecutableTrust), $"Catalog check of {itemDirectory}: {result}");
+            Logger.Instance.CreateInfoLog(nameof(ExecutableTrust), $"Store catalog check failed: {result}");
         return result == CatalogVerification.Success;
     }
 
