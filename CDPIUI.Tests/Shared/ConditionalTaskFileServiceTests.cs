@@ -137,6 +137,46 @@ public sealed class ConditionalTaskFileServiceTests : IDisposable
     }
 
     [Fact]
+    public void ExecutionSnapshotSkipsPrivilegedActionAndLoadsUsualTask()
+    {
+        ConditionalTask usualTask = CreateTask("Usual task");
+        usualTask.Actions = [new ConditionalAction { Type = ConditionalActionType.ShowNotification }];
+        ConditionalTaskFileService.Save(usualTask, _directory);
+
+        ConditionalTask privilegedTask = CreateTask("Privileged task");
+        privilegedTask.IsEnabled = true;
+        privilegedTask.Actions =
+        [
+            new ConditionalAction { Type = ConditionalActionType.ShowNotification },
+            new ConditionalAction { Type = ConditionalActionType.StopNetworkService }
+        ];
+        string privilegedPath = ConditionalTaskFileService.Save(privilegedTask, _directory);
+        var errors = new List<(string FilePath, Exception Error)>();
+
+        IReadOnlyList<ConditionalTask> tasks = ConditionalTaskFileService.LoadExecutionSnapshot(
+            _directory,
+            (file, error) => errors.Add((file, error)));
+
+        Assert.Equal(usualTask.Id, Assert.Single(tasks).Id);
+        var reported = Assert.Single(errors);
+        Assert.Equal(privilegedPath, reported.FilePath);
+        Assert.IsType<InvalidDataException>(reported.Error);
+        Assert.Contains("not authorized for file-backed execution", reported.Error.Message);
+    }
+
+    [Fact]
+    public void PrivilegedActionRemainsLoadableForEditorReview()
+    {
+        ConditionalTask task = CreateTask("Privileged task");
+        task.Actions = [new ConditionalAction { Type = ConditionalActionType.StopNetworkService }];
+        ConditionalTaskFileService.Save(task, _directory);
+
+        ConditionalTask loaded = Assert.Single(ConditionalTaskFileService.LoadDirectory(_directory));
+
+        Assert.Equal(ConditionalActionType.StopNetworkService, Assert.Single(loaded.Actions).Type);
+    }
+
+    [Fact]
     public void NullActionIsRejected()
     {
         ConditionalTask task = CreateTask("Task");

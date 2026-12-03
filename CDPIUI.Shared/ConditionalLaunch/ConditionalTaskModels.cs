@@ -230,6 +230,8 @@ public static class ConditionalTaskFileService
             try
             {
                 ConditionalTask task = Load(filePath, executionBudget);
+                if (executionLimits != null)
+                    ValidateExecutionAuthorization(task);
                 // A copied task file would otherwise run the same task twice.
                 if (!ids.Add(task.Id))
                     throw new InvalidDataException($"Another task file already has the identifier {task.Id}.");
@@ -376,6 +378,18 @@ public static class ConditionalTaskFileService
         if (task.Triggers.Cast<ConditionalParameterizedModel>().Concat(task.Actions)
             .Any(model => model.Parameters == null || model.Parameters.Any(parameter => parameter == null)))
             throw new InvalidDataException("The conditional task contains an invalid parameter.");
+    }
+
+    private static void ValidateExecutionAuthorization(ConditionalTask task)
+    {
+        // The desktop user can write the task directory, so task content cannot authorize an
+        // administrator-only service operation. Keep these files available to the editor, but
+        // never publish a privileged action into the elevated tray's execution snapshot.
+        if (task.Actions.Any(action => action.Type == ConditionalActionType.StopNetworkService))
+        {
+            throw new InvalidDataException(
+                "The StopNetworkService action is not authorized for file-backed execution.");
+        }
     }
 
     private static void Normalize(ConditionalTask task)
