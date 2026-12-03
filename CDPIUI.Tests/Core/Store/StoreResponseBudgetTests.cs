@@ -80,6 +80,77 @@ public class StoreResponseBudgetTests
     }
 
     [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task StoreItemAcceptsBodiesWithinTheBudgetWithoutALengthHeader(int length)
+    {
+        using var scratch = new ArchiveScratchDirectory();
+        string destination = Path.Combine(scratch.Path, "item.tmp");
+        byte[] bytes = Enumerable.Range(1, length).Select(value => (byte)value).ToArray();
+        using var source = new ChunkedResponseStream(bytes);
+        using var client = CreateClient(new StreamContent(source));
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+
+        await worker.DownloadFileAsync(SourceUrl, destination, budget: Budget);
+
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(destination));
+        Assert.True(Assert.Single(source.ReadTokens).CanBeCanceled);
+    }
+
+    [Fact]
+    public async Task StoreItemRejectsADeclaredLengthAboveTheBudgetBeforeOpeningStaging()
+    {
+        using var scratch = new ArchiveScratchDirectory();
+        string destination = Path.Combine(scratch.Path, "item.tmp");
+        using var source = new ChunkedResponseStream([1, 2]);
+        using var content = new StreamContent(source);
+        content.Headers.ContentLength = 5;
+        using var client = CreateClient(content);
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+
+        await AssertResponseTooLargeAsync(worker.DownloadFileAsync(SourceUrl, destination, budget: Budget));
+
+        Assert.False(File.Exists(destination));
+        Assert.Equal(0, source.BytesRead);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(3)]
+    public async Task StoreItemNeverKeepsBytesAboveTheBudget(int? declaredLength)
+    {
+        using var scratch = new ArchiveScratchDirectory();
+        string destination = Path.Combine(scratch.Path, "item.tmp");
+        using var source = new ChunkedResponseStream([1, 2, 3, 4, 5, 6]);
+        using var content = new StreamContent(source);
+        content.Headers.ContentLength = declaredLength;
+        using var client = CreateClient(content);
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+
+        await AssertResponseTooLargeAsync(worker.DownloadFileAsync(SourceUrl, destination, budget: Budget));
+
+        Assert.False(File.Exists(destination));
+        Assert.Equal(5, source.BytesRead);
+    }
+
+    [Fact]
+    public async Task StoreItemDeadlineRemovesThePartialFile()
+    {
+        using var scratch = new ArchiveScratchDirectory();
+        string destination = Path.Combine(scratch.Path, "item.tmp");
+        var waitingForBody = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = CreateClient(new StreamContent(new ChunkedResponseStream([1, 2], waitingForBody)));
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+        var budget = new RequestWorker.ResponseBudget(4, TimeSpan.FromSeconds(1));
+
+        await Assert.ThrowsAsync<TimeoutException>(
+            () => worker.DownloadFileAsync(SourceUrl, destination, budget: budget));
+
+        Assert.True(waitingForBody.Task.IsCompletedSuccessfully);
+        Assert.False(File.Exists(destination));
+    }
+
+    [Theory]
     [InlineData(" {}")]
     [InlineData("  {}")]
     public async Task ReleaseJsonAcceptsBodiesWithinTheBudgetWithoutALengthHeader(string json)
