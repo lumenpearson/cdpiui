@@ -580,8 +580,9 @@ public class InstallHelper
 
                 bool backedUp = false;
                 bool replacing = File.Exists(destPath);
-                if (_enforceProtectedPaths)
-                    UseDestinationAccessControl(stagedPath, destPath, replacing);
+                FileSecurity destinationAccess = _enforceProtectedPaths
+                    ? ReadDestinationAccess(destPath, replacing)
+                    : null;
                 if (replacing)
                 {
                     PrepareBackupDirectory();
@@ -592,6 +593,15 @@ public class InstallHelper
                 applied.Add(new KeyValuePair<string, bool>(relativePath, backedUp));
 
                 File.Move(stagedPath, destPath);
+                if (destinationAccess != null)
+                {
+                    // Set the DACL at its final location so Windows inherits from the
+                    // installation directory. Preserve explicitly protected destination ACLs.
+                    destinationAccess.SetAccessRuleProtection(destinationAccess.AreAccessRulesProtected,
+                        preserveInheritance: true);
+                    new FileInfo(destPath).SetAccessControl(destinationAccess);
+                    RequireProtectedFile(destPath);
+                }
                 ProgressChanged?.Invoke((double)(i + 1) / stagedFiles.Count);
             }
 
@@ -616,24 +626,13 @@ public class InstallHelper
         }
     }
 
-    private void UseDestinationAccessControl(string stagedPath, string destination, bool replacing)
+    private FileSecurity ReadDestinationAccess(string destination, bool replacing)
     {
-        FileSecurity access;
-        if (replacing)
-        {
-            RequireProtectedFile(destination);
-            access = new FileInfo(destination).GetAccessControl(AccessControlSections.Access);
-        }
-        else
-        {
-            access = ReadInheritedFileAccess(Path.GetDirectoryName(destination));
-        }
+        if (!replacing)
+            return ReadInheritedFileAccess(Path.GetDirectoryName(destination));
 
-        // A same-volume move can retain the source ACL. Keep the intended destination rights,
-        // including inherited rules, instead of publishing with the private staging ACL.
-        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
-        new FileInfo(stagedPath).SetAccessControl(access);
-        RequireProtectedFile(stagedPath);
+        RequireProtectedFile(destination);
+        return new FileInfo(destination).GetAccessControl(AccessControlSections.Access);
     }
 
     private FileSecurity ReadInheritedFileAccess(string directory)
