@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Resources;
+using System.Security.Principal;
 using System.Windows.Forms;
 using CDPIUI.Shared.Basic.CommandLine;
 using CDPIUI.Shared.Migration;
@@ -16,6 +17,9 @@ using Application = System.Windows.Forms.Application;
 
 class Programm
 {
+    internal static bool IsMsiUninstallCleanup(string[] arguments, bool isSystem) =>
+        isSystem && arguments is [UninstallHelper.CleanupArgument];
+
     private static Mutex? _singleInstanceMutex;
 
     private static bool TryAcquireSingleInstance()
@@ -35,18 +39,21 @@ class Programm
     [STAThread]
     static void Main(string[] args)
     {
+        if (args.Contains(UninstallHelper.CleanupArgument, StringComparer.Ordinal))
+        {
+            // The deferred MSI action runs as SYSTEM and can have no interactive shell.
+            using WindowsIdentity caller = WindowsIdentity.GetCurrent();
+            if (IsMsiUninstallCleanup(args, caller.IsSystem))
+                UninstallHelper.Cleanup();
+            return;
+        }
+
         string? processPath = Environment.ProcessPath;
         string? applicationDirectory = Path.GetDirectoryName(processPath);
         if (string.IsNullOrEmpty(processPath) || string.IsNullOrEmpty(applicationDirectory) ||
             !CDPIUI.Shared.Security.PrivilegedPathTrust.IsProtectedApplicationDirectory(
                 applicationDirectory, processPath))
         {
-            return;
-        }
-
-        if (args.Contains(UninstallHelper.CleanupArgument))
-        {
-            UninstallHelper.Cleanup();
             return;
         }
 
