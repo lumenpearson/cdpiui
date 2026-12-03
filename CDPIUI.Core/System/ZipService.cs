@@ -11,22 +11,38 @@ namespace CDPIUI.Core.System;
 
 internal class ZipService
 {
-    public static async Task ExtractZip(
+    public static Task ExtractZip(
         string zipFilePath,
         string? zipFolderToUnpack,
         string extractTo,
         IEnumerable<string>? filesToSkip = null,
-        bool isCatalogCheckRequired = false
-    )
+        bool isCatalogCheckRequired = false) =>
+        ExtractZip(() => ZipFile.OpenRead(zipFilePath), zipFolderToUnpack, extractTo, filesToSkip, isCatalogCheckRequired);
+
+    internal static Task ExtractZip(
+        Stream source,
+        string? zipFolderToUnpack,
+        string extractTo,
+        IEnumerable<string>? filesToSkip,
+        bool isCatalogCheckRequired) =>
+        ExtractZip(() => new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true),
+            zipFolderToUnpack, extractTo, filesToSkip, isCatalogCheckRequired);
+
+    private static async Task ExtractZip(
+        Func<ZipArchive> openArchive,
+        string? zipFolderToUnpack,
+        string extractTo,
+        IEnumerable<string>? filesToSkip,
+        bool isCatalogCheckRequired)
     {
         if (!isCatalogCheckRequired)
         {
-            await ExtractEntries(zipFilePath, zipFolderToUnpack, extractTo, filesToSkip, mergeTextFiles: true);
+            await ExtractEntries(openArchive, zipFolderToUnpack, extractTo, filesToSkip, mergeTextFiles: true);
             return;
         }
 
         using VerifiedArchiveSnapshot snapshot = await ExtractVerifiedZip(
-            zipFilePath, zipFolderToUnpack, extractTo, filesToSkip);
+            openArchive, zipFolderToUnpack, extractTo, filesToSkip);
         snapshot.ExtractTo(extractTo);
     }
 
@@ -34,19 +50,26 @@ internal class ZipService
     /// Extracts and verifies a signed archive, then seals the exact held members into one immutable
     /// handle for parsing or later publication.
     /// </summary>
-    internal static async Task<VerifiedArchiveSnapshot> ExtractVerifiedZip(
+    internal static Task<VerifiedArchiveSnapshot> ExtractVerifiedZip(
         string zipFilePath,
         string? zipFolderToUnpack,
         string temporaryPathBase,
-        IEnumerable<string>? filesToSkip = null)
+        IEnumerable<string>? filesToSkip = null) =>
+        ExtractVerifiedZip(() => ZipFile.OpenRead(zipFilePath), zipFolderToUnpack, temporaryPathBase, filesToSkip);
+
+    private static async Task<VerifiedArchiveSnapshot> ExtractVerifiedZip(
+        Func<ZipArchive> openArchive,
+        string? zipFolderToUnpack,
+        string temporaryPathBase,
+        IEnumerable<string>? filesToSkip)
     {
         string verifyDirectory = temporaryPathBase.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
             ".verify-" + Guid.NewGuid().ToString("N");
         try
         {
-            await ExtractEntries(zipFilePath, zipFolderToUnpack, verifyDirectory, filesToSkip, mergeTextFiles: false);
+            await ExtractEntries(openArchive, zipFolderToUnpack, verifyDirectory, filesToSkip, mergeTextFiles: false);
             using VerifiedArchiveSource source = VerifiedArchiveSource.Open(verifyDirectory);
-            await VerifyCatalog(verifyDirectory);
+            await VerifyCatalog(source);
             string snapshotPath = verifyDirectory + ".snapshot-" + Guid.NewGuid().ToString("N");
             return source.Seal(snapshotPath);
         }
@@ -65,7 +88,7 @@ internal class ZipService
     }
 
     private static async Task ExtractEntries(
-        string zipFilePath,
+        Func<ZipArchive> openArchive,
         string? zipFolderToUnpack,
         string extractTo,
         IEnumerable<string>? filesToSkip,
@@ -77,7 +100,7 @@ internal class ZipService
         if (!Directory.Exists(extractTo))
             Directory.CreateDirectory(extractTo);
 
-        using (var archive = ZipFile.OpenRead(zipFilePath))
+        using (var archive = openArchive())
         {
             var entries = archive.Entries;
             ArchivePaths.EnsureWithinLimits(entries);
@@ -258,9 +281,9 @@ internal class ZipService
         return existing.ReadByte() == '\n';
     }
 
-    private static async Task VerifyCatalog(string directory)
+    private static async Task VerifyCatalog(VerifiedArchiveSource source)
     {
-        CatalogCheckResult catalogCheckResult = await CertificateCheck.CheckCatalog(Path.Combine(directory, "catalog.cat"), directory);
+        CatalogCheckResult catalogCheckResult = await source.VerifyCatalogAsync();
         switch (catalogCheckResult)
         {
             case CatalogCheckResult.Success:

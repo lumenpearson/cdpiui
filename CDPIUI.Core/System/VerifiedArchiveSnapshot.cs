@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using CDPIUI.Core.Security;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Security;
 
@@ -62,7 +63,41 @@ internal sealed class VerifiedArchiveSnapshot : IDisposable
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                ArchivePaths.ExtractToFileBounded(entry, destination);
+                PublishFile(entry, destinationDirectory, destination);
+            }
+        }
+    }
+
+    private static void PublishFile(ZipArchiveEntry entry, string destinationDirectory, string destination)
+    {
+        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".verified-{Guid.NewGuid():N}.tmp");
+        bool ownsTemporary = false;
+        try
+        {
+            ArchivePaths.EnsureNoReparsePoints(destinationDirectory, temporary);
+            using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                ownsTemporary = true;
+                ArchivePaths.ExtractToStreamBounded(entry, staged);
+            }
+
+            ArchivePaths.EnsureNoReparsePoints(destinationDirectory, destination);
+            File.Move(temporary, destination, overwrite: true);
+            ownsTemporary = false;
+        }
+        finally
+        {
+            if (ownsTemporary)
+            {
+                try
+                {
+                    File.Delete(temporary);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Basic.Logger.Instance.CreateWarningLog(nameof(VerifiedArchiveSnapshot),
+                        $"Cannot remove a temporary verified archive member: {exception.Message}");
+                }
             }
         }
     }
@@ -87,7 +122,7 @@ internal sealed class VerifiedArchiveSource : IDisposable
 {
     private readonly string _root;
     private readonly ExecutableLease _parents = ExecutableLease.CreateEmpty();
-    private readonly List<HeldFile> _files = [];
+    private readonly List<(string RelativePath, FileStream Stream)> _files = [];
     private readonly List<string> _directories = [];
     private readonly HashSet<string> _members = new(StringComparer.OrdinalIgnoreCase);
 
@@ -113,6 +148,8 @@ internal sealed class VerifiedArchiveSource : IDisposable
         }
     }
 
+    public Task<CatalogCheckResult> VerifyCatalogAsync() => CertificateCheck.CheckHeldCatalog(_root, _files);
+
     public VerifiedArchiveSnapshot Seal(string snapshotPath)
     {
         EnsureMembershipUnchanged();
@@ -135,7 +172,7 @@ internal sealed class VerifiedArchiveSource : IDisposable
                 foreach (string directory in _directories)
                     archive.CreateEntry(directory + "/", CompressionLevel.NoCompression);
 
-                foreach (HeldFile file in _files)
+                foreach (var file in _files)
                 {
                     ZipArchiveEntry entry = archive.CreateEntry(file.RelativePath, CompressionLevel.NoCompression);
                     file.Stream.Position = 0;
@@ -179,7 +216,7 @@ internal sealed class VerifiedArchiveSource : IDisposable
                 totalBytes = checked(totalBytes + stream.Length);
                 if (totalBytes > ArchivePaths.MaxTotalBytes)
                     throw new InvalidDataException("The extracted archive contains more data than allowed.");
-                _files.Add(new HeldFile(member.RelativePath, stream));
+                _files.Add((member.RelativePath, stream));
             }
             catch
             {
@@ -225,13 +262,11 @@ internal sealed class VerifiedArchiveSource : IDisposable
 
     public void Dispose()
     {
-        foreach (HeldFile file in _files)
+        foreach (var file in _files)
             file.Stream.Dispose();
         _files.Clear();
         _parents.Dispose();
     }
-
-    private sealed record HeldFile(string RelativePath, FileStream Stream);
 
     private sealed record Member(string FullPath, string RelativePath, bool IsDirectory)
     {

@@ -38,7 +38,7 @@ internal sealed class StoreItemRegistrar
 
         try
         {
-            if (!await _onlineItemsInstallationService.LaunchBeforeInstallActions(
+            if (!await _onlineItemsInstallationService.ApplyEmittedDownloadsAsync(
                     await LScriptCore.RunScript(item.before_install_actions, extraArgs: extraArgs, cancellationToken: cancellationToken),
                     itemFolder))
                 return OperationResultModel<EmptyResult>
@@ -55,7 +55,7 @@ internal sealed class StoreItemRegistrar
 
             // download_easy_designer_annotation_file returns a download request; it was dropped.
             string? afterDownloads = await LScriptCore.RunScript(item.after_install_actions, extraArgs: extraArgs, cancellationToken: cancellationToken);
-            if (!await _onlineItemsInstallationService.LaunchBeforeInstallActions(afterDownloads, itemFolder))
+            if (!await _onlineItemsInstallationService.ApplyEmittedDownloadsAsync(afterDownloads, itemFolder))
                 Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Downloads after the installation of {item.store_id} failed.");
 
             Logger.Instance.CreateDebugLog(nameof(StoreHelper), $"Adding item {item.name}... COMPLETE");

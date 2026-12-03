@@ -229,12 +229,28 @@ An update is available when the latest release tag is newer than the installed v
 
 - The URL must be an absolute HTTPS URL. This also applies to the `DOWNLOAD=` requests of the install actions. A `DOWNLOAD=` request can also have a SHA-256: see `download_easy_designer_annotation_file` in [LScript/README.md](../LScript/README.md).
 - The client sends the Store token only to `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com` and `gitlab.com`. It sends the token only in a direct request, not through the Store proxy.
-- If the server gives the file size, the drive must have enough free space.
+- When the client can query the local drive, it uses the free space at the start of the response, less 64 MiB, as another limit for each file download.
 - A download stops when no data arrives for 60 seconds.
 - An HTTP error status gives `ERR_DOWNLOAD_UNEXPECTED_STATUS_CODE_<code>`.
 - The file goes to `TempFiles\Downloads` first. The client deletes it after the operation.
 
 When `STORE/ProxyEnable` is `true` and the Store host is GitHub, the client sends the requests through the Store proxy (`Secret.ProxyURL`). A proxy request has the `X-Key` header with `Secret.ProxyKey`. It does not have the Store token (`Secret.GitHubToken` or `Secret.GitLabToken`). Thus the proxy must use a GitHub token of its own. Without a token, the proxy gets the lower rate limit of anonymous API requests. A direct request does not have the `X-Key` header.
+
+Each ordinary primary Store item asset, including vendor installers, has a provisional 256 MiB transfer limit and a 30-minute request deadline.
+A size refusal or a timeout stops that asset before extraction, copying or installer start.
+The existing 60-second read stall check still applies.
+The application update uses its own download workflow. Each of its asset or dependency transfers has a 1 GiB limit and a two-hour request deadline.
+The client checks the actual byte count and stops writing at the limit, including for responses without a declared size. The Store holds the temporary file open from transfer through digest verification and extraction or copying. It releases the file when processing ends.
+Compatibility measurements are pending for the provisional limits.
+
+For online updates of installed items of type `component` or `addon`, the Store prepares every primary asset and checks its advertised digest before changing the item folder.
+For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing primary asset workflows.
+The preparation limits are provisional. One update can prepare up to 32 assets, 512 MiB in total, and take up to 60 minutes for transfers and digest checks.
+The files are applied in their existing order after preparation.
+
+Each install action list runs at its existing point in the installation sequence. The Store prepares and verifies all downloads returned by that list before applying its first file.
+The provisional limits per list are eight downloads, 64 MiB retained in total, and 15 minutes for transfers and digest checks. Each transfer has a 32 MiB limit and a 10-minute request deadline.
+If preparation fails, the Store releases the temporary files from that list. Primary assets, scripts, installers and registration may already have taken effect.
 
 ### SHA-256 of a download
 
@@ -260,7 +276,7 @@ The extension column gives the extension that the release asset must have and th
 
 | Type | Extension | Processing | Checks |
 |---|---|---|---|
-| `signedZip` | `.cdpisignedpack` | Extracted into `<item folder>.verify-<GUID>`. The files move into the item folder only when the catalog is valid. Existing files are replaced. | Archive limits, catalog signature |
+| `signedZip` | `.cdpisignedpack` | Extracted into `<item folder>.verify-<GUID>`. The Store verifies the held files and publishes them from a sealed temporary archive. Existing files are replaced. | Archive limits, catalog signature and membership |
 | `archive` | `.zip` | Extracted directly into the item folder. `.txt` files are merged. | Archive limits |
 | `configPack` | `.cdpiconfigpack` | The same as `archive` | Archive limits |
 | `WIN32application` | `.exe` | Copied into the item folder | None in the GUI. The tray checks the program when it starts it (see [Elevated start](#elevated-start)). |
@@ -291,14 +307,14 @@ If an `msi` or `elmsi` installation fails, the client deletes the copied install
 
 ### Catalog signature
 
-The catalog check (`ZipService.VerifyCatalog`, `CatalogVerifier.VerifyAsync`) has these steps:
+The signed ZIP catalog check (`ZipService.VerifyCatalog`, `CatalogVerifier.VerifyHeldFilesAsync`) has these steps:
 
 1. The file `catalog.cat` must be in the extraction root. If it is missing, the result is `NoSignature`.
 2. Each signer certificate of the catalog must be in `Secret.TrustedCertificates` (SHA-1 thumbprints). The signature must be valid. The chain is not built.
-3. `Test-FileCatalog` (Windows PowerShell) must give `Valid` for the extracted folder. Only `catalog.cat` is skipped. The time limit is 2 minutes.
+3. Windows PowerShell reads the catalog member list within two minutes. The Store computes Windows catalog hashes from the open member handles and requires the complete signed file set. The root `catalog.cat` is excluded from that comparison.
 
 If one step fails, the extraction folder is deleted and the installation fails. No file reaches the item folder.
-`catalog.cat` moves into the item folder with the other files. `ExecutableTrust` uses it later.
+`catalog.cat` is published with the other files. The Store finishes each temporary file before replacing its destination. `ExecutableTrust` uses the catalog later for its separate launch decision.
 
 ### Archive limits
 
@@ -343,7 +359,7 @@ The GUI accepts local packs from a file activation (`App.ProcessFiles`) and from
 | `.cdpisignedpack` | Yes | Yes | None | Used |
 | `.cdpiconfigpack` and all other extensions | No | No | See below | Ignored |
 
-`LocalItemsInstallerHelper` compares the extension with `.cdpisignedpack` case-sensitively. A file with the extension `.CDPISIGNEDPACK` is processed as a pack that is not signed.
+`LocalItemsInstallerHelper` recognizes `.cdpisignedpack` without regard to case. Installation verifies the selected archive again and queues the sealed snapshot. The final pack reader parses `init.json` and publishes files from that same snapshot. The queued operation releases the snapshot on completion or removal.
 
 A pack that is not signed cannot bring files with these extensions (`UnsignedPackSkippedFiles`):
 `.exe`, `.dll`, `.sys`, `.msi`, `.com`, `.scr`, `.cpl`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.vbe`, `.js`, `.jse`, `.wsf`, `.hta`, `.lnk`, `.url`.

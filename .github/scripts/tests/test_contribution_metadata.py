@@ -6,8 +6,7 @@ from pathlib import Path
 import sys
 import unittest
 from task_fixture import valid_issue
-from unittest.mock import mock_open, patch
-from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
@@ -131,7 +130,7 @@ class LiveStatusTests(unittest.TestCase):
         latest_issue = copy.deepcopy(issue)
         if latest_issue_change:
             latest_issue_change(latest_issue)
-        reads = iter([pr, issue, latest_issue, latest])
+        reads = iter([pr, issue, latest, latest_issue])
         writes = []
 
         def request(req, timeout):
@@ -220,129 +219,6 @@ class IssueEventTests(unittest.TestCase):
             self.assertEqual(1, metadata.run_live())
         check.assert_called_once()
         self.assertEqual(("lumenpearson/cdpiui", 10), check.call_args.args[1:])
-
-
-def signal_pr():
-    pr = valid_pr()
-    pr.update(id=100, number=10, state="open", created_at="2026-12-03T02:17:30Z",
-              head={"sha": "a" * 40, "ref": "dev/a+b", "repo": {"id": 9}},
-              base={"ref": "main", "repo": {"id": 9}})
-    return pr
-
-
-def signal_event(*associated):
-    path = ".github/workflows/contribution-metadata-signal.yml"
-    repository = {"id": 9, "full_name": "lumenpearson/cdpiui", "owner": {"login": "lumenpearson"}}
-    return {"action": "completed", "repository": repository,
-            "workflow": {"id": 80, "path": path},
-            "workflow_run": {"workflow_id": 80, "path": path, "event": "pull_request",
-                             "status": "completed", "conclusion": "success",
-                             "repository": repository, "head_repository": repository,
-                             "head_sha": "a" * 40, "head_branch": "dev/a+b",
-                             "display_title": "Contribution metadata signal for PR 10",
-                             "created_at": "2026-12-03T02:17:31Z", "pull_requests": list(associated)}}
-
-
-class WorkflowSignalTests(unittest.TestCase):
-    def run_signal(self, event, pr_reads=(), candidates=(), issue=None):
-        pr_reads = iter(pr_reads)
-        writes = []
-        paths = []
-
-        def request(req, timeout):
-            url = urlsplit(req.full_url)
-            path = url.path.removeprefix("/repos/lumenpearson/cdpiui/")
-            paths.append(path)
-            if req.data:
-                writes.append((path, json.loads(req.data)))
-                value = {}
-            elif path == "pulls":
-                self.assertEqual({"state": ["all"], "head": ["lumenpearson:dev/a+b"], "per_page": ["2"]},
-                                 parse_qs(url.query))
-                value = candidates
-            elif path == "pulls/10":
-                value = next(pr_reads)
-            elif path == "issues/42":
-                value = valid_issue() if issue is None else issue
-            else:
-                self.fail(f"Unexpected API read: {req.full_url}")
-            return io.BytesIO(json.dumps(value).encode())
-
-        env = {"GITHUB_REPOSITORY": "lumenpearson/cdpiui", "GITHUB_REPOSITORY_ID": "9",
-               "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "event.json",
-               "GITHUB_TOKEN": "unit-test-placeholder", "GITHUB_SERVER_URL": "https://github.com",
-               "GITHUB_RUN_ID": "123"}
-        with patch.dict(metadata.os.environ, env, clear=True), patch("builtins.open", mock_open(read_data=json.dumps(event))), \
-                patch.object(metadata, "urlopen", side_effect=request):
-            result = metadata.run_live()
-        return result, paths, writes
-
-    def test_exact_association_posts_only_a_final_status(self):
-        pr = signal_pr()
-        result, paths, writes = self.run_signal(signal_event(pr), [pr, pr])
-        self.assertEqual(0, result)
-        self.assertEqual(["pulls/10", "issues/42", "issues/42", "pulls/10", "statuses/" + "a" * 40], paths)
-        self.assertEqual([("success", "Contribution metadata", "https://github.com/lumenpearson/cdpiui/actions/runs/123")],
-                         [(data["state"], data["context"], data["target_url"]) for _, data in writes])
-
-    def test_missing_association_requires_a_unique_exact_api_match(self):
-        pr = signal_pr()
-        event = signal_event()
-        event["workflow_run"]["path"] += "@refs/pull/10/merge"
-        result, paths, writes = self.run_signal(event, [pr, pr], [pr])
-        self.assertEqual(0, result)
-        self.assertEqual(["pulls", "pulls/10"], paths[:2])
-        self.assertEqual(["success"], [data["state"] for _, data in writes])
-
-    def test_missing_association_with_no_unique_candidate_never_posts(self):
-        for candidates in ([], [signal_pr(), dict(signal_pr(), id=101, number=11, state="closed")],
-                           [dict(signal_pr(), created_at="2026-12-03T02:17:32Z")],
-                           [dict(signal_pr(), number=11)]):
-            with self.subTest(candidates=candidates):
-                self.assertEqual((0, ["pulls"], []), self.run_signal(signal_event(), candidates=candidates))
-
-    def test_unrelated_or_ambiguous_associations_never_fall_back(self):
-        pr = signal_pr()
-        for associated in ([pr, dict(pr, id=101, number=11)], [dict(pr, number=11)],
-                           [dict(pr, base={"ref": "main", "repo": {"id": 99}})],
-                           [dict(pr, head={"sha": "b" * 40, "ref": "dev/a+b", "repo": {"id": 9}})]):
-            with self.subTest(associated=associated):
-                self.assertEqual((0, [], []), self.run_signal(signal_event(*associated)))
-
-    def test_unrelated_incomplete_or_malformed_signal_never_reads_or_posts(self):
-        for field, value in (("workflow_id", 81), ("path", ".github/workflows/other.yml"), ("event", "push"),
-                             ("conclusion", "cancelled"), ("display_title", "Other signal for PR 10"),
-                             ("repository", {"id": 99, "full_name": "lumenpearson/cdpiui"}),
-                             ("head_sha", "invalid"), ("head_repository", None), ("pull_requests", None)):
-            with self.subTest(field=field):
-                event = signal_event(signal_pr())
-                event["workflow_run"][field] = value
-                self.assertEqual((0, [], []), self.run_signal(event))
-
-    def test_stale_or_closed_current_pull_request_never_posts(self):
-        pr = signal_pr()
-        for current in (dict(pr, id=101), dict(pr, state="closed"), dict(pr, base={"ref": "other", "repo": {"id": 9}}),
-                        dict(pr, head={"sha": "b" * 40, "ref": "dev/a+b", "repo": {"id": 9}})):
-            with self.subTest(current=current):
-                self.assertEqual((0, ["pulls/10"], []), self.run_signal(signal_event(pr), [current]))
-
-    def test_changed_metadata_or_head_before_write_is_rechecked_only_by_a_fresh_run(self):
-        pr = signal_pr()
-        for latest in (dict(pr, assignees=[]), dict(pr, base={"ref": "other", "repo": {"id": 9}}),
-                       dict(pr, head={"sha": "b" * 40, "ref": "dev/a+b", "repo": {"id": 9}})):
-            with self.subTest(latest=latest):
-                result, _, writes = self.run_signal(signal_event(pr), [pr, latest])
-                self.assertEqual((1, []), (result, writes))
-        corrected = dict(pr, title="ci: verify current contribution metadata")
-        result, _, writes = self.run_signal(signal_event(pr), [corrected, corrected])
-        self.assertEqual((0, ["success"]), (result, [data["state"] for _, data in writes]))
-
-    def test_invalid_fresh_metadata_posts_failure_on_exact_head(self):
-        pr = signal_pr()
-        incomplete = dict(pr, assignees=[])
-        result, _, writes = self.run_signal(signal_event(pr), [incomplete, incomplete])
-        self.assertEqual((1, [("statuses/" + "a" * 40, "failure")]),
-                         (result, [(path, data["state"]) for path, data in writes]))
 
 
 if __name__ == "__main__":

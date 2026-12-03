@@ -4,10 +4,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
-from typing import NamedTuple
 from urllib.error import HTTPError
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from task_contract import validate_issue
@@ -16,98 +13,6 @@ from task_contract import validate_issue
 TYPES = {"bug", "security", "audit", "refactor", "verification", "docs", "release", "process"}
 AREAS = {"security", "reliability", "architecture", "native-qa", "integration", "ux", "documentation", "release"}
 SECTIONS = ("Problem", "Changes", "Verification", "Risk and recovery", "Related work")
-SIGNAL_PATH = ".github/workflows/contribution-metadata-signal.yml"
-
-
-class PullRequestIdentity(NamedTuple):
-    id: int
-    number: int
-    base_repository: int
-    base_ref: str
-    head_repository: int
-    head_ref: str
-    head_sha: str
-
-
-def get_object(value):
-    return value if isinstance(value, dict) else {}
-
-
-def positive_id(value):
-    return type(value) is int and value > 0
-
-
-def pull_request_identity(value):
-    pr = get_object(value)
-    base = get_object(pr.get("base"))
-    head = get_object(pr.get("head"))
-    identity = PullRequestIdentity(pr.get("id"), pr.get("number"),
-                                   get_object(base.get("repo")).get("id"), base.get("ref"),
-                                   get_object(head.get("repo")).get("id"), head.get("ref"), head.get("sha"))
-    ids = (identity.id, identity.number, identity.base_repository, identity.head_repository)
-    refs = (identity.base_ref, identity.head_ref, identity.head_sha)
-    if all(positive_id(value) for value in ids) and all(isinstance(value, str) and value for value in refs):
-        return identity
-    return None
-
-
-def event_timestamp(value):
-    if isinstance(value, str):
-        try:
-            return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-        except ValueError:
-            pass
-    return None
-
-
-def signal_pull_request(request, event, repository, repository_id):
-    """Use the signal as a selector. The PR association still needs a fresh API read."""
-    event = get_object(event)
-    workflow = get_object(event.get("workflow"))
-    run = get_object(event.get("workflow_run"))
-    run_path = run.get("path")
-    if (event.get("action") != "completed" or workflow.get("path") != SIGNAL_PATH
-            or not positive_id(workflow.get("id")) or not positive_id(run.get("workflow_id"))
-            or run["workflow_id"] != workflow["id"] or not isinstance(run_path, str)
-            or run_path.partition("@")[0] != SIGNAL_PATH or run.get("event") != "pull_request"
-            or run.get("status") != "completed" or run.get("conclusion") != "success"):
-        return None
-    for source in (event, run):
-        repo = get_object(source.get("repository"))
-        if not positive_id(repo.get("id")) or repo["id"] != repository_id or repo.get("full_name") != repository:
-            return None
-    head_repo = get_object(run.get("head_repository"))
-    head_id = head_repo.get("id")
-    head_ref = run.get("head_branch")
-    sha = run.get("head_sha")
-    title = run.get("display_title")
-    match = re.fullmatch(r"Contribution metadata signal for PR ([1-9][0-9]{0,15})", title) if isinstance(title, str) else None
-    candidates = run.get("pull_requests")
-    if (not positive_id(head_id) or not isinstance(head_ref, str) or not head_ref
-            or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
-            or not match or not isinstance(candidates, list)):
-        return None
-
-    # GitHub can omit the PR association. Require a unique result even across closed PRs.
-    if not candidates:
-        owner = get_object(head_repo.get("owner")).get("login")
-        started = event_timestamp(run.get("created_at"))
-        if not isinstance(owner, str) or not owner or started is None:
-            return None
-        query = urlencode({"state": "all", "head": f"{owner}:{head_ref}", "per_page": 2})
-        candidates = request(f"pulls?{query}")
-        if not isinstance(candidates, list) or len(candidates) != 1:
-            return None
-        opened = event_timestamp(get_object(candidates[0]).get("created_at"))
-        if opened is None or opened > started:
-            return None
-    if len(candidates) != 1:
-        return None
-    identity = pull_request_identity(candidates[0])
-    if identity and (identity.number, identity.base_repository, identity.head_repository,
-                     identity.head_ref, identity.head_sha) == (int(match[1]), repository_id, head_id, head_ref, sha):
-        return identity
-    return None
 
 
 def sections(body):
@@ -171,17 +76,13 @@ def required_metadata(pr):
             milestone.get("number"), milestone.get("title"))
 
 
-def check_pull_request(request, repository, number, expected_identity=None):
+def check_pull_request(request, repository, number):
     pr = request(f"pulls/{number}")
-    if expected_identity is not None and pull_request_identity(pr) != expected_identity:
-        print("The current pull request does not match the signal. No status is published.")
-        return 0
     if pr["state"] != "open":
         print("The pull request is closed. No delivery state is inferred.")
         return 0
     sha = pr["head"]["sha"]
-    if expected_identity is None:
-        request(f"statuses/{sha}", {"state": "pending", "context": "Contribution metadata", "description": "Read current issue, label, owner and milestone data."})
+    request(f"statuses/{sha}", {"state": "pending", "context": "Contribution metadata", "description": "Read current issue, label, owner and milestone data."})
     known = {}
     for issue_number in referenced_issues(pr.get("body"), repository):
         try:
@@ -192,16 +93,15 @@ def check_pull_request(request, repository, number, expected_identity=None):
             if error.code != 404:
                 raise
     errors = validate(pr, known, repository)
+    latest = request(f"pulls/{number}")
+    if required_metadata(pr) != required_metadata(latest):
+        print("Metadata or HEAD changed during validation. The new event or a manual run must validate it.")
+        return 1
     for issue_number, issue in known.items():
         current = request(f"issues/{issue_number}")
         if "pull_request" in current or required_metadata(issue) != required_metadata(current):
             print("A linked task changed during validation. Do not publish stale success.")
             return 1
-    latest = request(f"pulls/{number}")
-    if ((expected_identity is not None and pull_request_identity(latest) != expected_identity)
-            or required_metadata(pr) != required_metadata(latest)):
-        print("Metadata or HEAD changed during validation. The new event or a manual run must validate it.")
-        return 1
     state = "failure" if errors else "success"
     run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     request(f"statuses/{sha}", {"state": state, "context": "Contribution metadata",
@@ -240,19 +140,6 @@ def run_live():
         with urlopen(req, timeout=30) as response:
             return json.load(response)
 
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
-        try:
-            with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as payload:
-                event = json.load(payload)
-            repository_id = int(os.environ["GITHUB_REPOSITORY_ID"])
-        except (KeyError, OSError, ValueError):
-            print("Cannot read the workflow signal identity. No status is published.")
-            return 0
-        identity = signal_pull_request(request, event, repository, repository_id)
-        if identity is None:
-            print("No unique pull request matches the workflow signal. Use manual dispatch if a recheck is needed.")
-            return 0
-        return check_pull_request(request, repository, identity.number, expected_identity=identity)
     if os.environ.get("PR_NUMBER"):
         numbers = [int(os.environ["PR_NUMBER"])]
     else:

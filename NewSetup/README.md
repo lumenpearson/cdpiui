@@ -67,7 +67,6 @@ When the publish output changes, do these steps:
 - Each build gets a new product code. Thus each installation is a major upgrade of the previous one.
 - `MajorUpgrade` prevents downgrades with the message "A newer version of [ProductName] is already installed."
 - `MajorUpgrade` sets `AllowSameVersionUpgrades="yes"`. Windows Installer ignores the fourth version field. With this setting, two builds that differ only in that field can replace each other.
-- When the installer detects a related product for a major upgrade, it sets `REINSTALLMODE=dmus` before file costing. This lets the new package replace app files whose file version decreased, including runtime DLLs. Fresh installs, repair, and uninstall use the default mode.
 - The MSI contains the cabinet file. `MSIUSEREALADMINDETECTION` is `1`.
 
 ## Installation folder and permissions

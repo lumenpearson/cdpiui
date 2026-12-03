@@ -14,7 +14,6 @@ public partial class TrayMenuForm : Form
     private readonly int _defaultWidth;
 
     public Action? Hidden;
-    internal event EventHandler? ExitRequested;
 
     public TrayMenuForm()
     {
@@ -112,7 +111,13 @@ public partial class TrayMenuForm : Form
         }
     }
 
-    private void ExitButton_MouseClick(object? sender, EventArgs e) => ExitRequested?.Invoke(this, e);
+    private void ExitButton_MouseClick(object? sender, EventArgs e)
+    {
+        HandleEventHappens();
+        _ = PipeHelper.SendApplicationPacket(ApplicationMessageIds.CloseApplicationUI);
+        this.Dispose();
+        Application.Exit();
+    }
 
     private async void MaximizeButton_MouseClick(object? sender, EventArgs e)
     {

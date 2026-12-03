@@ -11,10 +11,6 @@
     <!-- Major Upgrade Rule to disallow downgrades. The package version follows CDPIUI.exe, and Windows Installer
          ignores the fourth field, so builds that differ only in it must still replace each other. -->
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." AllowSameVersionUpgrades="yes" />
-    <!-- A newer package can carry DLLs with lower file versions. Cost their replacement before
-         RemoveExistingProducts removes the old copies. The d flag accepts any different version. -->
-    <SetProperty Id="REINSTALLMODE" Value="dmus" Before="CostInitialize" Sequence="both"
-                 Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
     <!-- Uncomment below two lines to require .NET 4.8 or Later to install -->
     <!-- <PropertyRef Id="WIX_IS_NETFRAMEWORK_48_OR_LATER_INSTALLED" /> -->
     <!-- <Launch Condition="Installed OR WIX_IS_NETFRAMEWORK_48_OR_LATER_INSTALLED" Message="[ProductName] requires .NET Framework 4.8 or later." /> -->

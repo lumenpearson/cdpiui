@@ -224,10 +224,18 @@ public sealed class ExecutableLease : IDisposable
                 continue;
 
             SafeFileHandle handle = NativeMethods.OpenDirectory(directory);
+            try
+            {
+                if (NativeMethods.IsReparsePoint(handle))
+                    throw new UnauthorizedAccessException($"{directory} is a link.");
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
             _directories.Add(handle);
             _directoryPaths.Add(directory);
-            if (NativeMethods.IsReparsePoint(handle))
-                throw new UnauthorizedAccessException($"{directory} is a link.");
         }
     }
 

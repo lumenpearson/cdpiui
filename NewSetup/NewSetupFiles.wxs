@@ -183,9 +183,6 @@
         </File>
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\CDPIUI.pri" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\CDPIUI.runtimeconfig.json" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -241,9 +238,6 @@
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\dcompi.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\DirectML.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\dwmcorei.dll" KeyPath="yes" />
@@ -488,9 +482,6 @@
         <File Source="$(var.SourceDir)\marshal.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Asg.SemanticIndex.AiFabric.Compatibility.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Data.Sqlite.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -524,9 +515,6 @@
         <File Source="$(var.SourceDir)\Microsoft.Graphics.Imaging.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Graphics.ImagingInternal.ImageObjectRemover.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Graphics.ImagingInternal.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -545,9 +533,6 @@
         <File Source="$(var.SourceDir)\Microsoft.Internal.FrameworkUdk.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.ML.OnnxRuntime.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Security.Authentication.OAuth.Projection.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -555,9 +540,6 @@
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.UI.Composition.OSSupport.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.UI.Designer.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.UI.dll" KeyPath="yes" />
@@ -617,9 +599,6 @@
         <File Source="$(var.SourceDir)\Microsoft.Web.WebView2.Core.Projection.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.AICapabilities.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.ContentModerationInternal.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -630,9 +609,6 @@
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.ContentSafety.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Foundation.Projection.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Foundation.winmd" KeyPath="yes" />
@@ -653,16 +629,7 @@
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Imaging.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.MachineLearning.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.MachineLearning.Projection.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Projection.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Search.Experimental.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Text.dll" KeyPath="yes" />
@@ -672,15 +639,6 @@
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Text.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Video.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Video.Projection.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.AI.Video.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.AI.winmd" KeyPath="yes" />
@@ -743,28 +701,7 @@
         <File Source="$(var.SourceDir)\Microsoft.Windows.BadgeNotifications.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Foundation.Projection.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Foundation.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.Globalization.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.ImageCreationInternal.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Internal.AI.ContentModeration.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Internal.AI.Generative.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Internal.ImageCreation.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Internal.SemanticSearch.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.Internal.Vision.winmd" KeyPath="yes" />
@@ -797,15 +734,6 @@
         <File Source="$(var.SourceDir)\Microsoft.Windows.SDK.NET.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Search.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Search.Projection.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Search.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.Security.AccessControl.Projection.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -813,15 +741,6 @@
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.SemanticSearch.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.SemanticSearchInternal.winmd" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Storage.Pickers.Projection.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Storage.Pickers.winmd" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.Storage.Projection.dll" KeyPath="yes" />
@@ -863,9 +782,6 @@
         <File Source="$(var.SourceDir)\Microsoft.Windows.Workloads.Resources_ec.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.Windows.Workloads.pri" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.Windows.Workloads.Resources.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -881,7 +797,7 @@
         <File Source="$(var.SourceDir)\Microsoft.WindowsAppRuntime.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\Microsoft.WindowsAppRuntime.pri" KeyPath="yes" />
+        <File Source="$(var.SourceDir)\Microsoft.WindowsAppRuntime.Insights.Resource.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Microsoft.WinUI.dll" KeyPath="yes" />
@@ -895,18 +811,14 @@
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\Newtonsoft.Json.dll" KeyPath="yes" />
       </Component>
-      <!-- The SDK moved NPUDetect.dll to the install root. The prior MSI owns the old path. -->
-      <Component Id="NpuDetectRoot" Directory="INSTALLLOCATION" Guid="*">
-        <File Source="$(var.SourceDir)\NPUDetect.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\onnxruntime.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\PerceptiveStreaming.dll" KeyPath="yes" />
+      <Component Directory="INSTALLLOCATION" Subdirectory="NpuDetect">
+        <File Source="$(var.SourceDir)\NpuDetect\NPUDetect.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\PushNotificationsLongRunningTask.ProxyStub.dll" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLLOCATION">
+        <File Source="$(var.SourceDir)\resources.pri" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\RestartAgent.exe" KeyPath="yes" />
@@ -1002,9 +914,6 @@
         <File Source="$(var.SourceDir)\System.Diagnostics.EventLog.Messages.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\System.Numerics.Tensors.dll" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\System.Security.Cryptography.Pkcs.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -1026,6 +935,18 @@
         <File Source="$(var.SourceDir)\WebView2Loader.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
+        <File Source="$(var.SourceDir)\WindowsAppRuntime.DeploymentExtensions.OneCore.dll" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLLOCATION">
+        <File Source="$(var.SourceDir)\WindowsAppRuntime.png" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLLOCATION">
+        <File Source="$(var.SourceDir)\WindowsAppSdk.AppxDeploymentExtensions.Desktop-EventLog-Instrumentation.dll" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLLOCATION">
+        <File Source="$(var.SourceDir)\WindowsAppSdk.AppxDeploymentExtensions.Desktop.dll" KeyPath="yes" />
+      </Component>
+      <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\WinRT.Runtime.dll" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
@@ -1039,12 +960,6 @@
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\workloads.365.json" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\workloads.cpg.json" KeyPath="yes" />
-      </Component>
-      <Component Directory="INSTALLLOCATION">
-        <File Source="$(var.SourceDir)\workloads.j32.json" KeyPath="yes" />
       </Component>
       <Component Directory="INSTALLLOCATION">
         <File Source="$(var.SourceDir)\workloads.json" KeyPath="yes" />

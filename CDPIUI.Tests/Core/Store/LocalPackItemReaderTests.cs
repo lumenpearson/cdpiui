@@ -131,4 +131,66 @@ public sealed class LocalPackItemReaderTests : IDisposable
             Assert.False(File.Exists(Path.Combine(itemsDirectory, "ITEM01", "injected.cmd")));
         }
     }
+
+    [Fact]
+    public void VerifiedPackPublishesManifestAndSettingsFromOneStage()
+    {
+        string incoming = Path.Combine(_directory, "ordinary-source");
+        Directory.CreateDirectory(incoming);
+        File.WriteAllText(Path.Combine(incoming, "init.json"), """{"Name":"Ordinary settings","Version":"1.0"}""");
+        File.WriteAllText(Path.Combine(incoming, "settings.txt"), "ordinary text");
+
+        using VerifiedArchiveSource source = VerifiedArchiveSource.Open(incoming);
+        using VerifiedArchiveSnapshot snapshot = source.Seal(Path.Combine(_directory, "ordinary.snapshot"));
+        string itemsDirectory = Path.Combine(_directory, "Items");
+        var request = new QueueItemModel("ITEM01", "test") { VerifiedPack = snapshot };
+
+        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
+
+        Assert.True(result.Success);
+        Assert.Equal("Ordinary settings", result.Result.Item3.name);
+        Assert.Equal("1.0", result.Result.Item1);
+        Assert.Equal("ordinary text", File.ReadAllText(Path.Combine(itemsDirectory, "ITEM01", "settings.txt")));
+    }
+
+    [Fact]
+    public void VerifiedSnapshotReplacesAnExistingRegularFileAndReleasesItsTemporaryFile()
+    {
+        string incoming = Path.Combine(_directory, "publish-source");
+        string destination = Path.Combine(_directory, "publish-output");
+        Directory.CreateDirectory(incoming);
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(incoming, "settings.txt"), "verified settings");
+        string settings = Path.Combine(destination, "settings.txt");
+        File.WriteAllText(settings, "previous settings");
+        using VerifiedArchiveSource source = VerifiedArchiveSource.Open(incoming);
+        using VerifiedArchiveSnapshot snapshot = source.Seal(Path.Combine(_directory, "publish.snapshot"));
+
+        snapshot.ExtractTo(destination);
+
+        Assert.Equal("verified settings", File.ReadAllText(settings));
+        Assert.Equal(settings, Assert.Single(Directory.EnumerateFiles(destination)));
+    }
+
+    [Fact]
+    public void DuplicateVerifiedPackReleasesStageWithoutAnnouncingAnotherQueueItem()
+    {
+        string incoming = Path.Combine(_directory, "duplicate-source");
+        Directory.CreateDirectory(incoming);
+        File.WriteAllText(Path.Combine(incoming, "init.json"), """{"Name":"Ordinary settings"}""");
+        using VerifiedArchiveSource source = VerifiedArchiveSource.Open(incoming);
+        using VerifiedArchiveSnapshot duplicate = source.Seal(Path.Combine(_directory, "duplicate.snapshot"));
+        var queue = new QueueManagerService();
+        int notifications = 0;
+        queue.QueueUpdated += () => notifications++;
+        queue.AddItemToQueue("ITEM01");
+        string operation = queue.GetCurrentQueueOperationId();
+        int beforeDuplicate = notifications;
+
+        queue.AddVerifiedPackToQueue("ITEM01", duplicate);
+
+        Assert.Equal(operation, queue.GetCurrentQueueOperationId());
+        Assert.Equal(beforeDuplicate, notifications);
+        Assert.Throws<ObjectDisposedException>(() => duplicate.ReadText("init.json"));
+    }
 }

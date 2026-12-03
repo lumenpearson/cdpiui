@@ -53,8 +53,6 @@
     <PackageReference Include="Unidecode.NET" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ManualTestSession.cs" Link="Presentation\BlockCheck2ManualTestSession.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\IBlockCheck2ManualTestHost.cs" Link="Presentation\IBlockCheck2ManualTestHost.cs" />
-    <Compile Include="..\CDPIUI\Helper\AddOns\BlockCheck2\BlockCheckReportHistoryEntry.cs" Link="AddOns\BlockCheckReportHistoryEntry.cs" />
-    <Compile Include="..\CDPIUI\Helper\AddOns\BlockCheck2\BlockCheckReportHistoryReader.cs" Link="AddOns\BlockCheckReportHistoryReader.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ReportExport.cs" Link="Presentation\BlockCheck2ReportExport.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2ReportWindowRequests.cs" Link="Presentation\BlockCheck2ReportWindowRequests.cs" />
     <Compile Include="..\CDPIUI\ViewModels\BlockCheck2\BlockCheck2SelectedStrategyTest.cs" Link="Presentation\BlockCheck2SelectedStrategyTest.cs" />

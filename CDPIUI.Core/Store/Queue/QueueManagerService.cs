@@ -38,15 +38,15 @@ internal class QueueManagerService : IQueueManagerService
 
             lock (_queueLock)
             {
-                if (GetOperationIdFromItemId(itemId) == null)
+                if (GetOperationIdFromItemId(itemId) != null)
+                    return;
+
+                var opId = Guid.NewGuid().ToString();
+                _queue.Enqueue(new QueueItemModel(itemId, opId, version, cleanDirectoryBeforeInstalling, packFilePath: packFile)
                 {
-                    var opId = Guid.NewGuid().ToString();
-                    _queue.Enqueue(new QueueItemModel(itemId, opId, version, cleanDirectoryBeforeInstalling, packFilePath: packFile)
-                    {
-                        VerifiedPack = verifiedPack,
-                    });
-                    packOwnedByQueue = verifiedPack != null;
-                }
+                    VerifiedPack = verifiedPack,
+                });
+                packOwnedByQueue = verifiedPack != null;
             }
             TryProcessNext();
         }
