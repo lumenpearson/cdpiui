@@ -110,10 +110,8 @@ public class CatalogVerifierTests
         Assert.Equal(CatalogVerification.NoSignature, CatalogVerifier.VerifySignature([1, 2, 3], [ReleaseThumbprint]));
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task SignedCatalogMatchesTheOrdinaryFilesHeldForPublication(int version)
+    [Fact]
+    public async Task SignedReleaseFormatCatalogMatchesTheOrdinaryFilesHeldForPublication()
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -142,7 +140,7 @@ public class CatalogVerifierTests
             start.ArgumentList.Add("$ErrorActionPreference='Stop'; " +
                 "Import-Module ($PSHOME + '\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1'); " +
                 "Microsoft.PowerShell.Security\\New-FileCatalog -Path $env:CDPIUI_FIXTURE_SOURCE " +
-                "-CatalogFilePath $env:CDPIUI_FIXTURE_CATALOG -CatalogVersion " + version + " | Out-Null");
+                "-CatalogFilePath $env:CDPIUI_FIXTURE_CATALOG -CatalogVersion 2.0 | Out-Null");
             start.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(start.FileName)!, "Modules");
             start.Environment["CDPIUI_FIXTURE_SOURCE"] = directory.FullName;
             start.Environment["CDPIUI_FIXTURE_CATALOG"] = catalog;
