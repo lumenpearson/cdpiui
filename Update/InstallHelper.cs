@@ -15,10 +15,9 @@ namespace Update;
 
 public class InstallHelper
 {
-    // New files inherit read/execute for normal users. A move inside the same volume can
-    // retain that ACL when the staged file becomes part of the application.
-    private const string WorkingDirectoryDacl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
-    private const string StagedFileDacl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
+    private const string TrustedOwner = "O:BA";
+    private const string WorkingDirectoryDacl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    private const string StagedFileDacl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
     private const string ApplyMarkerName = ".update-in-progress";
     private const string StagingDirectoryName = ".update-staging";
     private const string BackupDirectoryName = ".update-backup";
@@ -279,7 +278,7 @@ public class InstallHelper
         }
     }
 
-    private void PrepareWriteDirectory(string path)
+    private void PrepareWriteDirectory(string path, bool privateWork = false)
     {
         EnsureUpdatePath(path);
         if (!_enforceProtectedPaths)
@@ -306,7 +305,7 @@ public class InstallHelper
             return;
 
         var security = new DirectorySecurity();
-        security.SetSecurityDescriptorSddlForm(WorkingDirectoryDacl);
+        security.SetSecurityDescriptorSddlForm(privateWork ? WorkingDirectoryDacl : TrustedOwner);
         while (missing.TryPop(out string directory))
         {
             new DirectoryInfo(directory).Create(security);
@@ -317,7 +316,7 @@ public class InstallHelper
 
     private void CreateWorkingDirectory(string path)
     {
-        PrepareWriteDirectory(path);
+        PrepareWriteDirectory(path, privateWork: true);
         RequireProtectedWorkingTree(path);
     }
 
@@ -505,7 +504,7 @@ public class InstallHelper
     private void ExtractEntry(ZipArchiveEntry entry, string stagedPath)
     {
         EnsureUpdatePath(stagedPath);
-        PrepareWriteDirectory(Path.GetDirectoryName(stagedPath));
+        PrepareWriteDirectory(Path.GetDirectoryName(stagedPath), privateWork: true);
         // An entry that gives more data than its header says stops the update, as in the tray.
         if (!_enforceProtectedPaths)
         {
@@ -580,11 +579,13 @@ public class InstallHelper
                 PrepareWriteDirectory(Path.GetDirectoryName(destPath));
 
                 bool backedUp = false;
-                if (File.Exists(destPath))
+                bool replacing = File.Exists(destPath);
+                if (_enforceProtectedPaths)
+                    UseDestinationAccessControl(stagedPath, destPath, replacing);
+                if (replacing)
                 {
-                    RequireProtectedFile(destPath);
                     PrepareBackupDirectory();
-                    PrepareWriteDirectory(Path.GetDirectoryName(backupPath));
+                    PrepareWriteDirectory(Path.GetDirectoryName(backupPath), privateWork: true);
                     File.Move(destPath, backupPath);
                     backedUp = true;
                 }
@@ -612,6 +613,50 @@ public class InstallHelper
             else if (ex is UnsafeUpdatePathException unsafePath)
                 ReportUnsafePath(unsafePath);
             return false;
+        }
+    }
+
+    private void UseDestinationAccessControl(string stagedPath, string destination, bool replacing)
+    {
+        FileSecurity access;
+        if (replacing)
+        {
+            RequireProtectedFile(destination);
+            access = new FileInfo(destination).GetAccessControl(AccessControlSections.Access);
+        }
+        else
+        {
+            access = ReadInheritedFileAccess(Path.GetDirectoryName(destination));
+        }
+
+        // A same-volume move can retain the source ACL. Keep the intended destination rights,
+        // including inherited rules, instead of publishing with the private staging ACL.
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
+        new FileInfo(stagedPath).SetAccessControl(access);
+        RequireProtectedFile(stagedPath);
+    }
+
+    private FileSecurity ReadInheritedFileAccess(string directory)
+    {
+        string probe = Path.Combine(directory, ".cdpiui-acl-" + Guid.NewGuid().ToString("N"));
+        bool ownsProbe = false;
+        try
+        {
+            // Let Windows compute actual inheritance on an empty file. Its owner is fixed
+            // when the file is opened, regardless of the updater token's default owner.
+            var owner = new FileSecurity();
+            owner.SetSecurityDescriptorSddlForm(TrustedOwner);
+            using FileStream file = new FileInfo(probe).Create(FileMode.CreateNew,
+                FileSystemRights.Write | FileSystemRights.ReadPermissions, FileShare.Read,
+                4096, FileOptions.None, owner);
+            ownsProbe = true;
+            RequireProtectedFile(probe);
+            return file.GetAccessControl();
+        }
+        finally
+        {
+            if (ownsProbe)
+                File.Delete(probe);
         }
     }
 
