@@ -27,7 +27,14 @@ public static class PackageStaging
             throw new UnauthorizedAccessException("The desktop user can change the application update path.");
 
         string root = Path.Combine(applicationDirectory, ".staging");
-        Directory.CreateDirectory(root);
+        try
+        {
+            _ = File.GetAttributes(root);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Directory.CreateDirectory(root);
+        }
         if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
             throw new UnauthorizedAccessException("The desktop user can change the update staging root.");
 
