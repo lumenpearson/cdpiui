@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
-using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
@@ -177,48 +176,84 @@ public class Utils
         return scale;
     }
 
-    public static async Task GrantAccess(string file, bool conptySignal)
+    public static async Task GrantAccess(StoreAccessTargetIds target, bool conptySignal)
     {
-        if (!TrustedPaths.IsInStore(file, "access change"))
-        {
-            if (conptySignal)
-                await PipeHelper.SendGrantAccessPacket(false);
-            return;
-        }
-
         try
         {
-            bool exists = System.IO.Directory.Exists(file);
-            if (!exists)
-            {
-                DirectoryInfo di = System.IO.Directory.CreateDirectory(file);
-            }
-            DirectoryInfo dInfo = new DirectoryInfo(file);
-            DirectorySecurity dSecurity = dInfo.GetAccessControl();
+            if (!TryResolveStoreTarget(target, out string dataRoot, out StoreDirectoryIds directory))
+                throw new UnauthorizedAccessException($"The Store access target {target} is not allowed for this installation.");
+
             // Only the user the tray runs for gets write access: these directories hold
             // the executables that the tray starts elevated.
             SecurityIdentifier user = WindowsIdentity.GetCurrent().User
                 ?? throw new InvalidOperationException("Cannot get the current user.");
-            dSecurity.AddAccessRule(
-                new FileSystemAccessRule(
-                    user,
-                    FileSystemRights.Modify,
-                    InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit,
-                    PropagationFlags.None,
-                    AccessControlType.Allow
-                    )
-                );
-            dInfo.SetAccessControl(dSecurity);
+            StoreAccessGrant.Grant(dataRoot, directory, user);
             if (conptySignal)
                 await PipeHelper.SendGrantAccessPacket(true);
             return;
         }
         catch (Exception ex)
         {
-            Logger.Instance.CreateErrorLog(nameof(Utils), $"Cannot grant access for \"{file}\". Exception message: {ex.Message}");
+            Logger.Instance.CreateErrorLog(nameof(Utils), $"Cannot grant access for Store target {target}. Exception message: {ex.Message}");
         }
 
         if (conptySignal)
             await PipeHelper.SendGrantAccessPacket(false);
+    }
+
+    private static bool TryResolveStoreTarget(
+        StoreAccessTargetIds target,
+        out string dataRoot,
+        out StoreDirectoryIds directory)
+    {
+        bool applicationDirectory;
+        switch (target)
+        {
+            case StoreAccessTargetIds.ApplicationStore:
+                applicationDirectory = true;
+                directory = StoreDirectoryIds.Store;
+                break;
+            case StoreAccessTargetIds.ApplicationItems:
+                applicationDirectory = true;
+                directory = StoreDirectoryIds.Items;
+                break;
+            case StoreAccessTargetIds.ApplicationLocalCache:
+                applicationDirectory = true;
+                directory = StoreDirectoryIds.LocalCache;
+                break;
+            case StoreAccessTargetIds.ApplicationRepoCache:
+                applicationDirectory = true;
+                directory = StoreDirectoryIds.RepoCache;
+                break;
+            case StoreAccessTargetIds.ProfileStore:
+                applicationDirectory = false;
+                directory = StoreDirectoryIds.Store;
+                break;
+            case StoreAccessTargetIds.ProfileItems:
+                applicationDirectory = false;
+                directory = StoreDirectoryIds.Items;
+                break;
+            case StoreAccessTargetIds.ProfileLocalCache:
+                applicationDirectory = false;
+                directory = StoreDirectoryIds.LocalCache;
+                break;
+            case StoreAccessTargetIds.ProfileRepoCache:
+                applicationDirectory = false;
+                directory = StoreDirectoryIds.RepoCache;
+                break;
+            default:
+                dataRoot = string.Empty;
+                directory = default;
+                return false;
+        }
+
+        if (applicationDirectory)
+        {
+            dataRoot = Utils.GetDataDirectory();
+            return !Utils.IsInstalledByMsi() && !string.IsNullOrWhiteSpace(dataRoot);
+        }
+
+        dataRoot = TrustedPaths.GetDesktopUserDataDirectory() ?? string.Empty;
+        return dataRoot.Length > 0;
     }
 }

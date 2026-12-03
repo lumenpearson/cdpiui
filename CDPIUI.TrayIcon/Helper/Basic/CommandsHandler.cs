@@ -328,11 +328,16 @@ internal class CommandsHandler
         {
             case UtilsMessageIds.GrantAccessRequest:
                 {
-                    var path = model.MessageData?["file"];
-                    if (path == null)
+                    string? requestedTarget = model.MessageData?["target"];
+                    if (!Enum.TryParse(requestedTarget, ignoreCase: false, out StoreAccessTargetIds target) ||
+                        !Enum.IsDefined(target) ||
+                        !string.Equals(requestedTarget, target.ToString(), StringComparison.Ordinal))
+                    {
+                        await PipeHelper.SendGrantAccessPacket(false);
                         return;
+                    }
 
-                    await Utils.GrantAccess(path, true);
+                    await Utils.GrantAccess(target, true);
                     return;
                 }
         }
