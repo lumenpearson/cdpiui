@@ -67,7 +67,7 @@ public class UpdatePackageManifestTests : IDisposable
             "main",
             "2.0",
             "main catalog",
-            new("https://releases.example.test/1.1.cdpipatch", "1.1", CatalogDigest(dependency)));
+            new Dependency("https://releases.example.test/1.1.cdpipatch", "1.1", CatalogDigest(dependency)));
 
         Assert.Throws<InvalidDataException>(() =>
             UpdatePackageManifest.VerifyComposition([main], new Version("1.0")));
@@ -81,7 +81,7 @@ public class UpdatePackageManifestTests : IDisposable
             "main",
             "2.0",
             "main catalog",
-            new("https://releases.example.test/1.1.cdpipatch", "1.1", CatalogDigest(dependency)));
+            new Dependency("https://releases.example.test/1.1.cdpipatch", "1.1", CatalogDigest(dependency)));
 
         Assert.Throws<InvalidDataException>(() =>
             UpdatePackageManifest.VerifyComposition([dependency, main], new Version("0.9")));
@@ -95,7 +95,7 @@ public class UpdatePackageManifestTests : IDisposable
             "main",
             "2.0",
             "main catalog",
-            new("https://releases.example.test/1.1.cdpipatch", "1.1", CatalogDigest(dependency)));
+            new Dependency("https://releases.example.test/1.1.cdpipatch", "1.1", CatalogDigest(dependency)));
         File.WriteAllText(Path.Combine(dependency, "catalog.cat"), "different signed catalog");
 
         Assert.Throws<InvalidDataException>(() =>
