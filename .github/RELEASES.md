@@ -224,17 +224,18 @@ signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.Ha
 `CDPIUI.TrayIcon/Helper/Utils.cs` and `CDPIUI.TrayIcon/Helper/PackageStaging.cs` do these steps:
 
 1. Check the path with `TrustedPaths.IsAllowed`.
-2. Copy the file to `<install>\.staging\<GUID>\`. All package checks use this staged copy.
+2. Before staging a ZIP patch, require an installation and staging root protected from the desktop user. Create the ZIP staging directory with an administrator-only ACL. Copy the file to `<install>\.staging\<GUID>\` and use the copy for all package checks.
 3. For an MSI file, verify its Authenticode signature against the pinned certificates.
 4. For a portable update archive, check its `ArchivePaths` limits and extract the copy to `verify\`. Verify the catalog of each `layers/*` folder. If there are no layers, verify the `CDPIUI/` folder.
 5. If a package check fails, attempt to remove the staged copy and show the `UpdateFailure` notification.
-6. For an archive, write a one-use SHA-256 seal beside the exact staged copy that passed catalog verification.
+6. For an archive, write a one-use SHA-256 seal beside the exact staged copy that passed catalog verification. Keep the same read handle open from catalog verification until process launch.
 7. Start `msiexec.exe` for the MSI or start `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>" --language <language>` for the archive. If the launch call returns no process, attempt to remove the staged copy and report the failure. For MSI, request the GUI to close and exit the tray after the launch call returns a process.
 
 [Update/README.md](../Update/README.md) describes `Update.exe`. At startup, the tray attempts to delete the `.staging` folder and logs a warning if cleanup fails. [Issue #87](https://github.com/lumenpearson/cdpiui/issues/87) tracks the remaining consumer-lifetime and cleanup acceptance.
 
-`Update.exe` consumes the seal and checks its package hash before it opens the update window. It
-also checks the same archive limits again before it extracts the package. It does not copy a
+`Update.exe` checks that the installation and staged files are protected. It consumes the seal and
+checks its package hash before it opens the update window. It checks the archive limits again and
+extracts through the same read handle it used to verify the hash. It does not copy a
 `catalog.cat` file from a patch into the installation folder. It also does not remove files that
 are not in the patch, because a patch contains only the changed files.
 

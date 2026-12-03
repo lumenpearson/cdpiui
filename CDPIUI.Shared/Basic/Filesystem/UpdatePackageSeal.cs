@@ -26,16 +26,16 @@ static class UpdatePackageSeal
 
     public static string GetPath(string packagePath) => Path.GetFullPath(packagePath) + SealSuffix;
 
-    public static void Create(string packagePath)
+    public static void Create(string packagePath, Stream archive)
     {
-        byte[] digest = Encoding.ASCII.GetBytes(ComputeHash(packagePath));
+        byte[] digest = Encoding.ASCII.GetBytes(ComputeHash(archive));
         using var output = new FileStream(
             GetPath(packagePath), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
         output.Write(digest, 0, digest.Length);
         output.Flush(true);
     }
 
-    public static bool TryConsume(string packagePath)
+    public static bool TryConsume(string packagePath, Stream archive)
     {
         using var seal = new FileStream(
             GetPath(packagePath),
@@ -58,15 +58,15 @@ static class UpdatePackageSeal
         }
 
         string expected = Encoding.ASCII.GetString(expectedBytes);
-        return string.Equals(expected, ComputeHash(packagePath), StringComparison.Ordinal);
+        return string.Equals(expected, ComputeHash(archive), StringComparison.Ordinal);
     }
 
-    private static string ComputeHash(string packagePath)
+    private static string ComputeHash(Stream archive)
     {
-        using var input = new FileStream(
-            Path.GetFullPath(packagePath), FileMode.Open, FileAccess.Read, FileShare.Read);
+        archive.Position = 0;
         using SHA256 sha256 = SHA256.Create();
-        byte[] digest = sha256.ComputeHash(input);
+        byte[] digest = sha256.ComputeHash(archive);
+        archive.Position = 0;
         var text = new char[digest.Length * 2];
         for (int index = 0; index < digest.Length; index++)
         {

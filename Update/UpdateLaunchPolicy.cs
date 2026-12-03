@@ -3,16 +3,18 @@ using System.IO;
 
 namespace Update;
 
-internal sealed class UpdateLaunchRequest
+internal sealed class UpdateLaunchRequest : IDisposable
 {
-    public UpdateLaunchRequest(string archivePath, string destinationPath)
+    public UpdateLaunchRequest(FileStream archive, string destinationPath)
     {
-        ArchivePath = archivePath;
+        Archive = archive;
         DestinationPath = destinationPath;
     }
 
-    public string ArchivePath { get; }
+    internal FileStream Archive { get; }
     public string DestinationPath { get; }
+
+    public void Dispose() => Archive.Dispose();
 }
 
 /// <summary>
@@ -31,12 +33,14 @@ internal static class UpdateLaunchPolicy
         string[] arguments,
         string applicationDirectory,
         out UpdateLaunchRequest request) =>
-        TryCreate(arguments, applicationDirectory, Environment.ProcessPath, out request);
+        TryCreate(arguments, applicationDirectory, Environment.ProcessPath,
+            PrivilegedPathTrust.IsProtectedApplicationDirectory, out request);
 
     internal static bool TryCreate(
         string[] arguments,
         string applicationDirectory,
         string executablePath,
+        Func<string, string[], bool> isProtectedDirectory,
         out UpdateLaunchRequest request)
     {
         request = null;
@@ -75,6 +79,7 @@ internal static class UpdateLaunchPolicy
         if (string.IsNullOrWhiteSpace(archive) || string.IsNullOrWhiteSpace(destination))
             return false;
 
+        FileStream heldArchive = null;
         try
         {
             string applicationPath = NormalizeDirectory(applicationDirectory);
@@ -82,25 +87,36 @@ internal static class UpdateLaunchPolicy
                 return false;
             if (!string.Equals(NormalizeDirectory(destination), applicationPath, StringComparison.OrdinalIgnoreCase))
                 return false;
+            if (!isProtectedDirectory(applicationPath, [executablePath, Path.Combine(applicationPath, "CDPIUI_TrayIcon.exe")]))
+                return false;
 
             string archivePath = Path.GetFullPath(archive);
             string stagingPath = Path.Combine(applicationPath, StagingDirectoryName);
-            if (!HasStagedPackageShape(archivePath, stagingPath) || !File.Exists(archivePath))
+            if (!HasStagedPackageShape(archivePath, stagingPath))
                 return false;
 
             string sealPath = UpdatePackageSeal.GetPath(archivePath);
             // These checks include the .staging root, its GUID directory and both files.
             ArchivePaths.EnsureNoReparsePoints(applicationPath, archivePath);
             ArchivePaths.EnsureNoReparsePoints(applicationPath, sealPath);
-            if (!UpdatePackageSeal.TryConsume(archivePath))
+            if (!isProtectedDirectory(Path.GetDirectoryName(archivePath), [archivePath, sealPath]))
                 return false;
-            request = new UpdateLaunchRequest(archivePath, applicationPath);
+
+            heldArchive = File.Open(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!UpdatePackageSeal.TryConsume(archivePath, heldArchive))
+                return false;
+            request = new UpdateLaunchRequest(heldArchive, applicationPath);
+            heldArchive = null;
             return true;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidDataException or IOException or
             NotSupportedException or System.Security.Cryptography.CryptographicException or UnauthorizedAccessException)
         {
             return false;
+        }
+        finally
+        {
+            heldArchive?.Dispose();
         }
     }
 

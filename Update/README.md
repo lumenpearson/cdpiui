@@ -25,10 +25,13 @@ Only the elevated tray starts `Update.exe`. The sequence is as follows:
    (`CDPIUI.Core/Features/ApplicationUpdate.cs`).
 2. The tray receives the message (`CDPIUI.TrayIcon/Helper/Basic/CommandsHandler.cs`) and calls
    `Utils.StartUpdate` (`CDPIUI.TrayIcon/Helper/Utils.cs`).
-3. The tray copies the package to `<install>\.staging\<GUID>\`.
-4. The tray verifies the signed catalog of each layer (`CDPIUI.TrayIcon/Helper/PackageStaging.cs`).
-5. The tray writes a one-use SHA-256 seal beside the exact verified package.
-6. The tray starts `Update.exe` with this command line:
+3. The tray checks that the signed-in desktop user cannot change the installation path or the
+   staging root. It copies the package to a new administrator-only `<install>\.staging\<GUID>\`
+   directory. The elevated ZIP update stops if the installation is writable by the desktop user.
+4. The tray holds the staged package open for reading while it verifies the signed catalogs and
+   records the archive's SHA-256 in a one-use seal beside the package
+   (`CDPIUI.TrayIcon/Helper/PackageStaging.cs`).
+5. The tray starts `Update.exe` with this command line:
 
 ```
 Update.exe --directory-to-zip "<staged .cdpipatch>" --destination-directory "<install folder>"
@@ -44,8 +47,9 @@ Notes on the arguments (`Update/Program.cs`):
 - The package must be the tray's existing `<install>\.staging\<GUID>\<file>` copy. The tool
   rejects links in that path, so caller-selected bytes outside protected staging are not an
   update capability.
-- The updater consumes the protected seal and requires its hash to match the package before the
-  update window opens.
+- The updater independently checks that the installation, staged archive, and seal are protected.
+  It consumes the seal and verifies its hash before the window opens. It extracts the archive
+  through the same read handle it used to verify the hash.
 - The running file must be `Update.exe` in that same application folder; a renamed copy cannot
   consume an update command.
 - `--destination-directory` must name the folder that contains `Update.exe`. The tool uses that

@@ -33,6 +33,7 @@ public class InstallHelper
     }
 
     private string _archiveFilePath;
+    private FileStream _verifiedArchive;
     private string _targetFolder;
     private string _targetExecutable;
     private bool _ownsBackup;
@@ -53,11 +54,18 @@ public class InstallHelper
     public void Init(string archiveFilePath, string targetFolder, string targetExecutable)
     {
         _archiveFilePath = archiveFilePath;
+        _verifiedArchive = null;
         _targetFolder = targetFolder;
         _targetExecutable = targetExecutable;
         _ownsBackup = false;
         _ownsStaging = false;
         FinishStatus = InstallError.None;
+    }
+
+    internal void Init(UpdateLaunchRequest request, string targetExecutable)
+    {
+        Init(null, request.DestinationPath, targetExecutable);
+        _verifiedArchive = request.Archive;
     }
 
     public void StartInstall()
@@ -286,18 +294,21 @@ public class InstallHelper
     /// <returns>Relative paths of the staged files, or null if the update cannot be applied</returns>
     internal async Task<List<string>> StageAsync()
     {
+        using FileStream verifiedArchive = _verifiedArchive;
         if (!CheckWorkingPaths())
             return null;
 
         try
         {
-            if (string.IsNullOrWhiteSpace(_archiveFilePath) || !File.Exists(_archiveFilePath))
+            if (verifiedArchive == null && (string.IsNullOrWhiteSpace(_archiveFilePath) || !File.Exists(_archiveFilePath)))
             {
                 FinishStatus = InstallError.FileNotFound;
                 return null;
             }
 
-            using (var zip = ZipFile.OpenRead(_archiveFilePath))
+            using (ZipArchive zip = verifiedArchive != null
+                ? new ZipArchive(verifiedArchive, ZipArchiveMode.Read, leaveOpen: true)
+                : ZipFile.OpenRead(_archiveFilePath))
             {
                 // The tray checked the same limits before it staged the package. The check here
                 // also covers a package that reaches the tool in another way.

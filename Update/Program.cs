@@ -12,8 +12,8 @@ internal static class Program
         Strings.Language = Localization.LocalePreference.FromArguments(args);
         if (UpdateLaunchPolicy.TryCreate(args, AppContext.BaseDirectory, out UpdateLaunchRequest request))
         {
-            InstallHelper.Instance.Init(request.ArchivePath, request.DestinationPath, "CDPIUI_TrayIcon.exe");
-
+            using var ownedRequest = request;
+            InstallHelper.Instance.Init(ownedRequest, "CDPIUI_TrayIcon.exe");
 
             // The window layout has fixed sizes in pixels. As on .NET Framework without a
             // dpiAware manifest entry, Windows scales the window.
