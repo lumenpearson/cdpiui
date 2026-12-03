@@ -173,7 +173,7 @@ GUI может отправить другую папку в `ReloadTasks`. Тр
 1. Путь должен приниматься `TrustedPaths.IsAllowed`.
 2. Трей копирует пакет в `.staging`.
 3. Для пакета `.msi` у копии должна быть подпись Authenticode сертификатом из `Secret.TrustedCertificates` (`PackageStaging.HasPinnedSignature`). Workflow релиза подписывает `Setup.msi` сертификатом каталогов. Этот сертификат самоподписанный. Поэтому трей принимает цепочку до недоверенного корня, но не принимает изменённый файл или другого подписанта. Затем трей выполняет `msiexec.exe /i "<copy>" /qn+`, закрывает GUI и завершается.
-4. Для пакета ZIP трей проверяет ограничения `ArchivePaths` (число записей, общий размер, степень сжатия) и отклоняет ссылки. Затем распаковывает пакет и проверяет `catalog.cat` каждого слоя с помощью `CatalogVerifier` и `Secret.TrustedCertificates`. Затем выполняет `Update.exe --directory-to-zip "<copy>" --destination-directory "<tray directory>"`.
+4. Для пакета ZIP трей проверяет ограничения `ArchivePaths` (число записей, общий размер, степень сжатия) и отклоняет ссылки. Затем распаковывает пакет и проверяет `catalog.cat` каждого слоя с помощью `CatalogVerifier` и `Secret.TrustedCertificates`. Он читает подписанный основной манифест, повторно вычисляет необходимый суффикс из установленной версии GUI и требует соответствия идентификатора и позиции каждого слоя до запуска `Update.exe --directory-to-zip "<copy>" --destination-directory "<tray directory>"`.
 
 <a id="elevated-start-of-a-program"></a>
 ## Запуск программы с правами администратора

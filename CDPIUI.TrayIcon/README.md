@@ -173,7 +173,7 @@ Component start and stop notifications show only if `NOTIFICATIONS/procState` is
 1. The path must be accepted by `TrustedPaths.IsAllowed`.
 2. The tray copies the package to `.staging`.
 3. For an `.msi` package, the copy must have an Authenticode signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.HasPinnedSignature`). The release workflow signs `Setup.msi` with the catalog certificate. This certificate is self-signed. Thus the tray accepts a chain to an untrusted root, but it does not accept a changed file or another signer. Then the tray runs `msiexec.exe /i "<copy>" /qn+`, closes the GUI and exits.
-4. For a ZIP package, the tray checks the limits of `ArchivePaths` (number of entries, total size, compression ratio) and rejects links. Then it extracts the package and verifies the `catalog.cat` of each layer with `CatalogVerifier` and `Secret.TrustedCertificates`. Then it runs `Update.exe --directory-to-zip "<copy>" --destination-directory "<tray directory>"`.
+4. For a ZIP package, the tray checks the limits of `ArchivePaths` (number of entries, total size, compression ratio) and rejects links. Then it extracts the package and verifies the `catalog.cat` of each layer with `CatalogVerifier` and `Secret.TrustedCertificates`. It reads the signed main manifest, recomputes the required suffix from the installed GUI version and requires every layer identity and position to match before it runs `Update.exe --directory-to-zip "<copy>" --destination-directory "<tray directory>"`.
 
 ## Elevated start of a program
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -62,7 +63,7 @@ public static class PackageStaging
     }
 
     /// <summary>
-    /// Checks the signed catalog of every layer of an application update package
+    /// Checks every layer catalog and the signed manifest that fixes their identities and order.
     /// </summary>
     public static async Task<bool> VerifyUpdatePackageAsync(string stagedPackage)
     {
@@ -110,6 +111,8 @@ public static class PackageStaging
                     return false;
                 }
             }
+
+            UpdatePackageManifest.VerifyComposition(layers, ReadInstalledApplicationVersion());
             return true;
         }
         catch (Exception ex)
@@ -126,6 +129,20 @@ public static class PackageStaging
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot delete the verification folder: {ex.Message}");
             }
         }
+    }
+
+    private static Version ReadInstalledApplicationVersion()
+    {
+        string installationDirectory = Utils.GetDataDirectory();
+        if (string.IsNullOrWhiteSpace(installationDirectory) ||
+            !Path.IsPathFullyQualified(installationDirectory))
+            throw new InvalidDataException("The application installation directory is not valid.");
+
+        string applicationPath = Path.Combine(installationDirectory, "CDPIUI.exe");
+        string? value = FileVersionInfo.GetVersionInfo(applicationPath).FileVersion;
+        if (!Version.TryParse(value, out Version? version))
+            throw new InvalidDataException("The installed application version is not valid.");
+        return version;
     }
 
     /// <summary>

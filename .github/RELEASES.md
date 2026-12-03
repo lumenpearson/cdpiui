@@ -34,11 +34,11 @@ A user starts this workflow manually (`workflow_dispatch`).
 
 | Input | Default | Meaning |
 |-------|---------|---------|
-| `version` | empty | The version for `requirements.json`. If empty, the workflow uses the first `FileVersion` in `CDPIUI/CDPIUI.csproj`. The value must match `^\d+(\.\d+){1,3}$`. |
+| `version` | empty | The version for the signed update manifest. If empty, the workflow uses the first `FileVersion` in `CDPIUI/CDPIUI.csproj`. The value must match `^\d+(\.\d+){1,3}$`. |
 | `previous_repository` | `Storik4pro/cdpiui` | The GitHub.com repository in `OWNER/REPO` format whose release contains the previous `_portable.zip`. |
 | `previous_tag` | empty | The release tag of the previous `_portable.zip`. If empty, the workflow uses the latest release. With `none`, the workflow makes a full patch. |
 | `previous_sha256` | empty | A trusted 64-character SHA-256 for an older asset with no GitHub digest. Use it with an exact `previous_tag`. A supplied value must agree with any published digest. |
-| `patch_urls` | empty | Patches that the application must install first, separated by spaces. The workflow writes them to `patch_urls`. |
+| `patch_urls` | empty | HTTPS patches that the application must install first, separated by spaces. The workflow downloads them and signs their ordered versions, URLs and catalog SHA-256 identities into the main manifest. |
 
 ### Secrets
 
@@ -163,8 +163,8 @@ the updater does not read these names as folders.
 |-----------|----------|---------|
 | `-CurrentDir` | Yes | The publish folder of the new build. |
 | `-PreviousZip` | No | The previous `_portable.zip`. If empty, the patch contains all files. |
-| `-Version` | Yes | The version for `requirements.json`, from `1.2` to `1.2.3.4`. |
-| `-PatchUrls` | No | The `patch_urls` for `requirements.json`. |
+| `-Version` | Yes | The version for the signed update manifest, from `1.2` to `1.2.3.4`. |
+| `-PatchUrls` | No | HTTPS dependency patches. The script downloads them and binds their versions and catalog SHA-256 identities into the signed manifest. |
 | `-OutPatch` | No | The output file. The default is `patch.cdpipatch`. |
 | `-CertificatePath`, `-CertificatePassword` | No | The PFX file that signs the catalog, and its password. |
 | `-TimestampServer` | No | The timestamp server for `Set-AuthenticodeSignature`. The workflow does not use it. |
@@ -172,9 +172,11 @@ the updater does not read these names as folders.
 Rules:
 
 - The patch contains a file if the previous build does not have it, or if its SHA-256 hash is different.
-- The script ignores `catalog.cat` in the current folder.
+- The script ignores reserved `catalog.cat` and `update-manifest.json` files in the current folder.
 - The script stores and compares `Update.exe` as `_Update.exe`.
 - The script fails if no file changed.
+- Every dependency must use the signed manifest format below. Its version must be unique and older than the main version.
+- The script sorts dependencies by version, verifies that each downloaded catalog matches its layer, and signs the ordered URL, version and catalog SHA-256 into the main manifest.
 - The script fails if the signature step fails.
 - The script fails if `Test-FileCatalog` does not return `Valid` for the new catalog.
 
@@ -183,13 +185,15 @@ Rules:
 A `.cdpipatch` file is a ZIP archive with this structure:
 
 ```
-requirements.json     {"patch_urls": [...], "version": "x.y.z.w"}
-CDPIUI/catalog.cat    signed catalog (version 2.0) of all other files in CDPIUI/
-CDPIUI/...            the changed files, at their installed paths
+CDPIUI/update-manifest.json  {"format_version":1,"product":"CDPIUI","version":"x.y.z.w","dependencies":[...]}
+CDPIUI/catalog.cat           signed catalog (version 2.0) of all other files in CDPIUI/
+CDPIUI/...                   the changed files, at their installed paths
 ```
 
-`make_patch.ps1` writes `requirements.json` in UTF-8 without BOM. The application reads it into
-`PatchRequirementsModel` (`CDPIUI.Core/Store/Application/PatchRequirementsModel.cs`).
+`make_patch.ps1` writes `update-manifest.json` in UTF-8 without BOM before it creates the catalog.
+The catalog therefore authenticates the product identity, monotonic version and ordered dependency
+objects. Each dependency object has `url`, `version` and `catalog_sha256` fields. Unknown, missing
+or duplicate manifest fields are rejected.
 
 ## How the application applies a patch
 
@@ -200,19 +204,17 @@ installation (`State.IsApplicationBuildAsSingleFile`), the Store puts the patch 
 `<Store items>/<application id>/patch.cdpipatch`. `GetPatchReadyToInstall` then does these steps:
 
 1. Extract the patch to `Patches\<patch file name without extension>` in the same folder.
-2. Read `requirements.json`. An empty `version` causes an error.
-3. Reject the patch if the installed version is the same or newer.
-4. Verify `CDPIUI/catalog.cat` against the `CDPIUI/` folder.
-5. Check that every nonblank entry of `patch_urls` is an absolute HTTPS URL before any required patch download. The service skips blank entries and then processes the remaining URLs.
-   1. Download the required patch to `required/<index>` in the patch folder. The index is 0 for the first entry, 1 for the next entry, and so on.
-   2. Extract the full archive.
-   3. Read the version from the `requirements.json` of the required patch. If the file or the version is not valid, the operation fails.
-   4. If the installed version is the same or newer, skip the required patch. Also skip it if its version is the same as or newer than the version of the main patch, because the main patch is always the last layer.
-   5. Verify the catalog of the `CDPIUI/` folder of the required patch.
-6. Sort the required patches by version, the oldest first. The sequence in `patch_urls` is not important.
-7. Write a new `patch.cdpipatch` with one layer for each patch (`layers/0/`, `layers/1/`, ...).
-   The main patch is the last layer. Each layer keeps its own `catalog.cat`.
-8. Delete the `Patches` folder.
+2. Verify `CDPIUI/catalog.cat` against the `CDPIUI/` folder before reading control metadata.
+3. Read the authenticated `CDPIUI/update-manifest.json`. Reject another product, format aliases, noncanonical versions, unordered dependencies, non-HTTPS URLs or invalid catalog digests.
+4. Reject the patch if the installed version is the same or newer.
+5. Select only the signed dependency suffix newer than the installed version, preserving the signed order.
+   1. Download each required patch to `required/<index>` in the patch folder.
+   2. Extract the full archive and require its catalog SHA-256 to match the signed main manifest.
+   3. Verify the required patch catalog and then read its signed manifest.
+   4. Require the dependency manifest version to match the version authorized by the main manifest.
+6. Write a new `patch.cdpipatch` with one layer for each patch (`layers/0/`, `layers/1/`, ...).
+   The main patch is the last layer. Each layer keeps its signed manifest and catalog.
+7. Delete the `Patches` folder.
 
 When the Store operation completes without errors, the GUI sends the `BeginApplicationUpdate`
 message to the tray (`CDPIUI.Core/Features/ApplicationUpdate.cs`). For an MSI installation, the
@@ -227,13 +229,14 @@ signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.Ha
 2. Copy the file to `<install>\.staging\<GUID>\`. All package checks use this staged copy.
 3. For an MSI file, verify its Authenticode signature against the pinned certificates.
 4. For a portable update archive, check its `ArchivePaths` limits and extract the copy to `verify\`. Verify the catalog of each `layers/*` folder. If there are no layers, verify the `CDPIUI/` folder.
-5. If a package check fails, attempt to remove the staged copy and show the `UpdateFailure` notification.
-6. Start `msiexec.exe` for the MSI or start `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>" --language <language>` for the archive. If the launch call returns no process, attempt to remove the staged copy and report the failure. For MSI, request the GUI to close and exit the tray after the launch call returns a process.
+5. Read the main manifest only after catalog verification. Recompute the dependency suffix from the installed `CDPIUI.exe` version and require the exact signed catalog identities, versions and order.
+6. If a package check fails, attempt to remove the staged copy and show the `UpdateFailure` notification.
+7. Start `msiexec.exe` for the MSI or start `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>" --language <language>` for the archive. If the launch call returns no process, attempt to remove the staged copy and report the failure. For MSI, request the GUI to close and exit the tray after the launch call returns a process.
 
 [Update/README.md](../Update/README.md) describes `Update.exe`. At startup, the tray attempts to delete the `.staging` folder and logs a warning if cleanup fails. [Issue #87](https://github.com/lumenpearson/cdpiui/issues/87) tracks the remaining checks for staged-file identity, consumer lifetime and cleanup.
 
 `Update.exe` checks the same archive limits again before it extracts the package. It does not copy
-a `catalog.cat` file from a patch into the installation folder. It also does not remove files that
+an `update-manifest.json` or `catalog.cat` file from a patch into the installation folder. It also does not remove files that
 are not in the patch, because a patch contains only the changed files.
 
 ### Catalog check

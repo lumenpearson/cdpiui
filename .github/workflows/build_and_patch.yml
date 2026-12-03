@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version for requirements.json (empty: FileVersion of CDPIUI.csproj)'
+        description: 'Version for signed update manifest (empty: FileVersion of CDPIUI.csproj)'
         required: false
         default: ''
       previous_repository:
@@ -20,7 +20,7 @@ on:
         required: false
         default: ''
       patch_urls:
-        description: 'Patches that must be installed first, separated by spaces (requirements.json patch_urls)'
+        description: 'HTTPS dependency patches to bind into the signed manifest, separated by spaces'
         required: false
         default: ''
 
