@@ -134,7 +134,8 @@ public class Utils
                 return;
             }
         }
-        else if (!await PackageStaging.VerifyUpdatePackageAsync(stagedFile))
+        else if (!await PackageStaging.VerifyUpdatePackageAsync(stagedFile) ||
+            !PackageStaging.SealVerifiedUpdatePackage(stagedFile))
         {
             PackageStaging.Release(stagedFile);
             NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");

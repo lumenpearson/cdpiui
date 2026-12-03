@@ -129,6 +129,24 @@ public static class PackageStaging
     }
 
     /// <summary>
+    /// Records the hash of the exact staged package after its catalogs pass verification. The
+    /// updater consumes this protected seal before it accepts the package.
+    /// </summary>
+    public static bool SealVerifiedUpdatePackage(string stagedPackage)
+    {
+        try
+        {
+            UpdatePackageSeal.Create(stagedPackage);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot seal the update package: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Checks that the file has a valid Authenticode signature that chains to a trusted root
     /// </summary>
     public static bool HasValidSignature(string path)

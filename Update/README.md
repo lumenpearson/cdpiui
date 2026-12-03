@@ -27,7 +27,8 @@ Only the elevated tray starts `Update.exe`. The sequence is as follows:
    `Utils.StartUpdate` (`CDPIUI.TrayIcon/Helper/Utils.cs`).
 3. The tray copies the package to `<install>\.staging\<GUID>\`.
 4. The tray verifies the signed catalog of each layer (`CDPIUI.TrayIcon/Helper/PackageStaging.cs`).
-5. The tray starts `Update.exe` with this command line:
+5. The tray writes a one-use SHA-256 seal beside the exact verified package.
+6. The tray starts `Update.exe` with this command line:
 
 ```
 Update.exe --directory-to-zip "<staged .cdpipatch>" --destination-directory "<install folder>"
@@ -40,7 +41,16 @@ Notes on the arguments (`Update/Program.cs`):
 
 - `--directory-to-zip` is the path of the ZIP package, not of a directory.
 - The tool removes the `"` characters at the start and at the end of each value. A quoted path that ends with `\` gives a trailing `"`.
-- If one of the two arguments is missing, the tool shows an information message and stops.
+- The package must be the tray's existing `<install>\.staging\<GUID>\<file>` copy. The tool
+  rejects links in that path, so caller-selected bytes outside protected staging are not an
+  update capability.
+- The updater consumes the protected seal and requires its hash to match the package before the
+  update window opens.
+- The running file must be `Update.exe` in that same application folder; a renamed copy cannot
+  consume an update command.
+- `--destination-directory` must name the folder that contains `Update.exe`. The tool uses that
+  normalized folder as the destination instead of trusting another caller-selected path.
+- Missing, duplicate or unknown arguments make the tool show an information message and stop.
 
 The project has no manifest of its own. The .NET SDK embeds the default manifest (`asInvoker`). Thus `Update.exe` gets the rights of the tray.
 
@@ -153,13 +163,15 @@ uses the same command and copies `Update.exe` into the release layout. The publi
 contain only `Update.exe`.
 
 The project does not reference `CDPIUI.Shared`, because the tool must not load
-`CDPIUI.Shared.dll` from the folder that it replaces. It compiles two files of `CDPIUI.Shared` as
-links: `Basic/Filesystem/UpdatePackageLayers.cs` and `Basic/Filesystem/ArchivePaths.cs`. Thus the
-tool and the tray use the same layer rule and the same archive limits. With the `UPDATE_TOOL`
-symbol, these classes are `internal` and are in the `Update` namespace.
+`CDPIUI.Shared.dll` from the folder that it replaces. It compiles three files of `CDPIUI.Shared`
+as links: `Basic/Filesystem/UpdatePackageLayers.cs`, `Basic/Filesystem/ArchivePaths.cs` and
+`Basic/Filesystem/UpdatePackageSeal.cs`. Thus the tool and the tray use the same layer rule,
+archive limits and package-seal format. With the `UPDATE_TOOL` symbol, these classes are
+`internal` and are in the `Update` namespace.
 
 ## Tests
 
-`CDPIUI.Tests/Tools/UpdateInstallHelperTests.cs` tests the path checks, the archive limits, the
-layer sequence, the staging rules (`catalog.cat`, `Update.exe`), the apply step and the rollback.
-The tests do not use the window.
+`CDPIUI.Tests/Tools/UpdateLaunchPolicyTests.cs` tests the sealed package handoff, fixed destination
+and command grammar. `CDPIUI.Tests/Tools/UpdateInstallHelperTests.cs` tests the path
+checks, archive limits, layer sequence, staging rules (`catalog.cat`, `Update.exe`), apply step and
+rollback. The tests do not use the window.
