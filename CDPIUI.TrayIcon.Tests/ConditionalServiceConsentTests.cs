@@ -15,6 +15,16 @@ public sealed class ConditionalServiceConsentTests
         Assert.Equal(0, fixture.Stops);
     }
 
+    [Fact]
+    public async Task UnsafeOrUnavailableSnapshotDoesNotStartManualEnrollment()
+    {
+        var fixture = new Fixture { Current = false };
+
+        Assert.Equal(ConditionalServiceResult.ApprovalRequired, await fixture.RunAsync(manual: true));
+        Assert.Equal(0, fixture.Prompts);
+        Assert.Equal(0, fixture.Stops);
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -111,17 +121,33 @@ public sealed class ConditionalServiceConsentTests
         Assert.Equal(1, fixture.Stops);
     }
 
-    [Fact]
-    public async Task OrdinaryWaitDoesNotRequestApproval()
+    [Theory]
+    [InlineData("0")]
+    [InlineData("invalid")]
+    public async Task OrdinaryWaitDoesNotReportServiceOutcome(string interval)
     {
         var fixture = new Fixture();
         var wait = new ConditionalAction { Type = ConditionalActionType.Wait };
-        wait.SetParameter("milliseconds", "0");
+        wait.SetParameter("milliseconds", interval);
         fixture.Task.Actions = [wait];
 
-        Assert.False(await ConditionalActionExecutor.ExecuteTaskAsync(fixture.Task, fixture.CreateConsent(), manual: true));
+        Assert.Equal((false, false), await ConditionalActionExecutor.ExecuteTaskAsync(fixture.Task, fixture.CreateConsent(), manual: true));
         Assert.Equal(0, fixture.Prompts);
         Assert.Equal(0, fixture.Stops);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, true, false)]
+    [InlineData(true, true, false, false)]
+    public async Task ExecutorDistinguishesApprovalRequiredFromServiceFailure(
+        bool accept, bool stopWorks, bool approvalRequired, bool serviceFailed)
+    {
+        var fixture = new Fixture { Accept = accept, StopWorks = stopWorks };
+
+        Assert.Equal((approvalRequired, serviceFailed),
+            await ConditionalActionExecutor.ExecuteTaskAsync(fixture.Task, fixture.CreateConsent(), manual: true));
+        Assert.Equal(accept ? 1 : 0, fixture.Stops);
     }
 
     [Fact]
@@ -152,6 +178,7 @@ public sealed class ConditionalServiceConsentTests
         public bool Current { get; set; } = true;
         public bool Accept { get; init; } = true;
         public bool SaveWorks { get; init; } = true;
+        public bool StopWorks { get; init; } = true;
         public Action? OnPrompt { get; set; }
         public Action? BeforeService { get; set; }
         public int Prompts { get; private set; }
@@ -182,7 +209,7 @@ public sealed class ConditionalServiceConsentTests
                     if (!canStop())
                         return System.Threading.Tasks.Task.FromResult(false);
                     Stops++;
-                    return System.Threading.Tasks.Task.FromResult(true);
+                    return System.Threading.Tasks.Task.FromResult(StopWorks);
                 });
     }
 }

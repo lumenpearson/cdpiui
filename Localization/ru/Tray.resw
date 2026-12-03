@@ -108,6 +108,9 @@
   <data name="ConditionalServiceApprovalRequired" xml:space="preserve">
     <value>Для остановки сетевой службы требуется разрешение. В защищённой установке выберите сохранённую задачу и нажмите [Выполнить], чтобы проверить действие.</value>
   </data>
+  <data name="ConditionalServiceStopFailed" xml:space="preserve">
+    <value>Не удалось остановить сетевую службу при выполнении задачи «{0}».</value>
+  </data>
   <data name="TrayErrorTitle" xml:space="preserve">
     <value>Значок в области уведомлений</value>
   </data>

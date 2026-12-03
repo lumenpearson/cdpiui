@@ -108,6 +108,9 @@ Task: {0}</value>
   <data name="ConditionalServiceApprovalRequired" xml:space="preserve">
     <value>The network service action requires approval. Select the saved task and select Run in a protected installation to review it.</value>
   </data>
+  <data name="ConditionalServiceStopFailed" xml:space="preserve">
+    <value>Task “{0}” could not stop the network service.</value>
+  </data>
   <data name="TrayErrorTitle" xml:space="preserve">
     <value>Notify icon</value>
   </data>

@@ -70,7 +70,11 @@ internal sealed class ConditionalServiceApprovalStore
         try
         {
             string root = Utils.GetDataDirectory();
-            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(root, Environment.ProcessPath))
+            if (string.IsNullOrEmpty(root))
+                return false;
+            string trayExecutable = Path.Combine(root, "CDPIUI_TrayIcon.exe");
+            if (!string.Equals(Environment.ProcessPath, trayExecutable, StringComparison.OrdinalIgnoreCase) ||
+                !PrivilegedPathTrust.IsProtectedApplicationDirectory(root, trayExecutable, PipeAccessPolicy.ExpectedClientPath))
                 return false;
 
             string directory = Path.Combine(root, ".trust");
@@ -100,7 +104,8 @@ internal sealed class ConditionalServiceApprovalStore
             records = read;
             return true;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            InvalidDataException or JsonException)
         {
             return false;
         }

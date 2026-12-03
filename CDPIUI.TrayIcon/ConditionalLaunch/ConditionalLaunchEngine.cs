@@ -29,6 +29,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     private int _isPolling;
     private long _approvalGeneration;
     private bool _approvalSnapshotReady;
+    private bool _approvalSnapshotNeedsDesktopUser;
     // Without process triggers the process list is not read at all.
     private volatile bool _hasProcessTriggers;
     private bool _disposed;
@@ -104,6 +105,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
                 return;
 
             _approvalSnapshotReady = false;
+            _approvalSnapshotNeedsDesktopUser = false;
             generation = ++_approvalGeneration;
 
             // The GUI may have replaced the folder at the same path since the watcher opened it.
@@ -140,7 +142,9 @@ internal sealed class ConditionalLaunchEngine : IDisposable
                     if (!_disposed && _approvalGeneration == generation)
                     {
                         ApplyLoadedTasks(loadedTasks, skippedFiles);
-                        _approvalSnapshotReady = _approvalStore.Reconcile(GetDesktopUser(), loadedTasks);
+                        string? desktopUser = GetDesktopUser();
+                        _approvalSnapshotNeedsDesktopUser = desktopUser == null;
+                        _approvalSnapshotReady = desktopUser != null && _approvalStore.Reconcile(desktopUser, loadedTasks);
                     }
                 }
             },
@@ -358,6 +362,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
             if (_disposed)
                 return;
 
+            TaskFilesChanged(sender, new FileSystemEventArgs(WatcherChangeTypes.Changed, _tasksDirectory ?? string.Empty, null));
             if (_tasksDirectory is { } directory && TrustedPaths.IsAllowed(directory, "conditional tasks directory"))
             {
                 try
@@ -365,7 +370,6 @@ internal sealed class ConditionalLaunchEngine : IDisposable
                 catch (Exception ex) { Logger.Instance.CreateErrorLog(nameof(ConditionalLaunchEngine), $"Cannot watch the task folder: {ex.Message}"); }
             }
         }
-        TaskFilesChanged(sender, new FileSystemEventArgs(WatcherChangeTypes.Changed, _tasksDirectory ?? string.Empty, null));
     }
 
     private static string GetSignature(ConditionalTask task) =>
@@ -391,12 +395,22 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         long generation;
         lock (_sync)
         {
-            if (_disposed || !_approvalSnapshotReady)
+            if (_disposed || (!_approvalSnapshotReady && !_approvalSnapshotNeedsDesktopUser))
                 return false;
 
             ConditionalTask[] matches = _loadedTasks.Where(item =>
                 Guid.TryParse(item.Id, out Guid candidate) && candidate == taskId).ToArray();
             if (matches.Length != 1 || ConditionalServiceConsent.Fingerprint(matches[0]) != fingerprint)
+                return false;
+
+            // The desktop owner can be unavailable while the shell starts. A successfully published,
+            // unchanged snapshot can reconcile once after the owner becomes available.
+            if (_approvalSnapshotNeedsDesktopUser && GetDesktopUser() is string desktopUser)
+            {
+                _approvalSnapshotNeedsDesktopUser = false;
+                _approvalSnapshotReady = _approvalStore.Reconcile(desktopUser, _loadedTasks);
+            }
+            if (!_approvalSnapshotReady)
                 return false;
             generation = _approvalGeneration;
         }
@@ -410,7 +424,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
                 return false;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
-            InvalidOperationException or System.Xml.XmlException)
+            InvalidDataException or InvalidOperationException or System.Xml.XmlException)
         {
             return false;
         }
@@ -427,6 +441,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
                 return;
 
             _approvalSnapshotReady = false;
+            _approvalSnapshotNeedsDesktopUser = false;
             _approvalGeneration++;
 
             _reloadTimer?.Dispose();

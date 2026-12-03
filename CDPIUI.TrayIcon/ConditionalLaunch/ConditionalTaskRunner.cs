@@ -45,7 +45,8 @@ internal sealed class ConditionalTaskRunner
             Logger.Instance.CreateDebugLog(
                 nameof(ConditionalLaunchEngine),
                 $"Starting conditional task '{task.Name}' ({task.Id}).");
-            if (await ConditionalActionExecutor.ExecuteTaskAsync(task, _consent, manual))
+            var (approvalRequired, serviceFailed) = await ConditionalActionExecutor.ExecuteTaskAsync(task, _consent, manual);
+            if (approvalRequired)
             {
                 bool showNotice;
                 lock (_sync)
@@ -63,19 +64,21 @@ internal sealed class ConditionalTaskRunner
 
             lock (_sync)
                 _approvalNotices.Remove(task.Id);
-            Logger.Instance.CreateDebugLog(
-                nameof(ConditionalLaunchEngine),
-                $"Conditional task '{task.Name}' ({task.Id}) completed.");
-            if (SettingsManager.Instance.GetValueOrDefault<bool>(
+            if (!serviceFailed)
+            {
+                Logger.Instance.CreateDebugLog(
+                    nameof(ConditionalLaunchEngine),
+                    $"Conditional task '{task.Name}' ({task.Id}) completed.");
+            }
+            if ((manual && serviceFailed) || SettingsManager.Instance.GetValueOrDefault<bool>(
                 "NOTIFICATIONS",
                 "conditionalLaunchActions",
                 defaultValue: true))
             {
+                string message = serviceFailed ? "ConditionalServiceStopFailed" : "ConditionalLaunchActionCompletedMessage";
                 NotifyHelper.ShowMessage(
                     LocaleHelper.GetLocaleString("ConditionalLaunchNotificationTitle"),
-                    string.Format(
-                        LocaleHelper.GetLocaleString("ConditionalLaunchActionCompletedMessage"),
-                        task.Name),
+                    string.Format(LocaleHelper.GetLocaleString(message), task.Name),
                     string.Empty);
             }
         }

@@ -28,7 +28,7 @@ internal sealed class ConditionalServiceConsent(
             return ConditionalServiceResult.ApprovalRequired;
 
         bool IsCurrent() => (manual || task.IsEnabled) && approval == CreateApproval(desktopUser(), task) && isCurrent(task);
-        bool CanStop() => IsCurrent() && hasApproval(approval);
+        bool CanStop() => hasApproval(approval) && IsCurrent();
 
         if (!CanStop())
         {

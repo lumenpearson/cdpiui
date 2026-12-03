@@ -17,9 +17,11 @@ internal static class ConditionalActionExecutor
     private static readonly ConcurrentDictionary<string, TaskCompletionSource<ConditionalActionResult>>
         PendingCoreActions = new(StringComparer.OrdinalIgnoreCase);
 
-    public static async Task<bool> ExecuteTaskAsync(ConditionalTask task, ConditionalServiceConsent consent, bool manual)
+    public static async Task<(bool ApprovalRequired, bool ServiceFailed)> ExecuteTaskAsync(
+        ConditionalTask task, ConditionalServiceConsent consent, bool manual)
     {
         bool serviceApprovalRequired = false;
+        bool serviceFailed = false;
         foreach (var action in task.Actions)
         {
             ConditionalActionResult result;
@@ -29,6 +31,7 @@ internal static class ConditionalActionExecutor
                 {
                     ConditionalServiceResult outcome = await consent.StopAsync(task, manual);
                     serviceApprovalRequired |= outcome == ConditionalServiceResult.ApprovalRequired;
+                    serviceFailed |= outcome == ConditionalServiceResult.Failed;
                     result = outcome switch
                     {
                         ConditionalServiceResult.Stopped => ConditionalActionResult.Ok(),
@@ -43,6 +46,7 @@ internal static class ConditionalActionExecutor
             }
             catch (Exception ex)
             {
+                serviceFailed |= action.Type == ConditionalActionType.StopNetworkService;
                 result = ConditionalActionResult.Failed(ex.Message);
             }
 
@@ -56,7 +60,7 @@ internal static class ConditionalActionExecutor
             if (task.StopAfterError)
                 break;
         }
-        return serviceApprovalRequired;
+        return (serviceApprovalRequired, serviceFailed);
     }
 
     public static void CompleteCoreAction(
