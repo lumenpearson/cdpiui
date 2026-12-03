@@ -18,7 +18,10 @@ public class InstallHelper
     // New files inherit read/execute for normal users. A move inside the same volume can
     // retain that ACL when the staged file becomes part of the application.
     private const string WorkingDirectoryDacl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+    private const string StagedFileDacl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
     private const string ApplyMarkerName = ".update-in-progress";
+    private const string StagingDirectoryName = ".update-staging";
+    private const string BackupDirectoryName = ".update-backup";
 
     private static InstallHelper _instance;
     private static readonly object SyncRoot = new object();
@@ -205,8 +208,8 @@ public class InstallHelper
         Application.Exit();
     }
 
-    private string StagingFolder => Path.Combine(_targetFolder, ".update-staging");
-    private string BackupFolder => Path.Combine(_targetFolder, ".update-backup");
+    private string StagingFolder => Path.Combine(_targetFolder, StagingDirectoryName);
+    private string BackupFolder => Path.Combine(_targetFolder, BackupDirectoryName);
     private string ApplyMarkerPath => Path.GetFullPath(Path.Combine(_targetFolder, ApplyMarkerName));
     // Files written by the last update, so files dropped from a newer version can be removed.
     // A patch holds only the files that changed since the previous build, so a file that is
@@ -276,20 +279,45 @@ public class InstallHelper
         }
     }
 
-    private void CreateWorkingDirectory(string path)
+    private void PrepareWriteDirectory(string path)
     {
         EnsureUpdatePath(path);
-        if (_enforceProtectedPaths)
-        {
-            var security = new DirectorySecurity();
-            security.SetSecurityDescriptorSddlForm(WorkingDirectoryDacl);
-            new DirectoryInfo(path).Create(security);
-        }
-        else
+        if (!_enforceProtectedPaths)
         {
             Directory.CreateDirectory(path);
+            return;
         }
 
+        // Directory creation does not inherit the parent's owner. Supply the trusted owner
+        // explicitly for each missing component and keep the existing protected directories.
+        var missing = new Stack<string>();
+        string current = path;
+        while (!Directory.Exists(current))
+        {
+            missing.Push(current);
+            current = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(current))
+                throw new UnsafeUpdatePathException(path);
+        }
+
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(current))
+            throw new UnsafeUpdatePathException(current);
+        if (missing.Count == 0)
+            return;
+
+        var security = new DirectorySecurity();
+        security.SetSecurityDescriptorSddlForm(WorkingDirectoryDacl);
+        while (missing.TryPop(out string directory))
+        {
+            new DirectoryInfo(directory).Create(security);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
+                throw new UnsafeUpdatePathException(directory);
+        }
+    }
+
+    private void CreateWorkingDirectory(string path)
+    {
+        PrepareWriteDirectory(path);
         RequireProtectedWorkingTree(path);
     }
 
@@ -398,10 +426,10 @@ public class InstallHelper
                 foreach (var (_, relativePath) in fileEntries)
                 {
                     if (TryGetDestination(_targetFolder, relativePath, out string destination))
-                        EnsureNotApplyMarkerPath(destination);
+                        EnsureNotReservedUpdatePath(destination);
                 }
 
-                Directory.CreateDirectory(_targetFolder);
+                PrepareWriteDirectory(_targetFolder);
                 DeleteWorkingDirectory(StagingFolder);
                 CreateWorkingDirectory(StagingFolder);
                 _ownsStaging = true;
@@ -477,9 +505,26 @@ public class InstallHelper
     private void ExtractEntry(ZipArchiveEntry entry, string stagedPath)
     {
         EnsureUpdatePath(stagedPath);
-        Directory.CreateDirectory(Path.GetDirectoryName(stagedPath));
+        PrepareWriteDirectory(Path.GetDirectoryName(stagedPath));
         // An entry that gives more data than its header says stops the update, as in the tray.
-        ArchivePaths.ExtractToFileBounded(entry, stagedPath);
+        if (!_enforceProtectedPaths)
+        {
+            ArchivePaths.ExtractToFileBounded(entry, stagedPath);
+            return;
+        }
+
+        if (File.Exists(stagedPath))
+        {
+            RequireProtectedFile(stagedPath);
+            ArchivePaths.ExtractToFileBounded(entry, stagedPath);
+            return;
+        }
+
+        var security = new FileSecurity();
+        security.SetSecurityDescriptorSddlForm(StagedFileDacl);
+        using FileStream target = new FileInfo(stagedPath).Create(FileMode.CreateNew, FileSystemRights.Write,
+            FileShare.None, 4096, FileOptions.SequentialScan, security);
+        ArchivePaths.ExtractToStreamBounded(entry, target);
     }
 
     /// <summary>
@@ -532,14 +577,14 @@ public class InstallHelper
                 string relativePath = stagedFiles[i];
                 CurrentFileChanged?.Invoke($"Copying {relativePath}");
                 var (destPath, stagedPath, backupPath) = GetApplyPaths(relativePath);
-                Directory.CreateDirectory(Path.GetDirectoryName(destPath));
+                PrepareWriteDirectory(Path.GetDirectoryName(destPath));
 
                 bool backedUp = false;
                 if (File.Exists(destPath))
                 {
                     RequireProtectedFile(destPath);
                     PrepareBackupDirectory();
-                    Directory.CreateDirectory(Path.GetDirectoryName(backupPath));
+                    PrepareWriteDirectory(Path.GetDirectoryName(backupPath));
                     File.Move(destPath, backupPath);
                     backedUp = true;
                 }
@@ -600,13 +645,17 @@ public class InstallHelper
         }
     }
 
-    private void EnsureNotApplyMarkerPath(string destination)
+    private void EnsureNotReservedUpdatePath(string destination)
     {
         string relativePath = Path.GetRelativePath(_targetFolder, destination);
         int separator = relativePath.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
-        string firstName = separator < 0 ? relativePath : relativePath.Substring(0, separator);
-        if (string.Equals(firstName.TrimEnd(' ', '.'), ApplyMarkerName, StringComparison.OrdinalIgnoreCase))
+        string firstName = (separator < 0 ? relativePath : relativePath.Substring(0, separator)).TrimEnd(' ', '.');
+        if (string.Equals(firstName, ApplyMarkerName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(firstName, StagingDirectoryName, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(firstName, BackupDirectoryName, StringComparison.OrdinalIgnoreCase))
+        {
             throw new UnsafeUpdatePathException(destination);
+        }
     }
 
     private string GetCheckedDestination(string root, string relativePath)
@@ -619,7 +668,7 @@ public class InstallHelper
     private (string Destination, string Staged, string Backup) GetApplyPaths(string relativePath)
     {
         string destination = GetCheckedDestination(_targetFolder, relativePath);
-        EnsureNotApplyMarkerPath(destination);
+        EnsureNotReservedUpdatePath(destination);
         return (destination, GetCheckedDestination(StagingFolder, relativePath),
             GetCheckedDestination(BackupFolder, relativePath));
     }

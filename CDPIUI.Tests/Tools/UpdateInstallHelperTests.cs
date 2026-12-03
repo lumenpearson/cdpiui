@@ -401,12 +401,15 @@ public class UpdateInstallHelperTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
     }
 
-    [Fact]
-    public async Task StagingRejectsTheReservedMarkerBeforeResettingExistingStage()
+    [Theory]
+    [InlineData(ApplyMarkerName)]
+    [InlineData(".update-staging/item.txt")]
+    [InlineData(".UPDATE-BACKUP/item.txt")]
+    public async Task StagingRejectsAReservedPathBeforeResettingExistingStage(string reservedPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Staged("prior.txt"))!);
         File.WriteAllText(Staged("prior.txt"), "prior bytes");
-        WriteArchive(("CDPIUI/ordinary.txt", "ordinary bytes"), ($"CDPIUI/{ApplyMarkerName}", "reserved"));
+        WriteArchive(("CDPIUI/ordinary.txt", "ordinary bytes"), ($"CDPIUI/{reservedPath}", "reserved"));
 
         var helper = CreateHelper();
         Assert.Null(await helper.StageAsync());
@@ -421,7 +424,9 @@ public class UpdateInstallHelperTests : IDisposable
     [InlineData(ApplyMarkerName)]
     [InlineData("Assets/../.UPDATE-IN-PROGRESS")]
     [InlineData(ApplyMarkerName + "/item.txt")]
-    public async Task ApplyRejectsTheReservedMarkerPathBeforeChangingInstalledFiles(string reservedPath)
+    [InlineData(".update-staging/item.txt")]
+    [InlineData(".UPDATE-BACKUP/item.txt")]
+    public async Task ApplyRejectsAReservedPathBeforeChangingInstalledFiles(string reservedPath)
     {
         string installed = Path.Combine(_target, "report.txt");
         File.WriteAllText(installed, "old report");
