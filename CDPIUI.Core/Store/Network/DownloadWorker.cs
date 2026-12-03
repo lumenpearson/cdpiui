@@ -49,6 +49,7 @@ internal class DownloadWorker : IDisposable
     private string? _msiGUID;
 
     public ErrorModel? LastError { get; private set; }
+    internal CancellationToken CallerCancellation => _cancellationToken;
 
     public DownloadWorker(string operationId, CancellationToken cancellationToken, HttpClient? client,
         RequestWorker.ResponseBudget? componentAssetBudget)
@@ -135,6 +136,7 @@ internal class DownloadWorker : IDisposable
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
         try
         {
+            preparation.Token.ThrowIfCancellationRequested();
             if (limits is not AssetPreparationLimits limit)
                 throw new InvalidOperationException($"{operation} requires an asset budget.");
             if (assets.Count > limit.MaxAssets)

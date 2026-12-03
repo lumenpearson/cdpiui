@@ -32,8 +32,9 @@ public sealed class StoreInstallActionDownloadsTests
             }));
             using var worker = CreateWorker(client, staging);
             string archiveDigest = Convert.ToHexString(SHA256.HashData(matchingDigest ? archive : raw));
-            string actions = "DOWNLOAD=https://example.invalid/source.json$SEPARATORcustom-name;" +
-                $"DOWNLOAD=https://example.invalid/source.ZIP$SEPARATORunused-name$SEPARATOR{archiveDigest};";
+            string actions = "download=ignored$SEPARATORignored;DOWNLOAD=ignored$separatorignored;" +
+                "DOWNLOAD=https://example.invalid/source.json$SEPARATORcustom-name;" +
+                $"DOWNLOAD=https://example.invalid/source.ZIP$SEPARATORunused-name$SEPARATOR {archiveDigest} $SEPARATORignored";
 
             bool result = await OnlineItemsInstallationService.ApplyEmittedDownloadsAsync(actions, itemFolder, worker);
 
@@ -77,8 +78,10 @@ public sealed class StoreInstallActionDownloadsTests
             var limits = new DownloadWorker.AssetPreparationLimits(
                 MaxAssets: maxAssets, MaxBytes: 5, Timeout: TimeSpan.FromSeconds(15),
                 Transfer: new RequestWorker.ResponseBudget(3, TimeSpan.FromSeconds(10)));
-            const string actions = "DOWNLOAD=https://example.invalid/first.txt$SEPARATORfirst;" +
+            string actions = "DOWNLOAD=https://example.invalid/first.txt$SEPARATORfirst;" +
                 "DOWNLOAD=https://example.invalid/second.txt$SEPARATORsecond;";
+            if (maxAssets == 1)
+                actions += "DOWNLOAD=not a URL$SEPARATORignored-after-count-refusal";
 
             Assert.False(await OnlineItemsInstallationService.ApplyEmittedDownloadsAsync(actions, itemFolder, worker, limits));
 
@@ -95,8 +98,21 @@ public sealed class StoreInstallActionDownloadsTests
         }
     }
 
-    private static DownloadWorker CreateWorker(HttpClient client, string staging) =>
-        new("action-fixture", CancellationToken.None, staging, new RequestWorker(client, useStoreProxy: false),
+    [Fact]
+    public async Task CancelledPhaseReturnsBeforeValidatingAnEmittedRecord()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        using var client = new HttpClient(new ActionAssetHandler(_ => throw new InvalidOperationException("Unexpected request")));
+        using var worker = CreateWorker(client, string.Empty, cancellation.Token);
+
+        Assert.False(await OnlineItemsInstallationService.ApplyEmittedDownloadsAsync(
+            "DOWNLOAD=not a URL$SEPARATORexample", string.Empty, worker));
+        Assert.Null(worker.LastError);
+    }
+
+    private static DownloadWorker CreateWorker(HttpClient client, string staging, CancellationToken cancellationToken = default) =>
+        new("action-fixture", cancellationToken, staging, new RequestWorker(client, useStoreProxy: false),
             new LoggerBase(actualPath: null, LogSelevirity.WARN));
 
     private static byte[] CreateFixtureArchive()
