@@ -1,0 +1,67 @@
+name: Qualify the xUnit test framework
+
+on:
+  push:
+    branches: [dev/xunit-framework-hosted-evidence]
+    paths:
+      - .github/workflows/xunit-framework-qualification.yml
+      - .github/scripts/compare_xunit_framework.ps1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xunit-framework-evidence-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'lumenpearson/cdpiui'
+    name: Compare ${{ matrix.cohort }} tests
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cohort: windows
+            runner: windows-latest
+          - cohort: portable
+            runner: ubuntu-latest
+    env:
+      DOTNET_CLI_UI_LANGUAGE: en-US
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      BASELINE_REVISION: a3b4e8cdb2165992b01587e5f880bf38055761b6
+      CANDIDATE_REVISION: 484faf6b2524fb8fc9441fdf9404d6673bd3a03a
+    steps:
+      - name: Check out verification script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: evidence
+          persist-credentials: false
+
+      - name: Check out baseline
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.BASELINE_REVISION }}
+          path: baseline
+          persist-credentials: false
+
+      - name: Check out xUnit framework candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.CANDIDATE_REVISION }}
+          path: candidate
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '8.0.428'
+
+      - name: Compare discovery and recorded outcomes
+        shell: pwsh
+        env:
+          XUNIT_FRAMEWORK_COHORT: ${{ matrix.cohort }}
+        run: |
+          ./evidence/.github/scripts/compare_xunit_framework.ps1 -Cohort $env:XUNIT_FRAMEWORK_COHORT -BaselineRevision $env:BASELINE_REVISION -CandidateRevision $env:CANDIDATE_REVISION
