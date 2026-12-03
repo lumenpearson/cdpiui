@@ -59,17 +59,6 @@ public class PipeServiceBase : IDisposable
             try
             {
                 message = await stream.ReadStringAsync(token);
-                if (token.IsCancellationRequested)
-                    break;
-
-                if (string.IsNullOrEmpty(message))
-                {
-                    continue;
-                }
-
-                // Not awaited: a handler can run for minutes. It runs on this thread up to its
-                // first await, so a handler can keep the order of arrival there.
-                _ = RunStringMessageActions(message);
             }
             catch (EndOfStreamException)
             {
@@ -79,7 +68,21 @@ public class PipeServiceBase : IDisposable
             {
                 break;
             }
+            catch (InvalidDataException)
+            {
+                Logger?.CreateWarningLog(nameof(PipeServiceBase), "Rejected a pipe frame. Closing the connection.");
+                break;
+            }
 
+            if (token.IsCancellationRequested)
+                break;
+
+            if (string.IsNullOrEmpty(message))
+                continue;
+
+            // Not awaited: a handler can run for minutes. It runs on this thread up to its
+            // first await, so a handler can keep the order of arrival there.
+            _ = RunStringMessageActions(message);
             Logger?.CreateDebugLog(nameof(PipeServiceBase), $"Received message: {RedactSecrets(message)}");
         }
         Logger?.CreateInfoLog(nameof(PipeServiceBase), $"{stopToken?.IsCancellationRequested}, {connection.IsConnected.ToString()}");

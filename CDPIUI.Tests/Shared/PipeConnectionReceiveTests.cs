@@ -7,6 +7,18 @@ namespace CDPIUI.Tests.Shared;
 public sealed class PipeConnectionReceiveTests
 {
     [Fact]
+    public async Task ReaderRejectionEndsTheReceiveLoopWithoutDispatch()
+    {
+        using var rejected = new RejectingReceivePipe();
+        var receiver = new RecordingReceiver(rejected);
+
+        await receiver.HandleConnectionAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(receiver.Messages);
+        Assert.Equal(1, rejected.ReadAttempts);
+    }
+
+    [Fact]
     public async Task DispatchesOneMessageAndCompletesWhenThePeerCloses()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -66,6 +78,22 @@ public sealed class PipeConnectionReceiveTests
             client.Dispose();
             if (!receive.IsCompleted)
                 await receive.WaitAsync(timeout);
+        }
+    }
+
+    private sealed class RejectingReceivePipe : PipeStream
+    {
+        public RejectingReceivePipe() : base(PipeDirection.In, 0) => IsConnected = true;
+
+        public int ReadAttempts { get; private set; }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            ReadAttempts++;
+            if (ReadAttempts > 1)
+                throw new InvalidOperationException("The reader must stop after rejection.");
+
+            return Task.FromException<int>(new InvalidDataException());
         }
     }
 
