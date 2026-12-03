@@ -236,6 +236,40 @@ public class PipeServer : PipeServiceBase
         await CommandsHandler.HandleCommandAsync(message);
     }
 
+    internal async Task<bool> SendGuiCloseAndWaitAsync(CancellationToken deadline)
+    {
+        if (PipeStream is not { IsConnected: true } connection)
+            return true;
+
+        var peerClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void ObserveDisconnect()
+        {
+            if (!ReferenceEquals(PipeStream, connection))
+                peerClosed.TrySetResult();
+        }
+
+        Disconnected += ObserveDisconnect;
+        try
+        {
+            // The listener can finish between capturing the connection and subscribing.
+            ObserveDisconnect();
+            if (peerClosed.Task.IsCompleted)
+                return true;
+
+            var message = new ApplicationMessageModel { MessageType = ApplicationMessageIds.CloseApplicationUI };
+            if (!await SendMessageOnConnectionAsync(message.ToString(), connection, deadline).WaitAsync(deadline))
+                return peerClosed.Task.IsCompleted;
+
+            // The existing GUI closes its connection when it handles this command.
+            await peerClosed.Task.WaitAsync(deadline);
+            return true;
+        }
+        finally
+        {
+            Disconnected -= ObserveDisconnect;
+        }
+    }
+
     // A disconnect callback runs on the listener and can request stop without joining itself.
     public override void Dispose() => _ = StopAsync();
 
