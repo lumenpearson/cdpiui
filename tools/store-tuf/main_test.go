@@ -19,11 +19,18 @@ type testFixture struct {
 	V1, V2, V2Expired                   map[string][]byte
 	Successor, Unmarked, WrongSuccessor []byte
 	Catalog                             []byte
+	Incomplete                          map[string]map[string][]byte
+	SameVersionSnapshot                 map[string][]byte
 }
 
 func fixture(t *testing.T) testFixture {
 	t.Helper()
-	data, err := os.ReadFile("testdata/fixture.json")
+	return loadFixture(t, "fixture.json")
+}
+
+func loadFixture(t *testing.T, name string) testFixture {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +39,67 @@ func fixture(t *testing.T) testFixture {
 		t.Fatal(err)
 	}
 	return f
+}
+
+func TestRequiresPositiveLengthAndSHA256ForBothMetadataLinks(t *testing.T) {
+	f := loadFixture(t, "metadata-links.json")
+	for name, link := range map[string]string{
+		"snapshot-length": "timestamp to snapshot.json", "snapshot-sha256": "timestamp to snapshot.json",
+		"targets-length": "snapshot to targets.json", "targets-sha256": "snapshot to targets.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			opt := localOptions(t, f)
+			server := httptest.NewTLSServer(serveFiles(f.Incomplete[name]))
+			defer server.Close()
+			opt.primary = server.URL
+			var stdout bytes.Buffer
+			err := run(context.Background(), opt, server.Client(), &stdout)
+			if err == nil || !strings.Contains(err.Error(), link) {
+				t.Fatalf("expected incomplete %s link to fail verification, got %v", link, err)
+			}
+			if _, err := os.Stat(opt.output); !os.IsNotExist(err) || stdout.Len() != 0 {
+				t.Fatal("incomplete metadata link produced a catalog or receipt")
+			}
+		})
+	}
+}
+
+func TestVerifiedSnapshotCacheMustMatchExactBytesBoundByNewTimestamp(t *testing.T) {
+	f := loadFixture(t, "metadata-links.json")
+	opt := localOptions(t, f)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/inconsistent/") {
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, "/inconsistent")
+			serveFiles(f.SameVersionSnapshot).ServeHTTP(w, r)
+			return
+		}
+		serveFiles(f.V1).ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	oldSnapshot := f.V1["/metadata/1.snapshot.json"]
+	newSnapshot := f.SameVersionSnapshot["/metadata/1.snapshot.json"]
+	if len(oldSnapshot) != len(newSnapshot) || bytes.Equal(oldSnapshot, newSnapshot) {
+		t.Fatal("fixture must change the bytes without changing the snapshot size")
+	}
+	opt.primary = server.URL
+	if err := run(context.Background(), opt, server.Client(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	accepted := opt.output
+	opt.output = filepath.Join(filepath.Dir(accepted), "candidate.json")
+	opt.primary, opt.mirror = server.URL+"/inconsistent/", server.URL
+	var stdout bytes.Buffer
+	if err := run(context.Background(), opt, server.Client(), &stdout); err == nil ||
+		!strings.Contains(err.Error(), "timestamp to snapshot.json") || !strings.Contains(err.Error(), "new timestamp version 1 must be >= 2") {
+		t.Fatalf("expected cached snapshot failure and rollback refusal on the mirror, got %v", err)
+	}
+	if _, err := os.Stat(opt.output); !os.IsNotExist(err) || stdout.Len() != 0 {
+		t.Fatal("inconsistent metadata produced a catalog or receipt")
+	}
+	got, err := os.ReadFile(accepted)
+	if err != nil || !bytes.Equal(got, f.Catalog) {
+		t.Fatal("prior output changed")
+	}
 }
 
 func localOptions(t *testing.T, f testFixture) options {

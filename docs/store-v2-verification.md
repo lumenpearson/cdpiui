@@ -25,6 +25,8 @@ The command verifies the catalog and its asset lengths and SHA-256 values withou
 
 Exit codes are 0 for successful verification and receipt, 1 for rejection, 2 for invalid arguments or elevation, and 3 when verification succeeded but receipt publication failed. For exit code 3, the previous receipt may be stale.
 
+Use a fresh Windows test profile for each clean-origin check. Swapping the two configured origins within one profile keeps the same trusted metadata, so this also supports warm-cache checks.
+
 ## Русский
 
 Используйте обычный профиль Windows без повышения прав, открытый тестовый корень и отдельно подтверждённый SHA‑256 корня. Возьмите основной и резервный адреса одной репетиции из [Store №9](https://github.com/lumenpearson/CDPIUI-Store/issues/9).
@@ -34,3 +36,5 @@ Exit codes are 0 for successful verification and receipt, 1 for rejection, 2 for
 Команда проверяет подпись каталога, размер и SHA‑256 каждого файла без распаковки и запуска. Результат появится в `last-run.json` в профиле под `%LOCALAPPDATA%\CDPIUI\StoreV2Probe`. При отказе прежний проверенный каталог тестового профиля сохраняется. Обычный Store продолжает использовать прежний источник и кеш. Проверку установки через обычный Store проводят отдельно.
 
 Код выхода 0 означает успех, 1 — отказ проверки, 2 — неверные аргументы или запуск с повышением прав. Код 3 означает, что каталог проверен, но обновить отчёт не удалось. При коде 3 старый отчёт может быть неактуален.
+
+Для проверки каждого адреса с пустым кешем берите отдельный чистый профиль Windows. Перестановка основного адреса и зеркала в одном профиле сохраняет доверенные метаданные. Так можно повторить проверку с уже заполненным кешем.

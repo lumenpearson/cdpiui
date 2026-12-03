@@ -27,7 +27,7 @@ import (
 
 const (
 	catalogName  = "catalog-v2.json"
-	maxCatalog   = 8 << 20
+	maxCatalog   = 4 << 20
 	maxRoot      = 512000
 	maxRotations = 32
 	roleTimeout  = 20 * time.Second
@@ -199,6 +199,9 @@ func acquireCatalog(ctx context.Context, client *http.Client, origin *url.URL, s
 		known := up.GetTrustedMetadataSet()
 		persist := retainIntermediates(context.WithoutCancel(ctx), store, transport, known)
 		return nil, errors.Join(err, persist)
+	}
+	if err := store.verifyCatalogLinks(ctx, up.GetTrustedMetadataSet()); err != nil {
+		return nil, err
 	}
 	target := up.GetTopLevelTargets()[catalogName]
 	if target == nil || target.Length <= 0 || target.Length > maxCatalog || len(target.Hashes["sha256"]) != sha256.Size {

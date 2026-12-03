@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -206,6 +207,40 @@ func (s *checkpointStore) replace(name string, data []byte) error {
 		return err
 	}
 	return s.root.Rename(temp, name)
+}
+
+func (s *checkpointStore) verifyCatalogLinks(ctx context.Context, trusted trustedmetadata.TrustedMetadata) error {
+	if trusted.Timestamp == nil || trusted.Snapshot == nil || trusted.Targets[metadata.TARGETS] == nil {
+		return errors.New("catalog requires all top-level TUF metadata")
+	}
+	// The updater can accept a previously verified snapshot from cache based on
+	// its version. Bind the exact cached envelope to each accepted parent link.
+	if err := verifyMetadataLink(ctx, s, metadata.TIMESTAMP, metadata.SNAPSHOT,
+		trusted.Timestamp.Signed.Meta["snapshot.json"], trusted.Snapshot, metadata.Snapshot()); err != nil {
+		return err
+	}
+	return verifyMetadataLink(ctx, s, metadata.SNAPSHOT, metadata.TARGETS,
+		trusted.Snapshot.Signed.Meta["targets.json"], trusted.Targets[metadata.TARGETS], metadata.Targets())
+}
+
+func verifyMetadataLink[T metadata.Roles](ctx context.Context, s *checkpointStore, parentRole, role string,
+	link *metadata.MetaFiles, trusted, scratch *metadata.Metadata[T]) error {
+	description := parentRole + " to " + role + ".json"
+	if link == nil || link.Length <= 0 || len(link.Hashes["sha256"]) != sha256.Size {
+		return fmt.Errorf("%s requires a positive length and SHA-256", description)
+	}
+	data, err := s.Load(ctx, role)
+	if err != nil {
+		return fmt.Errorf("%s: %w", description, err)
+	}
+	if err := link.VerifyLengthHashes(data); err != nil {
+		return fmt.Errorf("%s: %w", description, err)
+	}
+	parsed, err := scratch.FromBytes(data)
+	if err != nil || !reflect.DeepEqual(parsed, trusted) {
+		return fmt.Errorf("%s: cached bytes differ from the accepted metadata", description)
+	}
+	return nil
 }
 
 func retainIntermediates(ctx context.Context, s *checkpointStore, f *boundedFetcher, trusted trustedmetadata.TrustedMetadata) error {
