@@ -158,6 +158,12 @@
     <None Remove="Windows\WelcomeWindow.xaml" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(StoreTufProbeExe)' != ''">
+    <Content Include="$(StoreTufProbeExe)" Link="CDPIUI.StoreTuf.exe"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
   <ItemGroup>
     <Content Include="Assets\**">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

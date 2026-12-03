@@ -1177,6 +1177,16 @@
       "changes": "Detailed future-task intake, evidence and immediate acceptance rules."
     },
     {
+      "path": "docs/store-v2-verification.md",
+      "firstIntroduction": "Opt-in Store verification; issue 38",
+      "first_commit": null,
+      "first_author": "lumenpearson",
+      "upstream_path_present": false,
+      "policy": "ASD-STE100 principles for English; equivalent Russian facts",
+      "language": "en/ru",
+      "changes": "Store v2 test build, isolated profile, verification results and acceptance scope."
+    },
+    {
       "path": "docs/task-lifecycle.md",
       "firstIntroduction": "Fork task lifecycle policy; issue203",
       "first_commit": null,
