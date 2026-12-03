@@ -7,6 +7,7 @@ namespace CDPIUI.TrayIcon.Tests;
 
 public sealed class StoreAccessGrantTests : IDisposable
 {
+    private static readonly SecurityIdentifier TestTrustee = new("S-1-5-21-275091429-804638562-1343772083-1001");
     private readonly string _root = Path.Combine(Path.GetTempPath(), "cdpiui-store-access-" + Guid.NewGuid().ToString("N"));
     private readonly string _outside = Path.Combine(Path.GetTempPath(), "cdpiui-store-outside-" + Guid.NewGuid().ToString("N"));
 
@@ -49,8 +50,7 @@ public sealed class StoreAccessGrantTests : IDisposable
     [InlineData(StoreDirectoryIds.RepoCache)]
     public void CreatesOnlyTheRequestedOrdinaryDirectory(StoreDirectoryIds directory)
     {
-        SecurityIdentifier user = CurrentUser();
-        StoreAccessGrant.Grant(_root, directory, user);
+        StoreAccessGrant.Grant(_root, directory, TestTrustee);
 
         string target = directory switch
         {
@@ -63,9 +63,27 @@ public sealed class StoreAccessGrantTests : IDisposable
 
         Assert.True(Directory.Exists(target));
         Assert.Contains(
-            new DirectoryInfo(target).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier))
+            new DirectoryInfo(target).GetAccessControl().GetAccessRules(true, false, typeof(SecurityIdentifier))
                 .OfType<FileSystemAccessRule>(),
-            rule => rule.IdentityReference.Equals(user) && rule.AccessControlType == AccessControlType.Allow &&
+            rule => rule.IdentityReference.Equals(TestTrustee) && rule.AccessControlType == AccessControlType.Allow &&
+                rule.FileSystemRights == FileSystemRights.Modify &&
+                rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit));
+    }
+
+    [Fact]
+    public void GrantPreservesExistingChildAclAndAppliesToNewChildren()
+    {
+        string store = Path.Combine(_root, "Store");
+        DirectoryInfo existingChild = Directory.CreateDirectory(Path.Combine(store, "Items"));
+        byte[] existingSecurity = existingChild.GetAccessControl().GetSecurityDescriptorBinaryForm();
+
+        StoreAccessGrant.Grant(_root, StoreDirectoryIds.Store, TestTrustee);
+
+        Assert.Equal(existingSecurity, existingChild.GetAccessControl().GetSecurityDescriptorBinaryForm());
+        DirectoryInfo newChild = Directory.CreateDirectory(Path.Combine(store, "Cache"));
+        Assert.Contains(
+            newChild.GetAccessControl().GetAccessRules(false, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>(),
+            rule => rule.IdentityReference.Equals(TestTrustee) && rule.AccessControlType == AccessControlType.Allow &&
                 (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify);
     }
 

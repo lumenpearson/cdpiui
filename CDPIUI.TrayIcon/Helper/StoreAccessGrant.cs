@@ -16,6 +16,7 @@ internal static class StoreAccessGrant
     private const uint FileReadAttributes = 0x0080;
     private const uint ReadControl = 0x00020000;
     private const uint WriteDac = 0x00040000;
+    private const uint FileShareNone = 0;
     private const uint FileShareRead = 0x00000001;
     private const uint Win32OpenExisting = 3;
     private const uint OpenExisting = 1;
@@ -56,7 +57,7 @@ internal static class StoreAccessGrant
             foreach (string component in GetRelativeComponents(pathRoot, fullDataRoot))
             {
                 current = OpenRelativeDirectory(current, component, create: false,
-                    FileListDirectory | FileReadAttributes);
+                    FileListDirectory | FileReadAttributes, FileShareRead);
                 handles.Add(current);
                 RequireOrdinaryDirectory(current, component);
             }
@@ -69,7 +70,10 @@ internal static class StoreAccessGrant
                 if (final)
                     access |= WriteDac;
 
-                current = OpenRelativeDirectory(current, storeComponents[index], create: true, access);
+                // Exclusive access on the final directory prevents SetSecurityInfo from walking
+                // existing children. New objects can still inherit the directory's ACEs.
+                current = OpenRelativeDirectory(current, storeComponents[index], create: true, access,
+                    final ? FileShareNone : FileShareRead);
                 handles.Add(current);
                 RequireOrdinaryDirectory(current, storeComponents[index]);
                 RequireSecurityDescriptor(current, storeComponents[index]);
@@ -135,7 +139,8 @@ internal static class StoreAccessGrant
         SafeFileHandle parent,
         string name,
         bool create,
-        uint access)
+        uint access,
+        uint share)
     {
         IntPtr buffer = IntPtr.Zero;
         IntPtr namePointer = IntPtr.Zero;
@@ -168,7 +173,7 @@ internal static class StoreAccessGrant
                 out _,
                 IntPtr.Zero,
                 0,
-                FileShareRead,
+                share,
                 create ? OpenIf : OpenExisting,
                 OpenReparsePoint | SynchronousIoNonAlert | OpenDirectory,
                 IntPtr.Zero,
