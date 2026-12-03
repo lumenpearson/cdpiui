@@ -70,9 +70,9 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
    - The tool stops all remaining `goodbyeDPI`, `CDPIUI` and `CDPIUI_TrayIcon` processes (`Process.Kill`).
    - The tool waits a maximum of 10 s for each process name. If a process continues to run, the tool does not change files.
 2. **Stage the files.**
-   - The tool checks the selected installation and staging paths for links. It checks the old `<install>\.update-staging` tree before removing it. If the old staging tree cannot be removed, staging stops.
+   - The tool checks the selected installation and staging paths for links. It checks the owner and ACL of an existing staging or backup tree before using it. It keeps directories that fail the check. It checks the old `<install>\.update-staging` tree before removing it. If the old staging tree cannot be removed, staging stops.
    - Before it extracts a file, the tool checks the archive limits of the tray (`ArchivePaths.EnsureWithinLimits`): a maximum of 20000 entries, a maximum of 1 GiB of data and a maximum compression ratio of 200 for an entry of 1 MiB or more. If the archive is not within the limits, the tool stops the update. The tray does this check before it starts the tool. The tool does it again, because a package can reach the tool in a different way.
-   - The tool extracts the package into a new `.update-staging` folder.
+   - The tool creates `.update-staging` with a protected Windows ACL before extracting the package. Normal users receive read and execute access on the staged files so those rights remain after the files move into the application directory.
    - The tool stops the update if an entry gives more data than its header says (`ArchivePaths.ExtractToFileBounded`).
    - The tool reads the archive folders `layers/0/`, `layers/1/`, ... in sequence. The application makes packages with these folders.
    - If the archive has no `layers/` folders, the tool reads the `CDPIUI/` folder. A published patch has this folder.
@@ -85,7 +85,7 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
    - Before this, the tool moves the existing file to the same relative path in `<install>\.update-backup`.
    - The tool does not remove installed files. A patch is differential: it contains only the files that changed. Thus a file that is not in the patch stays in the installation folder.
 4. **Roll back after a failure.**
-   - If a move fails, the tool checks the recovery paths and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
+   - If a move fails, the tool checks the recovery paths and the backup file permissions and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
    - If the restore is incomplete, the status becomes `NoOldVersion`.
    - The error message tells the user to install the application again and lists the marker, backup and staging paths. The tool preserves the marker, both folders and any old update manifest for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.

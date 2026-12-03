@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Security.AccessControl;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,6 +15,9 @@ namespace Update;
 
 public class InstallHelper
 {
+    // New files inherit read/execute for normal users. A move inside the same volume can
+    // retain that ACL when the staged file becomes part of the application.
+    private const string WorkingDirectoryDacl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
     private const string ApplyMarkerName = ".update-in-progress";
 
     private static InstallHelper _instance;
@@ -39,6 +43,7 @@ public class InstallHelper
     private bool _ownsBackup;
     private bool _ownsStaging;
     private readonly bool _enforceProtectedPaths;
+    private readonly Func<string, bool> _isProtectedWorkingTree;
     private readonly List<string> _skipFiles = new List<string> { "Update.exe", "catalog.cat" };
 
     public Action<InstallState> InstallationStateChanged;
@@ -53,9 +58,11 @@ public class InstallHelper
     {
     }
 
-    private InstallHelper(bool enforceProtectedPaths)
+    internal InstallHelper(bool enforceProtectedPaths, Func<string, bool> isProtectedWorkingTree = null)
     {
         _enforceProtectedPaths = enforceProtectedPaths;
+        _isProtectedWorkingTree = isProtectedWorkingTree ??
+            (enforceProtectedPaths ? PrivilegedPathTrust.IsProtectedDirectoryTree : null);
     }
 
     public void Init(string archiveFilePath, string targetFolder, string targetExecutable)
@@ -232,7 +239,7 @@ public class InstallHelper
         ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.UnsafeUpdatePath, exception.UpdatePath));
     }
 
-    private bool CheckWorkingPaths(bool inspectStaging = false)
+    private bool CheckWorkingPaths(bool inspectStaging = false, bool requireStaging = false)
     {
         try
         {
@@ -241,6 +248,8 @@ public class InstallHelper
                 return false;
 
             EnsureUpdatePath(StagingFolder);
+            if (requireStaging || Directory.Exists(StagingFolder))
+                RequireProtectedWorkingTree(StagingFolder);
             if (inspectStaging)
                 InspectWorkingDirectory(StagingFolder);
             return CheckBackup();
@@ -250,6 +259,56 @@ public class InstallHelper
             ReportUnsafePath(exception);
             return false;
         }
+    }
+
+    private void RequireProtectedWorkingTree(string path)
+    {
+        if (_isProtectedWorkingTree != null && !_isProtectedWorkingTree(path))
+            throw new UnsafeUpdatePathException(path);
+    }
+
+    private void RequireProtectedFile(string path)
+    {
+        if (_enforceProtectedPaths &&
+            !PrivilegedPathTrust.IsProtectedApplicationDirectory(Path.GetDirectoryName(path), path))
+        {
+            throw new UnsafeUpdatePathException(path);
+        }
+    }
+
+    private void CreateWorkingDirectory(string path)
+    {
+        EnsureUpdatePath(path);
+        if (_enforceProtectedPaths)
+        {
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm(WorkingDirectoryDacl);
+            new DirectoryInfo(path).Create(security);
+        }
+        else
+        {
+            Directory.CreateDirectory(path);
+        }
+
+        RequireProtectedWorkingTree(path);
+    }
+
+    private void PrepareBackupDirectory()
+    {
+        if (_ownsBackup)
+            return;
+
+        if (_enforceProtectedPaths && Directory.Exists(BackupFolder))
+        {
+            EnsureUpdatePath(BackupFolder);
+            RequireProtectedWorkingTree(BackupFolder);
+            // Recreate a verified empty directory so stale inheritable ACEs cannot reach
+            // the backup's new children. A retained nonempty directory is never deleted.
+            Directory.Delete(BackupFolder, recursive: false);
+        }
+
+        CreateWorkingDirectory(BackupFolder);
+        _ownsBackup = true;
     }
 
     private bool CheckApplyMarker()
@@ -274,12 +333,18 @@ public class InstallHelper
         try
         {
             FileAttributes? attributes = ArchivePaths.ReadExistingAttributes(backup);
-            if (attributes is null
-                || ((attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory
-                    && !Directory.EnumerateFileSystemEntries(backup).Any()))
+            if (attributes is null)
                 return true;
+
+            if ((attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory)
+            {
+                RequireProtectedWorkingTree(backup);
+                if (!Directory.EnumerateFileSystemEntries(backup).Any())
+                    return true;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException ||
+            (ex is IOException && ex is not UnsafeUpdatePathException))
         {
             Log($"Cannot inspect update backup {backup}: {ex.Message}");
         }
@@ -338,7 +403,7 @@ public class InstallHelper
 
                 Directory.CreateDirectory(_targetFolder);
                 DeleteWorkingDirectory(StagingFolder);
-                Directory.CreateDirectory(StagingFolder);
+                CreateWorkingDirectory(StagingFolder);
                 _ownsStaging = true;
 
                 var staged = new List<string>();
@@ -431,13 +496,8 @@ public class InstallHelper
     /// </summary>
     internal bool ApplyStaged(List<string> stagedFiles)
     {
-        if (!CheckWorkingPaths())
+        if (!CheckWorkingPaths(requireStaging: true))
             return false;
-        if (_enforceProtectedPaths && !PrivilegedPathTrust.IsProtectedDirectoryTree(StagingFolder))
-        {
-            ReportUnsafePath(new UnsafeUpdatePathException(StagingFolder));
-            return false;
-        }
 
         UpdateApplyMarker marker = null;
         try
@@ -477,7 +537,8 @@ public class InstallHelper
                 bool backedUp = false;
                 if (File.Exists(destPath))
                 {
-                    _ownsBackup = true;
+                    RequireProtectedFile(destPath);
+                    PrepareBackupDirectory();
                     Directory.CreateDirectory(Path.GetDirectoryName(backupPath));
                     File.Move(destPath, backupPath);
                     backedUp = true;
@@ -575,6 +636,7 @@ public class InstallHelper
                 if (applied[i].Value)
                 {
                     string backupPath = GetCheckedDestination(BackupFolder, relativePath);
+                    RequireProtectedFile(backupPath);
                     File.Move(backupPath, destPath, overwrite: true);
                 }
                 else if (File.Exists(destPath))
@@ -626,6 +688,8 @@ public class InstallHelper
     private void DeleteWorkingDirectory(string path)
     {
         EnsureUpdatePath(path);
+        if (Directory.Exists(path))
+            RequireProtectedWorkingTree(path);
         if (InspectWorkingDirectory(path))
             Directory.Delete(path, true);
     }

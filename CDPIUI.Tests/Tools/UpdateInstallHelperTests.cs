@@ -44,6 +44,31 @@ public class UpdateInstallHelperTests : IDisposable
         return helper;
     }
 
+    [Theory]
+    [InlineData(".update-backup", false)]
+    [InlineData(".update-staging", true)]
+    public async Task DeniedWorkDirectoryIsPreservedBeforeExtraction(string name, bool containsMarker)
+    {
+        string rejected = Directory.CreateDirectory(Path.Combine(_target, name)).FullName;
+        string marker = Path.Combine(rejected, "prior.txt");
+        if (containsMarker)
+            File.WriteAllText(marker, "earlier working file");
+
+        WriteArchive(("CDPIUI/readme.txt", "ordinary patch content"));
+        var helper = new InstallHelper(enforceProtectedPaths: false,
+            isProtectedWorkingTree: path => !string.Equals(path, rejected, StringComparison.OrdinalIgnoreCase));
+        helper.Init(_archive, _target, "CDPIUI_TrayIcon.exe");
+
+        Assert.Null(await helper.StageAsync());
+        Assert.Equal(InstallError.UnsafeUpdatePath, helper.FinishStatus);
+        Assert.True(Directory.Exists(rejected));
+        if (containsMarker)
+            Assert.Equal("earlier working file", File.ReadAllText(marker));
+        else
+            Assert.Empty(Directory.EnumerateFileSystemEntries(rejected));
+        Assert.False(File.Exists(Staged("readme.txt")));
+    }
+
     private string Staged(string relativePath) => Path.Combine(_target, ".update-staging", relativePath);
 
     private string ApplyMarker => Path.Combine(_target, ApplyMarkerName);
