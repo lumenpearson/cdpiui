@@ -119,7 +119,15 @@ function Resolve-CoverageSource([string] $File, [string] $Module, [string] $Root
         $base = [IO.Path]::GetFullPath($source.Replace('\', '/'), $Root)
         $path = [IO.Path]::GetFullPath($filePath, $base)
         $relative = [IO.Path]::GetRelativePath($Root, $path).Replace('\', '/')
-        if ($relative.StartsWith("$Module/", [StringComparison]::Ordinal) -and [IO.File]::Exists($path)) {
+        # Match the linked Compile items in Update.csproj and EditHostFile.csproj.
+        $linkedLocalization = $Module -cin @('Update', 'EditHostFile') -and
+            $relative -cmatch '\ACDPIUI\.Shared/Localization/[^/]+\.cs\z'
+        $linkedUpdate = $Module -ceq 'Update' -and $relative -cin @(
+            'CDPIUI.Shared/Basic/Filesystem/ArchivePaths.cs',
+            'CDPIUI.Shared/Basic/Filesystem/UpdatePackageLayers.cs'
+        )
+        if (($relative.StartsWith("$Module/", [StringComparison]::Ordinal) -or $linkedLocalization -or $linkedUpdate) -and
+            [IO.File]::Exists($path)) {
             $null = $matching.Add($relative)
         }
     }
@@ -167,15 +175,16 @@ function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $Requ
             $classLines = $class.SelectNodes('lines/line')
             if ($classLines.Count -eq 0) { continue }
             $file = Resolve-CoverageSource $class.GetAttribute('filename') $name $Root $sources
-            $null = $files.Add($file)
+            $fileKey = "$name|$file"
+            $null = $files.Add($fileKey)
             foreach ($line in $classLines) {
                 $number = Get-CoverageCount $line 'number'
                 $hits = Get-CoverageCount $line 'hits'
                 if ($number -eq 0) { throw 'Cobertura contains an invalid source line.' }
-                $key = "${file}:$number"
+                $key = "${fileKey}:$number"
                 $null = $lines.Add($key)
                 if ($hits -gt 0) {
-                    $null = $hitFiles.Add($file)
+                    $null = $hitFiles.Add($fileKey)
                     $null = $hitLines.Add($key)
                 }
             }
@@ -192,7 +201,7 @@ function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $Requ
             throw 'An expected production module has no covered source file.'
         }
     }
-    if ($RequiredHits -contains 'Update' -and -not $hitFiles.Contains('Update/InstallHelper.cs')) {
+    if ($RequiredHits -contains 'Update' -and -not $hitFiles.Contains('Update|Update/InstallHelper.cs')) {
         throw 'The updater fixture recorded no hits in InstallHelper.cs.'
     }
     return @{
