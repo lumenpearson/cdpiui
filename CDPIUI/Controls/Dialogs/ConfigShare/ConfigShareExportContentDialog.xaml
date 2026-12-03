@@ -20,6 +20,13 @@
         <ProgressBar x:Name="ExportProgress" IsIndeterminate="True" Visibility="Collapsed" />
         <TextBlock x:Name="ExportStatus" TextWrapping="Wrap" Visibility="Collapsed" />
         <InfoBar x:Name="ExportError" Severity="Error" IsOpen="False" IsClosable="False" />
+        <StackPanel x:Name="ExternalResourcesPrompt" Spacing="8" Visibility="Collapsed">
+            <TextBlock x:Name="ExternalResourcesMessage" TextWrapping="Wrap" />
+            <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <TextBlock x:Name="ExternalResourcePaths" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+            </ScrollViewer>
+            <Button x:Name="IncludeExternalResourcesButton" Click="IncludeExternalResourcesButton_Click" />
+        </StackPanel>
 
         <Button 
             x:Name="SaveButton" 

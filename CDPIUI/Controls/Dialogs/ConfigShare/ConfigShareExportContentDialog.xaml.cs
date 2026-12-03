@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -22,6 +23,7 @@ public sealed partial class ConfigShareExportContentDialog : ContentDialog
     private bool _initialized;
     private bool _busy;
     private CancellationTokenSource _shareCancellation;
+    private TaskCompletionSource<bool>? _externalResourcesDecision;
 
     public ConfigShareExportContentDialog(ConfigSelectorItem selected)
     {
@@ -32,6 +34,8 @@ public sealed partial class ConfigShareExportContentDialog : ContentDialog
         PresetNameBox.Text = selected.DisplayName;
         DeveloperNameBox.Text = SettingsManager.Instance.GetValueOrDefault("CONFIGKIT", "lastUsedDevName", defaultValue: Environment.UserName);
         ExportStatus.Text = ConfigShareUI.Text("ConfigShareCollecting");
+        ExternalResourcesMessage.Text = ConfigShareUI.Text("ConfigShareExternalResourcesMessage");
+        IncludeExternalResourcesButton.Content = ConfigShareUI.Text("ConfigShareIncludeExternalResources");
         _initialized = true;
         UpdateButtons();
     }
@@ -49,7 +53,38 @@ public sealed partial class ConfigShareExportContentDialog : ContentDialog
             UpdateButtons();
     }
 
-    private void Dialog_Closing(ContentDialog sender, ContentDialogClosingEventArgs args) => args.Cancel = _busy;
+    private void Dialog_Closing(ContentDialog sender, ContentDialogClosingEventArgs args)
+    {
+        args.Cancel = _busy;
+        _externalResourcesDecision?.TrySetResult(false);
+    }
+
+    private async Task<bool> ConfirmExternalResourcesAsync(IReadOnlyList<string> paths)
+    {
+        var decision = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _externalResourcesDecision = decision;
+        ExternalResourcePaths.Text = string.Join(Environment.NewLine, paths);
+        ExternalResourcesPrompt.Visibility = Visibility.Visible;
+        ExportProgress.Visibility = ExportStatus.Visibility = Visibility.Collapsed;
+        CancelButton.Focus(FocusState.Programmatic);
+
+        try
+        {
+            return await decision.Task;
+        }
+        finally
+        {
+            _externalResourcesDecision = null;
+            ExternalResourcesPrompt.Visibility = Visibility.Collapsed;
+            ExternalResourcePaths.Text = string.Empty;
+            ExportProgress.Visibility = ExportStatus.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void IncludeExternalResourcesButton_Click(object sender, RoutedEventArgs e)
+    {
+        _externalResourcesDecision?.TrySetResult(true);
+    }
 
     private async Task ExportAsync(bool share)
     {
@@ -70,7 +105,9 @@ public sealed partial class ConfigShareExportContentDialog : ContentDialog
                 ConfigurationService.GetItemFolderFromPackId(_selected.PackId), _selected.FileName)))
                 ?? throw new ConfigShareException("SHARE_CONFIG_INVALID", _selected.FileName);
             config.packId = _selected.PackId;
-            using var package = await new ConfigShareService().ExportAsync(config, PresetNameBox.Text, DeveloperNameBox.Text);
+            using var package = await new ConfigShareService().ExportAsync(
+                config, PresetNameBox.Text, DeveloperNameBox.Text, componentDirectory: null,
+                confirmExternalResources: ConfirmExternalResourcesAsync);
             if (share)
             {
                 package.RetainForSystemShare();
@@ -108,7 +145,7 @@ public sealed partial class ConfigShareExportContentDialog : ContentDialog
             _busy = false;
             Hide();
         }
-        // The system share was cancelled: this is not an error.
+        // The user can cancel resource consent or the system share.
         catch (OperationCanceledException) { }
         catch (Exception exception)
         {
@@ -139,6 +176,11 @@ public sealed partial class ConfigShareExportContentDialog : ContentDialog
 
     private void CancelButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_externalResourcesDecision is { } decision)
+        {
+            decision.TrySetResult(false);
+            return;
+        }
         Hide();
     }
 }
