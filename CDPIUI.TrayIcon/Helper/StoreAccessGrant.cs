@@ -32,6 +32,10 @@ internal static class StoreAccessGrant
     private const uint VolumeNameNt = 0x00000002;
     private const uint OwnerSecurityInformation = 0x00000001;
     private const uint DaclSecurityInformation = 0x00000004;
+    private const byte SecurityDescriptorRevision = 1;
+    private const ushort DaclPresent = 0x0004;
+    private const ushort DaclAutoInherited = 0x0400;
+    private const ushort DaclProtected = 0x1000;
     private const int FileAttributeTagInfo = 9;
     private const uint FileObject = 1;
     private const uint GrantAccessMode = 1;
@@ -92,8 +96,7 @@ internal static class StoreAccessGrant
                 if (final)
                     access |= WriteDac;
 
-                // Exclusive access on the final directory prevents SetSecurityInfo from walking
-                // existing children. New objects can still inherit the directory's ACEs.
+                // Exclude another grant while this one reads and replaces the final DACL.
                 current = OpenRelativeDirectory(current, storeComponents[index], create: true, access,
                     final ? FileShareNone : FileShareRead);
                 handles.Add(current);
@@ -308,16 +311,22 @@ internal static class StoreAccessGrant
             if (result != 0)
                 throw OpenError("the held Store directory ACL", unchecked((int)result));
 
-            result = SetSecurityInfo(
-                handle,
-                FileObject,
-                DaclSecurityInformation,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                newAcl,
-                IntPtr.Zero);
-            if (result != 0)
-                throw OpenError("the held Store directory ACL", unchecked((int)result));
+            if (newAcl == IntPtr.Zero || !IsValidAcl(newAcl))
+                throw new UnauthorizedAccessException("The merged Store directory ACL is invalid.");
+            if (!GetSecurityDescriptorControl(descriptor, out ushort control, out _))
+                throw OpenError("the held Store directory descriptor", Marshal.GetLastWin32Error());
+
+            var updatedDescriptor = new AbsoluteSecurityDescriptor
+            {
+                Revision = SecurityDescriptorRevision,
+                Control = (ushort)(DaclPresent | (control & (DaclAutoInherited | DaclProtected))),
+                Dacl = newAcl,
+            };
+            // Set the DACL of this object directly. Win32 SetSecurityInfo can update the
+            // security descriptors of existing children while propagating inheritable rules.
+            int status = NtSetSecurityObject(handle, DaclSecurityInformation, ref updatedDescriptor);
+            if (status < 0)
+                throw OpenError("the held Store directory ACL", unchecked((int)RtlNtStatusToDosError(status)));
         }
         finally
         {
@@ -409,6 +418,18 @@ internal static class StoreAccessGrant
         public Trustee Trustee;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AbsoluteSecurityDescriptor
+    {
+        public byte Revision;
+        public byte Reserved;
+        public ushort Control;
+        public IntPtr Owner;
+        public IntPtr Group;
+        public IntPtr Sacl;
+        public IntPtr Dacl;
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(
         string path,
@@ -459,15 +480,14 @@ internal static class StoreAccessGrant
         out IntPtr sacl,
         out IntPtr securityDescriptor);
 
-    [DllImport("advapi32.dll", ExactSpelling = true)]
-    private static extern uint SetSecurityInfo(
-        SafeFileHandle handle,
-        uint objectType,
-        uint securityInformation,
-        IntPtr owner,
-        IntPtr group,
-        IntPtr dacl,
-        IntPtr sacl);
+    [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorControl(
+        IntPtr securityDescriptor, out ushort control, out uint revision);
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    private static extern int NtSetSecurityObject(
+        SafeFileHandle handle, uint securityInformation, ref AbsoluteSecurityDescriptor descriptor);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern uint SetEntriesInAclW(

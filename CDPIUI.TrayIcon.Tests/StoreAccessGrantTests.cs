@@ -87,6 +87,7 @@ public sealed class StoreAccessGrantTests : IDisposable
         {
             StoreAccessGrant.Grant(_root, StoreDirectoryIds.Store, user);
 
+            Assert.True(directory.GetAccessControl().AreAccessRulesProtected);
             string item = Path.Combine(target, "item.txt");
             File.WriteAllText(item, "ordinary Store data");
             Assert.Equal("ordinary Store data", File.ReadAllText(item));
@@ -138,10 +139,11 @@ public sealed class StoreAccessGrantTests : IDisposable
 
         Assert.Equal(existingSecurity, existingChild.GetAccessControl().GetSecurityDescriptorBinaryForm());
         DirectoryInfo newChild = Directory.CreateDirectory(Path.Combine(store, "Cache"));
+        // The child is created with default security. Its test SID can only come from the parent grant.
         Assert.Contains(
-            newChild.GetAccessControl().GetAccessRules(false, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>(),
+            newChild.GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>(),
             rule => rule.IdentityReference.Equals(TestTrustee) && rule.AccessControlType == AccessControlType.Allow &&
-                (rule.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify);
+                rule.FileSystemRights.HasFlag(FileSystemRights.Modify | FileSystemRights.Synchronize));
     }
 
     public void Dispose()
