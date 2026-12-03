@@ -25,9 +25,17 @@ namespace CDPIUI.Core.Store.Network;
 
 internal class DownloadWorker : IDisposable
 {
-    private const int MaxPreparedAssets = 32;
-    private const int MaxPreparedBytes = 512 * 1024 * 1024;
-    private static readonly TimeSpan PreparationTimeout = TimeSpan.FromHours(1);
+    private const int MaxPreparedComponentAssets = 32;
+    private const int MaxPreparedComponentBytes = 512 * 1024 * 1024;
+    private static readonly TimeSpan ComponentPreparationTimeout = TimeSpan.FromHours(1);
+
+    // Trial limits for each already-emitted install action download phase.
+    internal static readonly AssetPreparationLimits ActionAssetPreparationLimits = new(
+        MaxAssets: 8, MaxBytes: 64 * 1024 * 1024, Timeout: TimeSpan.FromMinutes(15),
+        Transfer: new RequestWorker.ResponseBudget(32 * 1024 * 1024, TimeSpan.FromMinutes(10)));
+
+    internal readonly record struct AssetPreparationLimits(
+        int MaxAssets, int MaxBytes, TimeSpan Timeout, RequestWorker.ResponseBudget Transfer);
 
     private readonly RequestWorker _requestWorker;
     private readonly RequestWorker.ResponseBudget? _componentAssetBudget;
@@ -83,32 +91,65 @@ internal class DownloadWorker : IDisposable
         DownloadAndApplyAsync(url, destinationPath, extractArchive, extractSkipFiletypes, extractRootFolder,
             executableFileName, filetype, removeAfterAction, filename, expectedSha256, prepared: null);
 
-    internal async Task<OperationResultModel<EmptyResult>> PrepareAndApplyComponentAssetsAsync(
+    internal Task<OperationResultModel<EmptyResult>> PrepareAndApplyComponentAssetsAsync(
         IReadOnlyList<DownloadLinkModel> assets,
         string destinationPath,
-        Func<Task<OperationResultModel<EmptyResult>>> beforeApply)
+        Func<Task<OperationResultModel<EmptyResult>>> beforeApply) =>
+        PrepareAndApplyAssetsAsync(assets,
+            _componentAssetBudget is RequestWorker.ResponseBudget transfer
+                ? new AssetPreparationLimits(MaxPreparedComponentAssets, MaxPreparedComponentBytes, ComponentPreparationTimeout, transfer)
+                : null,
+            "The component update",
+            (asset, stream) =>
+            {
+                FileExtensionTypes type = asset.type.ToEnum(FileExtensionTypes.temp);
+                return DownloadAndApplyAsync(asset.link!, destinationPath,
+                    FileSystemService.CompressedFileTypes.Contains(type), extractSkipFiletypes: [],
+                    asset.archive_root_folder, asset.target_executable_file, type.ToString(),
+                    removeAfterAction: asset.actions == "remove", filename: "", expectedSha256: null, prepared: stream);
+            },
+            beforeApply);
+
+    internal async Task<bool> PrepareAndApplyActionAssetsAsync(
+        IReadOnlyList<DownloadLinkModel> assets, string destinationPath, AssetPreparationLimits limits)
+    {
+        var result = await PrepareAndApplyAssetsAsync(assets, limits, "The install action download phase",
+            (asset, stream) => DownloadAndApplyAsync(asset.link!, destinationPath,
+                extractArchive: string.Equals(asset.type, ".zip", StringComparison.OrdinalIgnoreCase),
+                extractSkipFiletypes: null, extractRootFolder: null, executableFileName: string.Empty,
+                filetype: asset.type!, removeAfterAction: false, filename: asset.target_executable_file!,
+                expectedSha256: null, prepared: stream));
+        return result.Success;
+    }
+
+    private async Task<OperationResultModel<EmptyResult>> PrepareAndApplyAssetsAsync(
+        IReadOnlyList<DownloadLinkModel> assets,
+        AssetPreparationLimits? limits,
+        string operation,
+        Func<DownloadLinkModel, Stream, Task<bool>> apply,
+        Func<Task<OperationResultModel<EmptyResult>>>? beforeApply = null)
     {
         LastError = null;
         IsRestartNeeded = false;
         var prepared = new List<FileStream>();
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
-        preparation.CancelAfter(PreparationTimeout);
         try
         {
-            if (_componentAssetBudget is not RequestWorker.ResponseBudget limit)
-                throw new InvalidOperationException("The update requires a component asset budget.");
-            if (assets.Count > MaxPreparedAssets)
+            if (limits is not AssetPreparationLimits limit)
+                throw new InvalidOperationException($"{operation} requires an asset budget.");
+            if (assets.Count > limit.MaxAssets)
                 throw new HttpRequestException(HttpRequestError.ConfigurationLimitExceeded,
-                    $"The component update exceeds the {MaxPreparedAssets}-asset limit.");
+                    $"{operation} exceeds the {limit.MaxAssets}-asset limit.");
 
-            int remainingBytes = MaxPreparedBytes;
+            preparation.CancelAfter(limit.Timeout);
+            int remainingBytes = limit.MaxBytes;
             foreach (DownloadLinkModel asset in assets)
             {
                 preparation.Token.ThrowIfCancellationRequested();
-                var budget = new RequestWorker.ResponseBudget(Math.Min(limit.MaxBytes, remainingBytes), limit.Timeout);
-                FileStream? stream = await PrepareComponentAssetAsync(asset, budget, preparation.Token);
+                var budget = new RequestWorker.ResponseBudget(Math.Min(limit.Transfer.MaxBytes, remainingBytes), limit.Transfer.Timeout);
+                FileStream? stream = await PrepareAssetAsync(asset, budget, preparation.Token);
                 if (stream == null)
-                    return ComponentAssetFailure();
+                    return PreparationFailure();
 
                 prepared.Add(stream);
                 remainingBytes -= checked((int)stream.Length);
@@ -117,21 +158,18 @@ internal class DownloadWorker : IDisposable
             preparation.CancelAfter(Timeout.InfiniteTimeSpan);
             preparation.Token.ThrowIfCancellationRequested();
 
-            var readiness = await beforeApply();
-            if (!readiness.Success)
-                return readiness;
+            if (beforeApply != null)
+            {
+                var readiness = await beforeApply();
+                if (!readiness.Success)
+                    return readiness;
+            }
 
             bool restartNeeded = false;
             for (int index = 0; index < assets.Count; index++)
             {
-                DownloadLinkModel asset = assets[index];
-                FileExtensionTypes type = asset.type.ToEnum(FileExtensionTypes.temp);
-                bool applied = await DownloadAndApplyAsync(asset.link!, destinationPath,
-                    FileSystemService.CompressedFileTypes.Contains(type), extractSkipFiletypes: [],
-                    asset.archive_root_folder, asset.target_executable_file, type.ToString(),
-                    removeAfterAction: asset.actions == "remove", filename: "", expectedSha256: null, prepared[index]);
-                if (!applied)
-                    return ComponentAssetFailure();
+                if (!await apply(assets[index], prepared[index]))
+                    return PreparationFailure();
 
                 restartNeeded |= IsRestartNeeded;
             }
@@ -145,13 +183,13 @@ internal class DownloadWorker : IDisposable
         }
         catch (OperationCanceledException ex) when (preparation.IsCancellationRequested)
         {
-            HandleError(new TimeoutException("The component asset preparation exceeded its deadline.", ex));
-            return ComponentAssetFailure();
+            HandleError(new TimeoutException($"{operation} exceeded its preparation deadline.", ex));
+            return PreparationFailure();
         }
         catch (Exception ex)
         {
             HandleError(ex);
-            return ComponentAssetFailure();
+            return PreparationFailure();
         }
         finally
         {
@@ -160,15 +198,15 @@ internal class DownloadWorker : IDisposable
         }
     }
 
-    private OperationResultModel<EmptyResult> ComponentAssetFailure() =>
+    private OperationResultModel<EmptyResult> PreparationFailure() =>
         LastError == null
             ? OperationResultModel<EmptyResult>.UnSuccessResult()
             : OperationResultModel<EmptyResult>.FailureResult(LastError);
 
-    private async Task<FileStream?> PrepareComponentAssetAsync(
+    private async Task<FileStream?> PrepareAssetAsync(
         DownloadLinkModel asset, RequestWorker.ResponseBudget budget, CancellationToken cancellationToken)
     {
-        string path = Path.Combine(_tempDirectory, $"component-asset-{Guid.NewGuid():N}.tmp");
+        string path = Path.Combine(_tempDirectory, $"store-asset-{Guid.NewGuid():N}.tmp");
         FileStream? stream = null;
         try
         {
@@ -181,7 +219,7 @@ internal class DownloadWorker : IDisposable
 
             cancellationToken.ThrowIfCancellationRequested();
             if (stream == null)
-                throw new InvalidOperationException("The component transfer did not open its staged file.");
+                throw new InvalidOperationException("The asset transfer did not open its staged file.");
 
             stream.Position = 0;
             FileStream prepared = stream;

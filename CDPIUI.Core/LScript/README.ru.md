@@ -227,7 +227,7 @@ $RUN(install_msi, redist/$ALL, false);$RUN(finish_component_setup, byedpi)
 #### `download_easy_designer_annotation_file`
 
 Команда не скачивает файл. Она возвращает запись `DOWNLOAD=`.
-`OnlineItemsInstallationService.LaunchBeforeInstallActions` читает результат обоих списков действий:
+`OnlineItemsInstallationService.ApplyEmittedDownloadsAsync` читает результат обоих списков действий:
 
 - URL должен быть абсолютным URL HTTPS. Иначе библиотека выбрасывает исключение и установка элемента завершается ошибкой. Это относится и к `after_install_actions`.
 - Файл сохраняется в папку элемента с именем `edannotationfile` и расширением файла из URL.

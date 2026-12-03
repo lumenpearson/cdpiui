@@ -227,7 +227,7 @@ $RUN(install_msi, redist/$ALL, false);$RUN(finish_component_setup, byedpi)
 #### `download_easy_designer_annotation_file`
 
 The command does not download the file. It returns a `DOWNLOAD=` entry.
-`OnlineItemsInstallationService.LaunchBeforeInstallActions` reads the result of the two action lists:
+`OnlineItemsInstallationService.ApplyEmittedDownloadsAsync` reads the result of the two action lists:
 
 - The URL must be an absolute HTTPS URL. Otherwise the library throws an exception and the item installation fails. This also applies to `after_install_actions`.
 - The file goes into the item folder with the name `edannotationfile` and the extension of the URL file.

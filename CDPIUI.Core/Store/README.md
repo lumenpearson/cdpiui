@@ -236,16 +236,19 @@ An update is available when the latest release tag is newer than the installed v
 
 When `STORE/ProxyEnable` is `true` and the Store host is GitHub, the client sends the requests through the Store proxy (`Secret.ProxyURL`). A proxy request has the `X-Key` header with `Secret.ProxyKey`. It does not have the Store token (`Secret.GitHubToken` or `Secret.GitLabToken`). Thus the proxy must use a GitHub token of its own. Without a token, the proxy gets the lower rate limit of anonymous API requests. A direct request does not have the `X-Key` header.
 
-Each ordinary Store item asset has a provisional 256 MiB transfer limit and a 30-minute request deadline.
-This also covers vendor installers and downloads requested by an install action.
+Each ordinary primary Store item asset, including vendor installers, has a provisional 256 MiB transfer limit and a 30-minute request deadline.
 A size refusal or a timeout stops that asset before extraction, copying or installer start.
 The existing 60-second read stall check still applies.
 The application update uses its own download workflow. Compatibility measurements are pending for the provisional limits.
 
 For online updates of installed items of type `component` or `addon`, the Store prepares every primary asset and checks its advertised digest before changing the item folder.
-For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing workflows.
+For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing primary asset workflows.
 The preparation limits are provisional. One update can prepare up to 32 assets, 512 MiB in total, and take up to 60 minutes for transfers and digest checks.
-The files are applied in their existing order after preparation. Install action downloads retain their existing place in the sequence.
+The files are applied in their existing order after preparation.
+
+Each install action list runs at its existing point in the installation sequence. The Store prepares and verifies all downloads returned by that list before applying its first file.
+The provisional limits per list are eight downloads, 64 MiB retained in total, and 15 minutes for transfers and digest checks. Each transfer has a 32 MiB limit and a 10-minute request deadline.
+If preparation fails, the Store releases the temporary files from that list. Primary assets, scripts, installers and registration may already have taken effect.
 
 ### SHA-256 of a download
 
