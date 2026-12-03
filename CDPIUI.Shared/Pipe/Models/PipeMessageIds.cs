@@ -78,6 +78,26 @@ public enum UtilsMessageIds
     GrantAccessResponse,
 }
 
+public enum StoreDirectoryIds
+{
+    Store,
+    Items,
+    LocalCache,
+    RepoCache,
+}
+
+public enum StoreAccessTargetIds
+{
+    ApplicationStore,
+    ApplicationItems,
+    ApplicationLocalCache,
+    ApplicationRepoCache,
+    ProfileStore,
+    ProfileItems,
+    ProfileLocalCache,
+    ProfileRepoCache,
+}
+
 public enum SettingsMessageIds
 {
     // ToClient
