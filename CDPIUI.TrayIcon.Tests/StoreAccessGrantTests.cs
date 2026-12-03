@@ -66,8 +66,65 @@ public sealed class StoreAccessGrantTests : IDisposable
             new DirectoryInfo(target).GetAccessControl().GetAccessRules(true, false, typeof(SecurityIdentifier))
                 .OfType<FileSystemAccessRule>(),
             rule => rule.IdentityReference.Equals(TestTrustee) && rule.AccessControlType == AccessControlType.Allow &&
-                rule.FileSystemRights == FileSystemRights.Modify &&
+                rule.FileSystemRights == (FileSystemRights.Modify | FileSystemRights.Synchronize) &&
                 rule.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit));
+    }
+
+    [Fact]
+    public void GrantAllowsOrdinaryFileAccess()
+    {
+        string target = Path.Combine(_root, "Store");
+        DirectoryInfo directory = Directory.CreateDirectory(target);
+        SecurityIdentifier user = CurrentUser();
+        var access = new DirectorySecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(user,
+            FileSystemRights.ListDirectory | FileSystemRights.ReadAttributes |
+            FileSystemRights.ReadPermissions | FileSystemRights.ChangePermissions,
+            AccessControlType.Allow));
+        directory.SetAccessControl(access);
+        try
+        {
+            StoreAccessGrant.Grant(_root, StoreDirectoryIds.Store, user);
+
+            string item = Path.Combine(target, "item.txt");
+            File.WriteAllText(item, "ordinary Store data");
+            Assert.Equal("ordinary Store data", File.ReadAllText(item));
+            File.Delete(item);
+        }
+        finally
+        {
+            access.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+            directory.SetAccessControl(access);
+        }
+    }
+
+    [Theory]
+    [InlineData("Profile", "Profile")]
+    [InlineData("Profile", "Profile/CDPIUI")]
+    [InlineData("Profile/CDPIUI", "Profile")]
+    [InlineData("Profile/CDPIUI", "PROFILE/cdPiui")]
+    public void RejectsOverlappingInstalledDirectoryBeforeCreatingStore(string root, string msiDirectory)
+    {
+        string dataRoot = Directory.CreateDirectory(Path.Combine(_root, root)).FullName;
+        string protectedRoot = Directory.CreateDirectory(Path.Combine(_root, msiDirectory)).FullName;
+
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            StoreAccessGrant.Grant(dataRoot, StoreDirectoryIds.Items, TestTrustee, protectedRoot));
+
+        Assert.False(Directory.Exists(Path.Combine(dataRoot, "Store")));
+    }
+
+    [Fact]
+    public void AllowsProfileRootSeparateFromInstalledDirectory()
+    {
+        string profile = Directory.CreateDirectory(Path.Combine(_root, "CDPIUI-Profile")).FullName;
+        string installation = Directory.CreateDirectory(Path.Combine(_root, "CDPIUI")).FullName;
+
+        StoreAccessGrant.Grant(profile, StoreDirectoryIds.Items, TestTrustee, installation);
+
+        Assert.True(Directory.Exists(Path.Combine(profile, "Store", "Items")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(installation));
     }
 
     [Fact]

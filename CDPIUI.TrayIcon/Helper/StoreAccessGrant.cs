@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using CDPIUI.Shared.Pipe.Models;
 using Microsoft.Win32.SafeHandles;
 
@@ -28,6 +29,7 @@ internal static class StoreAccessGrant
     private const uint CaseInsensitive = 0x00000040;
     private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
+    private const uint VolumeNameNt = 0x00000002;
     private const uint OwnerSecurityInformation = 0x00000001;
     private const uint DaclSecurityInformation = 0x00000004;
     private const int FileAttributeTagInfo = 9;
@@ -36,12 +38,15 @@ internal static class StoreAccessGrant
     private const uint TrusteeIsSid = 0;
     private const uint TrusteeIsUser = 1;
 
-    public static void Grant(string dataRoot, StoreDirectoryIds directory, SecurityIdentifier user)
+    public static void Grant(string dataRoot, StoreDirectoryIds directory, SecurityIdentifier user,
+        string? protectedMsiDirectory = null)
     {
         if (string.IsNullOrWhiteSpace(dataRoot))
             throw new ArgumentException("The Store data root is required.", nameof(dataRoot));
         ArgumentNullException.ThrowIfNull(user);
 
+        if (!Path.IsPathFullyQualified(dataRoot))
+            throw new InvalidDataException("The Store data root must be an absolute path.");
         string fullDataRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataRoot));
         string? pathRoot = Path.GetPathRoot(fullDataRoot);
         if (string.IsNullOrEmpty(pathRoot))
@@ -60,6 +65,23 @@ internal static class StoreAccessGrant
                     FileListDirectory | FileReadAttributes, FileShareRead);
                 handles.Add(current);
                 RequireOrdinaryDirectory(current, component);
+            }
+
+            if (protectedMsiDirectory != null)
+            {
+                if (!Path.IsPathFullyQualified(protectedMsiDirectory))
+                    throw new InvalidDataException("The registered MSI directory must be an absolute path.");
+                SafeFileHandle installed = OpenAbsoluteDirectory(Path.GetFullPath(protectedMsiDirectory), followReparsePoint: true);
+                handles.Add(installed);
+                RequireOrdinaryDirectory(installed, "the registered MSI directory");
+                string dataPath = ReadFinalPath(current);
+                string installedPath = ReadFinalPath(installed);
+                if (string.Equals(dataPath, installedPath, StringComparison.OrdinalIgnoreCase) ||
+                    dataPath.StartsWith(installedPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    installedPath.StartsWith(dataPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException("The Store data root overlaps the protected MSI directory.");
+                }
             }
 
             string[] storeComponents = GetStoreComponents(directory);
@@ -117,7 +139,24 @@ internal static class StoreAccessGrant
         return components;
     }
 
-    private static SafeFileHandle OpenAbsoluteDirectory(string path)
+    private static string ReadFinalPath(SafeFileHandle directory)
+    {
+        // The NT device name is independent of the drive letter used to open the directory.
+        var path = new StringBuilder(260);
+        uint length = GetFinalPathNameByHandleW(directory, path, (uint)path.Capacity, VolumeNameNt);
+        if (length >= (uint)path.Capacity)
+        {
+            path.EnsureCapacity(checked((int)length));
+            length = GetFinalPathNameByHandleW(directory, path, (uint)path.Capacity, VolumeNameNt);
+        }
+        if (length == 0)
+            throw OpenError("the held directory", Marshal.GetLastWin32Error());
+        if (length >= (uint)path.Capacity)
+            throw new IOException("Cannot resolve the path of the held directory.");
+        return path.ToString().TrimEnd(Path.DirectorySeparatorChar);
+    }
+
+    private static SafeFileHandle OpenAbsoluteDirectory(string path, bool followReparsePoint = false)
     {
         SafeFileHandle handle = CreateFileW(
             GetNativeDirectoryPath(path),
@@ -125,7 +164,7 @@ internal static class StoreAccessGrant
             FileShareRead,
             IntPtr.Zero,
             Win32OpenExisting,
-            FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+            FileFlagBackupSemantics | (followReparsePoint ? 0u : FileFlagOpenReparsePoint),
             IntPtr.Zero);
         if (!handle.IsInvalid)
             return handle;
@@ -255,7 +294,7 @@ internal static class StoreAccessGrant
 
             var access = new ExplicitAccess
             {
-                AccessPermissions = (uint)FileSystemRights.Modify,
+                AccessPermissions = (uint)(FileSystemRights.Modify | FileSystemRights.Synchronize),
                 AccessMode = GrantAccessMode,
                 Inheritance = (uint)(InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit),
                 Trustee = new Trustee
@@ -379,6 +418,10 @@ internal static class StoreAccessGrant
         uint disposition,
         uint flags,
         IntPtr template);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle handle, StringBuilder path, uint pathLength, uint flags);
 
     [DllImport("ntdll.dll", ExactSpelling = true)]
     private static extern int NtCreateFile(

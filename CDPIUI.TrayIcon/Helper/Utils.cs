@@ -49,10 +49,7 @@ public class Utils
     {
         try
         {
-            using var key = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64)
-                .OpenSubKey(@"Software\Storik4\CDPI UI");
-            return key?.GetValue("InstallLocation") is string location &&
-                !string.IsNullOrWhiteSpace(location) &&
+            return ReadRegisteredMsiDirectory() is string location &&
                 string.Equals(Path.GetFullPath(location).TrimEnd(Path.DirectorySeparatorChar),
                     Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar),
                     StringComparison.OrdinalIgnoreCase);
@@ -61,6 +58,18 @@ public class Utils
         {
             return false;
         }
+    }
+
+    private static string? ReadRegisteredMsiDirectory()
+    {
+        using RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using RegistryKey? key = machine.OpenSubKey(@"Software\Storik4\CDPI UI");
+        return key?.GetValue("InstallLocation") switch
+        {
+            null => null,
+            string path when !string.IsNullOrWhiteSpace(path) => path,
+            _ => throw new InvalidDataException("The registered MSI directory is invalid."),
+        };
     }
 
     public static string GetSettingsFile()
@@ -187,7 +196,7 @@ public class Utils
             // the executables that the tray starts elevated.
             SecurityIdentifier user = WindowsIdentity.GetCurrent().User
                 ?? throw new InvalidOperationException("Cannot get the current user.");
-            StoreAccessGrant.Grant(dataRoot, directory, user);
+            StoreAccessGrant.Grant(dataRoot, directory, user, ReadRegisteredMsiDirectory());
             if (conptySignal)
                 await PipeHelper.SendGrantAccessPacket(true);
             return;
@@ -250,7 +259,7 @@ public class Utils
         if (applicationDirectory)
         {
             dataRoot = Utils.GetDataDirectory();
-            return !Utils.IsInstalledByMsi() && !string.IsNullOrWhiteSpace(dataRoot);
+            return !string.IsNullOrWhiteSpace(dataRoot);
         }
 
         dataRoot = TrustedPaths.GetDesktopUserDataDirectory() ?? string.Empty;

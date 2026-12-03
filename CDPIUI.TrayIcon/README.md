@@ -279,7 +279,7 @@ The tray is elevated, and the GUI is not. Treat each pipe message as data from a
 - Check each path from the GUI with `TrustedPaths` before you run or install it:
   - `IsAllowed`: below the tray directory, `%LOCALAPPDATA%\CDPIUI` of the tray user, or `%LOCALAPPDATA%\CDPIUI` of the desktop user.
   - `TrustedPathValidator` rejects a path that has a symbolic link or a junction below the root.
-- Accept only a named `StoreAccessTargetIds` value in `GrantAccessRequest`. Resolve its application or desktop-profile root in the tray, reject application targets for an MSI installation, and open every directory through retained no-follow handles. Open the final directory exclusively and set its ACL through that handle. Existing child ACLs stay intact. New files and folders inherit the granted access.
+- Accept only a named `StoreAccessTargetIds` value in `GrantAccessRequest`. Resolve its application or desktop-profile root in the tray. Reject either root if its resolved path overlaps the registered MSI directory. Open every Store path component through retained no-follow handles. Open the final directory exclusively and grant inheritable Modify and Synchronize access through that handle. Existing child ACLs stay intact. New files and folders inherit the granted access.
 - Copy a package to `.staging` before you check it. Check and run the copy, not the original file.
 - Use only signed packages: Authenticode for installers, an Authenticode signature with a pinned thumbprint for `Setup.msi`, catalogs with pinned thumbprints for application updates.
 - Start a program only through `ExecutableTrust.AcquireAsync`, and check its arguments with `FileWritingOptions` (see [Elevated start of a program](#elevated-start-of-a-program)).
