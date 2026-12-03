@@ -314,7 +314,7 @@ The signed ZIP catalog check (`ZipService.VerifyCatalog`, `CatalogVerifier.Verif
 3. Windows PowerShell reads the catalog member list within two minutes. The Store computes Windows catalog hashes from the open member handles and requires the complete signed file set. The root `catalog.cat` is excluded from that comparison.
 
 If one step fails, the extraction folder is deleted and the installation fails. No file reaches the item folder.
-`catalog.cat` is published with the other files. `ExecutableTrust` uses it later for its separate launch decision.
+`catalog.cat` is published with the other files. The Store finishes each temporary file before replacing its destination. `ExecutableTrust` uses the catalog later for its separate launch decision.
 
 ### Archive limits
 

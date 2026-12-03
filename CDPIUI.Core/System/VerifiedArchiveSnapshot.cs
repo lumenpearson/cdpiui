@@ -63,7 +63,41 @@ internal sealed class VerifiedArchiveSnapshot : IDisposable
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                ArchivePaths.ExtractToFileBounded(entry, destination);
+                PublishFile(entry, destinationDirectory, destination);
+            }
+        }
+    }
+
+    private static void PublishFile(ZipArchiveEntry entry, string destinationDirectory, string destination)
+    {
+        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".verified-{Guid.NewGuid():N}.tmp");
+        bool ownsTemporary = false;
+        try
+        {
+            ArchivePaths.EnsureNoReparsePoints(destinationDirectory, temporary);
+            using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                ownsTemporary = true;
+                ArchivePaths.ExtractToStreamBounded(entry, staged);
+            }
+
+            ArchivePaths.EnsureNoReparsePoints(destinationDirectory, destination);
+            File.Move(temporary, destination, overwrite: true);
+            ownsTemporary = false;
+        }
+        finally
+        {
+            if (ownsTemporary)
+            {
+                try
+                {
+                    File.Delete(temporary);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Basic.Logger.Instance.CreateWarningLog(nameof(VerifiedArchiveSnapshot),
+                        $"Cannot remove a temporary verified archive member: {exception.Message}");
+                }
             }
         }
     }

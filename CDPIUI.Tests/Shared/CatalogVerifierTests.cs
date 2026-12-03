@@ -159,6 +159,8 @@ public class CatalogVerifierTests
             var signed = new SignedCms(unsigned.ContentInfo, detached: false);
             signed.ComputeSignature(new CmsSigner(certificate));
             File.WriteAllBytes(catalog, signed.Encode());
+            Assert.Equal(CatalogVerification.Success,
+                await CatalogVerifier.VerifyAsync(catalog, directory.FullName, [certificate.Thumbprint]));
 
             using var parents = ExecutableLease.CreateEmpty();
             using FileStream heldCatalog = parents.OpenReadWithHeldParents(catalog);

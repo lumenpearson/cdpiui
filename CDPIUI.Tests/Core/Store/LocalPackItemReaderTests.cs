@@ -154,6 +154,25 @@ public sealed class LocalPackItemReaderTests : IDisposable
     }
 
     [Fact]
+    public void VerifiedSnapshotReplacesAnExistingRegularFileAndReleasesItsTemporaryFile()
+    {
+        string incoming = Path.Combine(_directory, "publish-source");
+        string destination = Path.Combine(_directory, "publish-output");
+        Directory.CreateDirectory(incoming);
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(Path.Combine(incoming, "settings.txt"), "verified settings");
+        string settings = Path.Combine(destination, "settings.txt");
+        File.WriteAllText(settings, "previous settings");
+        using VerifiedArchiveSource source = VerifiedArchiveSource.Open(incoming);
+        using VerifiedArchiveSnapshot snapshot = source.Seal(Path.Combine(_directory, "publish.snapshot"));
+
+        snapshot.ExtractTo(destination);
+
+        Assert.Equal("verified settings", File.ReadAllText(settings));
+        Assert.Equal(settings, Assert.Single(Directory.EnumerateFiles(destination)));
+    }
+
+    [Fact]
     public void DuplicateVerifiedPackReleasesStageWithoutAnnouncingAnotherQueueItem()
     {
         string incoming = Path.Combine(_directory, "duplicate-source");
