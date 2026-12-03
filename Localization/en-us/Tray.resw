@@ -100,6 +100,14 @@ Click or tap here to check updates for {0}</value>
   <data name="ConditionalLaunchActionCompletedMessage" xml:space="preserve">
     <value>Task "{0}" was executed.</value>
   </data>
+  <data name="ConditionalServiceApprovalQuestion" xml:space="preserve">
+    <value>Allow this task to stop the WinDivert network service and the components that use it? This approval applies to future runs while the saved task stays the same. The service remains registered.
+
+Task: {0}</value>
+  </data>
+  <data name="ConditionalServiceApprovalRequired" xml:space="preserve">
+    <value>The network service action requires approval. Select the saved task and select Run in a protected installation to review it.</value>
+  </data>
   <data name="TrayErrorTitle" xml:space="preserve">
     <value>Notify icon</value>
   </data>

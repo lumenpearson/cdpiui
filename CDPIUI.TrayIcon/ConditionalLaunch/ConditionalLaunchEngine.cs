@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Windows.Forms;
 using CDPIUI.Shared.ConditionalLaunch;
 using CDPIUI.TrayIcon.Helper;
@@ -14,6 +15,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     private readonly object _sync = new();
     private readonly ConditionalHotKeyRegistry _hotKeys = new();
     private readonly ProcessTriggerStates _processStates = new();
+    private readonly ConditionalServiceApprovalStore _approvalStore = new();
     private readonly ConditionalTaskRunner _runner;
 
     private List<ConditionalTask> _tasks = [];
@@ -25,6 +27,8 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     private System.Threading.Timer? _processTimer;
     private System.Threading.Timer? _reloadTimer;
     private int _isPolling;
+    private long _approvalGeneration;
+    private bool _approvalSnapshotReady;
     // Without process triggers the process list is not read at all.
     private volatile bool _hasProcessTriggers;
     private bool _disposed;
@@ -33,7 +37,14 @@ internal sealed class ConditionalLaunchEngine : IDisposable
 
     private ConditionalLaunchEngine()
     {
-        _runner = new ConditionalTaskRunner(_sync);
+        _runner = new ConditionalTaskRunner(_sync, new ConditionalServiceConsent(
+            GetDesktopUser, IsCurrentForServiceApproval, _approvalStore.Contains, SaveServiceApproval,
+            task => Task.Run(() => ExecutableTrust.AskForConsent(
+                LocaleHelper.GetLocaleString("ConditionalLaunchNotificationTitle"),
+                string.Format(LocaleHelper.GetLocaleString("ConditionalServiceApprovalQuestion"),
+                    string.Concat(task.Name.Where(character => !char.IsControl(character) &&
+                        char.GetUnicodeCategory(character) != UnicodeCategory.Format).Take(128))))),
+            canStop => TasksHelper.Instance.StopConditionalNetworkService(canStop)));
     }
 
     public void Start(Control messageWindow)
@@ -86,10 +97,14 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         }
 
         string? directory;
+        long generation;
         lock (_sync)
         {
             if (_disposed)
                 return;
+
+            _approvalSnapshotReady = false;
+            generation = ++_approvalGeneration;
 
             // The GUI may have replaced the folder at the same path since the watcher opened it.
             if (!string.IsNullOrWhiteSpace(tasksDirectory) &&
@@ -122,8 +137,11 @@ internal sealed class ConditionalLaunchEngine : IDisposable
             {
                 lock (_sync)
                 {
-                    if (!_disposed)
+                    if (!_disposed && _approvalGeneration == generation)
+                    {
                         ApplyLoadedTasks(loadedTasks, skippedFiles);
+                        _approvalSnapshotReady = _approvalStore.Reconcile(GetDesktopUser(), loadedTasks);
+                    }
                 }
             },
             error => Logger.Instance.CreateErrorLog(
@@ -144,6 +162,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
             .Select(task => task.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         _processStates.ResetExcept(unchangedIds);
+        _runner.ResetApprovalNotices(unchangedIds);
 
         _loadedTasks = loadedTasks.ToList();
         _tasks = _loadedTasks.Where(task => task.IsEnabled).ToList();
@@ -207,7 +226,7 @@ internal sealed class ConditionalLaunchEngine : IDisposable
         Logger.Instance.CreateDebugLog(
             nameof(ConditionalLaunchEngine),
             $"Manual run requested for conditional task '{task.Name}' ({task.Id}).");
-        _ = _runner.RunOnceAsync(task);
+        _ = _runner.RunOnceAsync(task, manual: true);
         return true;
     }
 
@@ -352,12 +371,63 @@ internal sealed class ConditionalLaunchEngine : IDisposable
     private static string GetSignature(ConditionalTask task) =>
         System.Text.Json.JsonSerializer.Serialize(task);
 
+    private static string? GetDesktopUser() => PipeAccessPolicy.GetDesktopUserSid()?.Value;
+
+    private bool SaveServiceApproval(ConditionalTask task, ConditionalServiceApproval approval)
+    {
+        lock (_sync)
+        {
+            return approval == ConditionalServiceConsent.CreateApproval(GetDesktopUser(), task) &&
+                IsCurrentForServiceApproval(task) && _approvalStore.Save(approval);
+        }
+    }
+
+    private bool IsCurrentForServiceApproval(ConditionalTask task)
+    {
+        string? fingerprint = ConditionalServiceConsent.Fingerprint(task);
+        if (fingerprint == null || !Guid.TryParse(task.Id, out Guid taskId))
+            return false;
+
+        long generation;
+        lock (_sync)
+        {
+            if (_disposed || !_approvalSnapshotReady)
+                return false;
+
+            ConditionalTask[] matches = _loadedTasks.Where(item =>
+                Guid.TryParse(item.Id, out Guid candidate) && candidate == taskId).ToArray();
+            if (matches.Length != 1 || ConditionalServiceConsent.Fingerprint(matches[0]) != fingerprint)
+                return false;
+            generation = _approvalGeneration;
+        }
+
+        try
+        {
+            // A watcher delivery can lag behind an edit. Recheck the file with the shared per-file byte and XML limits.
+            ConditionalTask selected = ConditionalTaskFileService.Load(task.FilePath!);
+            if (!Guid.TryParse(selected.Id, out Guid selectedId) || selectedId != taskId ||
+                ConditionalServiceConsent.Fingerprint(selected) != fingerprint)
+                return false;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            InvalidOperationException or System.Xml.XmlException)
+        {
+            return false;
+        }
+
+        lock (_sync)
+            return !_disposed && _approvalSnapshotReady && _approvalGeneration == generation;
+    }
+
     private void TaskFilesChanged(object sender, FileSystemEventArgs e)
     {
         lock (_sync)
         {
             if (_disposed)
                 return;
+
+            _approvalSnapshotReady = false;
+            _approvalGeneration++;
 
             _reloadTimer?.Dispose();
             _reloadTimer = new System.Threading.Timer(

@@ -30,3 +30,7 @@ Example:
 6. Select [Run] to test the task.
 
 If [Stop task when an action fails] is selected, the actions after an error do not run.
+
+[Stop network service] stops WinDivert and the components that use it. WinDivert remains registered.
+
+In a protected installation, select the saved task and select [Run] to review the request in the tray dialog. Approval applies to that task and user. A change to the task, including enabling or disabling it, requires approval again. If approval is missing, the network service action fails and the tray reports that approval is required.

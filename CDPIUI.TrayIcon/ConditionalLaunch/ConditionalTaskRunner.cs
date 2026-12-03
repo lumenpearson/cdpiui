@@ -12,11 +12,18 @@ internal sealed class ConditionalTaskRunner
     // The lock of the engine, which also guards the other state of the engine.
     private readonly object _sync;
     private readonly HashSet<string> _runningTasks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _approvalNotices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConditionalServiceConsent _consent;
 
-    public ConditionalTaskRunner(object sync)
+    public ConditionalTaskRunner(object sync, ConditionalServiceConsent consent)
     {
         _sync = sync;
+        _consent = consent;
     }
+
+    // Called with the engine lock during snapshot replacement.
+    public void ResetApprovalNotices(HashSet<string> unchangedTasks) =>
+        _approvalNotices.RemoveWhere(id => !unchangedTasks.Contains(id));
 
     public void RunHighestPriority(IReadOnlyCollection<ConditionalTask> tasks)
     {
@@ -25,7 +32,7 @@ internal sealed class ConditionalTaskRunner
             _ = RunOnceAsync(task);
     }
 
-    public async Task RunOnceAsync(ConditionalTask task)
+    public async Task RunOnceAsync(ConditionalTask task, bool manual = false)
     {
         lock (_sync)
         {
@@ -38,7 +45,24 @@ internal sealed class ConditionalTaskRunner
             Logger.Instance.CreateDebugLog(
                 nameof(ConditionalLaunchEngine),
                 $"Starting conditional task '{task.Name}' ({task.Id}).");
-            await ConditionalActionExecutor.ExecuteTaskAsync(task);
+            if (await ConditionalActionExecutor.ExecuteTaskAsync(task, _consent, manual))
+            {
+                bool showNotice;
+                lock (_sync)
+                    showNotice = _approvalNotices.Add(task.Id) || manual;
+
+                if (showNotice)
+                {
+                    NotifyHelper.ShowMessage(
+                        LocaleHelper.GetLocaleString("ConditionalLaunchNotificationTitle"),
+                        LocaleHelper.GetLocaleString("ConditionalServiceApprovalRequired"),
+                        string.Empty);
+                }
+                return;
+            }
+
+            lock (_sync)
+                _approvalNotices.Remove(task.Id);
             Logger.Instance.CreateDebugLog(
                 nameof(ConditionalLaunchEngine),
                 $"Conditional task '{task.Name}' ({task.Id}) completed.");

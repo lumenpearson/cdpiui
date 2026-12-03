@@ -510,9 +510,10 @@ public static class ExecutableTrust
     /// question is closed after <see cref="QuestionTimeout"/> and counts as No, so a start does
     /// not hold the component and pipe locks forever.
     /// </summary>
-    private static bool AskUser(string text)
+    private static bool AskUser(string text) => AskForConsent(LocaleHelper.GetLocaleString("ExecutableTrustTitle"), text);
+
+    internal static bool AskForConsent(string title, string text)
     {
-        string title = LocaleHelper.GetLocaleString("ExecutableTrustTitle");
         DialogResult answer = DialogResult.No;
         uint threadId = 0;
         var thread = new Thread(() =>
