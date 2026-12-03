@@ -278,10 +278,10 @@ Notes:
 The tray is elevated, and the GUI is not. Treat each pipe message as data from a less trusted process.
 
 - Accept pipe clients only after the peer check and the pipe key authorization (see the pipe README). The tray makes a new pipe name and a new key at each start. It writes them to the session file only after it has created the pipe. An empty key authorizes no client. A failed authorization disconnects the client.
-- Check each path from the GUI with `TrustedPaths` before you run, install or change it:
+- Check each path from the GUI with `TrustedPaths` before you run or install it:
   - `IsAllowed`: below the tray directory, `%LOCALAPPDATA%\CDPIUI` of the tray user, or `%LOCALAPPDATA%\CDPIUI` of the desktop user.
-  - `IsInStore`: below the `Store` directory of these roots; in an MSI installation not below the installation folder, whose programs start without a check. `GrantAccessRequest` uses it.
   - `TrustedPathValidator` rejects a path that has a symbolic link or a junction below the root.
+- Accept only a named `StoreAccessTargetIds` value in `GrantAccessRequest`. Resolve its application or desktop-profile root in the tray. Reject either root if its resolved path overlaps the registered MSI directory. Open every Store path component through retained no-follow handles. Open the final directory exclusively and grant inheritable Modify and Synchronize access through that handle. Existing child ACLs stay intact. New files and folders inherit the granted access.
 - Copy a package to `.staging` before you check it. Check and run the copy, not the original file.
 - Use only signed packages: Authenticode for installers, an Authenticode signature with a pinned thumbprint for `Setup.msi`, catalogs with pinned thumbprints for application updates.
 - Start a program only through `ExecutableTrust.AcquireAsync`, and check its arguments with `FileWritingOptions` (see [Elevated start of a program](#elevated-start-of-a-program)).
