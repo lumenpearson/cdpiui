@@ -97,8 +97,8 @@ internal static class UpdateLaunchPolicy
             request = new UpdateLaunchRequest(archivePath, applicationPath);
             return true;
         }
-        catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException or
-            System.Security.Cryptography.CryptographicException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is ArgumentException or InvalidDataException or IOException or
+            NotSupportedException or System.Security.Cryptography.CryptographicException or UnauthorizedAccessException)
         {
             return false;
         }
