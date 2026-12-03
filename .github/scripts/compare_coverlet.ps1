@@ -377,7 +377,9 @@ $productionModules = @('CDPIUI.Shared', 'CDPIUI.Core', 'CDPIUI.AddOns', 'Update'
 # The exact baseline in #350 discovered and passed these counts without collection.
 $suite = if ($Cohort -eq 'windows') {
     @{
-        Name = 'libraries'; Project = 'CDPIUI.Tests/CDPIUI.Tests.csproj'; Options = @()
+        Name = 'libraries'; Project = 'CDPIUI.Tests/CDPIUI.Tests.csproj'
+        # Core, Shared, and AddOns disable Release symbols. Coverlet needs them to find source lines.
+        Options = @('-p:DebugType=portable', '-p:DebugSymbols=true')
         RequiredHits = $productionModules; ExpectedTests = 2939
     }
 } else {
