@@ -16,6 +16,8 @@ public sealed class PipeConnectionReceiveTests
 
         Assert.Empty(receiver.Messages);
         Assert.Equal(1, rejected.ReadAttempts);
+        Assert.True(rejected.WasDisposed);
+        Assert.False(rejected.IsConnected);
     }
 
     [Fact]
@@ -86,6 +88,7 @@ public sealed class PipeConnectionReceiveTests
         public RejectingReceivePipe() : base(PipeDirection.In, 0) => IsConnected = true;
 
         public int ReadAttempts { get; private set; }
+        public bool WasDisposed { get; private set; }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
         {
@@ -94,6 +97,12 @@ public sealed class PipeConnectionReceiveTests
                 throw new InvalidOperationException("The reader must stop after rejection.");
 
             return Task.FromException<int>(new InvalidDataException());
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            WasDisposed = disposing;
+            base.Dispose(disposing);
         }
     }
 

@@ -70,6 +70,8 @@ public class PipeServiceBase : IDisposable
             }
             catch (InvalidDataException)
             {
+                // Close this connection before caller cleanup can wait for pending writes.
+                connection.Dispose();
                 Logger?.CreateWarningLog(nameof(PipeServiceBase), "Rejected a pipe frame. Closing the connection.");
                 break;
             }
