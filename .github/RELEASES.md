@@ -16,8 +16,9 @@ CI runs on pushes to `main`, `dev` and `fix/**`, and on pull requests. It has re
 | Job | Steps |
 |-----|-------|
 | `secrets` | Runs on Ubuntu. Checks out the full history without a stored token. Downloads gitleaks 8.30.1 and checks the archive against its SHA-256. Scans the files with `.gitleaks.toml`. Scans the commits that the pull request or the push adds (`base..HEAD`); older history is not scanned. A finding fails the job. |
-| `libraries` | Installs the .NET 8 SDK. Runs `create_secret_stub.ps1`. Builds `CDPIUI.Shared`, `CDPIUI.Core` (x64), `CDPIUI.AddOns` and `CDPIUI.TrayIcon` (x64) in Release. Runs `dotnet test CDPIUI.Tests`. Restores these four projects, `CDPIUI` and `CDPIUI.Tests` with `NuGetAuditMode=all` and fails if a direct or transitive package has a known vulnerability of moderate or higher severity (warnings NU1902–NU1904 become errors). |
+| `libraries` | Installs the .NET 8 SDK. Runs `create_secret_stub.ps1`. Builds `CDPIUI.Shared`, `CDPIUI.Core` (x64), `CDPIUI.AddOns` and `CDPIUI.TrayIcon` (x64) in Release. Runs `dotnet test` for `CDPIUI.Tests` and `CDPIUI.TrayIcon.Tests` (x64) in Release. The dedicated NuGet audit restores 11 projects with `NuGetAuditMode=all` and `NuGetAuditLevel=moderate`. It includes the four build projects, `CDPIUI`, `Update`, `EditHostFile`, `CDPIUI.ElevatedLauncher`, `NewSetup` and both test projects. Warnings `NU1900` and `NU1902`–`NU1904` are errors. The audit fails if advisory data is unavailable or if a direct or transitive package has a known vulnerability of moderate or higher severity. A failed restore reports `Package audit restore failed for <project>`. |
 | `gui` | Runs `build_portable.ps1` and `check_setup_files.ps1`. Builds the MSI. Uploads `NewSetup/bin/**/*.msi` as the `setup-msi` artifact for 7 days. |
+| `updater-portable-tests` | Runs the `UpdateInstallHelperTests` subset on Ubuntu with `EnableWindowsTargeting=true`. |
 | `tools` | Installs the .NET 8 SDK. Builds `Update/Update.csproj` and `EditHostFile/EditHostFile.csproj` (x64) in Release with `dotnet build`. Publishes each project as a framework-dependent single file (`win-x64`) to `artifacts/tools/<project>`. Fails if the publish folder contains a file other than the `.exe` file. Builds `CDPIUI.ElevatedLauncher` and publishes it with Native AOT to `artifacts/tools/launcher`, with `TreatWarningsAsErrors`: a trim or AOT warning fails the job. Fails if the folder contains a file other than `CDPIUI_ElevatedLauncher.exe` or if this file is a .NET assembly. |
 
 Each job must pass. The `gui` job blocks the check like the other jobs.
@@ -223,14 +224,13 @@ signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.Ha
 `CDPIUI.TrayIcon/Helper/Utils.cs` and `CDPIUI.TrayIcon/Helper/PackageStaging.cs` do these steps:
 
 1. Check the path with `TrustedPaths.IsAllowed`.
-2. Copy the file to `<install>\.staging\<GUID>\`. In a per-machine installation, only administrators can write to this folder. Thus nobody can replace the file between the check and the installation.
-3. Check the limits of the archive (`ArchivePaths`: entries, size, compression ratio, links). Then extract the copy to `verify\`.
-4. Verify the catalog of each `layers/*` folder. If there are no layers, verify the `CDPIUI/` folder.
-5. If a check fails, stop and show the `UpdateFailure` notification.
-6. Start `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>"`.
+2. Copy the file to `<install>\.staging\<GUID>\`. All package checks use this staged copy.
+3. For an MSI file, verify its Authenticode signature against the pinned certificates.
+4. For a portable update archive, check its `ArchivePaths` limits and extract the copy to `verify\`. Verify the catalog of each `layers/*` folder. If there are no layers, verify the `CDPIUI/` folder.
+5. If a package check fails, attempt to remove the staged copy and show the `UpdateFailure` notification.
+6. Start `msiexec.exe` for the MSI or start `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>" --language <language>` for the archive. If the launch call returns no process, attempt to remove the staged copy and report the failure. For MSI, request the GUI to close and exit the tray after the launch call returns a process.
 
-[Update/README.md](../Update/README.md) describes `Update.exe`. The tray deletes the `.staging`
-folder at each start.
+[Update/README.md](../Update/README.md) describes `Update.exe`. At startup, the tray attempts to delete the `.staging` folder and logs a warning if cleanup fails. [Issue #87](https://github.com/lumenpearson/cdpiui/issues/87) tracks the remaining checks for staged-file identity, consumer lifetime and cleanup.
 
 `Update.exe` checks the same archive limits again before it extracts the package. It does not copy
 a `catalog.cat` file from a patch into the installation folder. It also does not remove files that

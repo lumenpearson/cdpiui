@@ -44,6 +44,8 @@ If the GitHub download fails, the client downloads the GitLab archive.
 The repository archive gets these checks:
 
 - The URL must be an absolute HTTPS URL (`RequestWorker.CreateRequest`).
+- The compressed response has a 64 MiB limit. A length header above the limit stops the request before the client creates a temporary archive. The client also counts the bytes in the body before each write.
+- The download has a 120-second deadline from the start of the request. A body read with no data for 60 seconds also stops the download.
 - The archive must be within the limits of `ArchivePaths.EnsureWithinLimits` (see [Archive limits](#archive-limits)).
 - Each entry path must stay in the target folder, and the path must not go through a link (`ArchivePaths.GetDestinationOrThrow`, `EnsureNoReparsePoints`).
 
@@ -209,6 +211,10 @@ The client selects the release asset with these rules:
 2. If `preffered_to_download_file_name` is set, the name contains it.
 3. Exactly one asset must agree. No asset gives `INVALID_URI`. More than one asset gives `TOO_MANY_VARIANTS`.
 
+The release response has an 8 MiB limit and a 100-second deadline from the start of the request.
+The client checks the body size before it decodes JSON. Both the archive and release limits apply when the length header is absent.
+The limits are provisional pending measurements of normal GitHub and GitLab responses on the supported connection paths.
+
 The client sends the release API request with the token (`Secret.GitHubToken` or `Secret.GitLabToken`) when it is set. Without a token the request is anonymous: public repositories work with the lower rate limit of the API, and private repositories return an HTTP error.
 
 ### Update check
@@ -232,17 +238,17 @@ When `STORE/ProxyEnable` is `true` and the Store host is GitHub, the client send
 
 ### SHA-256 of a download
 
-`DownloadWorker.DownloadAndExtractAsync` has the parameter `expectedSha256`. When it is set, the client calculates the SHA-256 of the downloaded file before the extraction or the installation.
+`DownloadWorker.DownloadAndExtractAsync` accepts a digest in `expectedSha256`. Before it downloads the file, the client trims the value, removes an optional leading `sha256:` prefix, then ignores the remaining whitespace. A nonblank value must leave exactly 64 hexadecimal digits. The prefix and the digits are case-insensitive.
 
-- Characters that are not hex digits are ignored. The value must have 64 hex digits.
-- If the hash is different, or the value does not have 64 hex digits, the download fails with `ERR_DOWNLOAD_HASH_MISMATCH`.
+- If the value has an invalid format, the client reports `ERR_DOWNLOAD_HASH_MISMATCH` before it makes an HTTP request.
+- The client compares a valid digest with the SHA-256 of the downloaded file before extraction or installation. If they differ, the client reports `ERR_DOWNLOAD_HASH_MISMATCH`.
 
 A catalogue file can set the hash in the field `sha256`:
 
 - In an entry of `files_to_download`, `APIWorker.GetDownloadLinksAsync` copies `FileToDownload.sha256` to `DownloadLinkModel.sha256`.
 - In an item without `files_to_download`, `OnlineItemsInstallationService` copies `RepoItemModel.sha256` to the link from the release API.
 
-`OnlineItemsInstallationService` sends `DownloadLinkModel.sha256` to `expectedSha256`. An empty or missing field turns the check off.
+`OnlineItemsInstallationService` sends `DownloadLinkModel.sha256` to `expectedSha256`. A missing, empty or whitespace-only field turns the check off.
 
 CAUTION: A hash pins one file. Set it only together with a fixed version (`preffered_version`) or a fixed link. With `git_only_last` or `subscription`, each new release has a new hash, and the client rejects the download until the catalogue is updated.
 

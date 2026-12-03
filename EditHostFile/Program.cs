@@ -151,17 +151,19 @@ internal class Program
         byte[] preamble = content.Encoding.GetPreamble();
         byte[] body = content.Encoding.GetBytes(content.Text);
 
-        // Write next to the target and swap it in, so the hosts file is never left half written.
-        string temp = $"{path}.cdpiui.tmp";
-        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            stream.Write(preamble, 0, preamble.Length);
-            stream.Write(body, 0, body.Length);
-            stream.Flush(true);
-        }
-
+        // Stage each write next to the target so publication can replace it atomically.
+        string temp = $"{path}.{Guid.NewGuid():N}.cdpiui.tmp";
+        bool ownsStage = false;
         try
         {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                ownsStage = true;
+                stream.Write(preamble, 0, preamble.Length);
+                stream.Write(body, 0, body.Length);
+                stream.Flush(true);
+            }
+
             if (File.Exists(path))
             {
                 File.Replace(temp, path, null);
@@ -170,10 +172,11 @@ internal class Program
             {
                 File.Move(temp, path);
             }
+            ownsStage = false;
         }
         finally
         {
-            if (File.Exists(temp))
+            if (ownsStage && File.Exists(temp))
                 File.Delete(temp);
         }
     }

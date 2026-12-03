@@ -57,10 +57,8 @@ function Test-ReadOnlyToken([string] $kind, [string] $token) {
         else {
             $response = Invoke-RestMethod -Uri 'https://gitlab.com/api/v4/personal_access_tokens/self' `
                 -Headers @{ 'PRIVATE-TOKEN' = $token }
-            $writable = @($response.scopes | Where-Object { $_ -notin @('read_api', 'read_repository', 'read_registry') })
-            if ($writable.Count -gt 0) {
-                throw "STORE_GITLAB_TOKEN has the scopes '$($writable -join ', ')'. Use read scopes only, because the application makes the token public."
-            }
+            . (Join-Path $PSScriptRoot 'gitlab_release_scope_policy.ps1')
+            Assert-GitLabReleaseScopes -Scopes $response.scopes
         }
     }
     catch [System.Net.WebException], [Microsoft.PowerShell.Commands.HttpResponseException] {

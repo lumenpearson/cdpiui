@@ -44,37 +44,50 @@ public class PipeServiceBase : IDisposable
 
     public async Task HandleConnectionAsync()
     {
-        if (PipeStream == null)
+        if (PipeStream is not { } connection)
             return;
 
-        StreamString = new StreamString(PipeStream);
+        var stream = new StreamString(connection);
+        StreamString = stream;
+        CancellationToken? stopToken = CancellationToken;
 
         _ = SendConnectionPacket();
 
-        while (PipeStream.IsConnected && !(CancellationToken?.IsCancellationRequested ?? true))
+        while (connection.IsConnected && stopToken is { IsCancellationRequested: false } token)
         {
             string message;
             try
             {
-                message = await StreamString.ReadStringAsync();
-
-                if (string.IsNullOrEmpty(message))
-                {
-                    continue;
-                }
-
-                // Not awaited: a handler can run for minutes. It runs on this thread up to its
-                // first await, so a handler can keep the order of arrival there.
-                _ = RunStringMessageActions(message);
+                message = await stream.ReadStringAsync(token);
             }
             catch (EndOfStreamException)
             {
                 break;
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (InvalidDataException)
+            {
+                // Close this connection before caller cleanup can wait for pending writes.
+                connection.Dispose();
+                Logger?.CreateWarningLog(nameof(PipeServiceBase), "Rejected a pipe frame. Closing the connection.");
+                break;
+            }
 
+            if (token.IsCancellationRequested)
+                break;
+
+            if (string.IsNullOrEmpty(message))
+                continue;
+
+            // Not awaited: a handler can run for minutes. It runs on this thread up to its
+            // first await, so a handler can keep the order of arrival there.
+            _ = RunStringMessageActions(message);
             Logger?.CreateDebugLog(nameof(PipeServiceBase), $"Received message: {RedactSecrets(message)}");
         }
-        Logger?.CreateInfoLog(nameof(PipeServiceBase), $"{CancellationToken?.IsCancellationRequested}, {PipeStream.IsConnected.ToString()}");
+        Logger?.CreateInfoLog(nameof(PipeServiceBase), $"{stopToken?.IsCancellationRequested}, {connection.IsConnected.ToString()}");
     }
 
     // The authentication GUID must not end up in log files.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Xml;
 using System.Xml.Serialization;
 
 namespace CDPIUI.Shared.ConditionalLaunch;
@@ -181,19 +182,46 @@ public static class ConditionalTaskFileService
         return Path.Combine(dataDirectory, DirectoryName);
     }
 
-    /// <param name="onError">Receives the path and the error of every file that is skipped</param>
-    public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null)
+    /// <summary>Reads valid task files for editor and import lookups.</summary>
+    /// <param name="onError">Receives the path and the error of every file that is skipped.</param>
+    public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null) =>
+        ReadDirectory(directoryPath, executionLimits: null, onError);
+
+    /// <summary>Loads the next set of tasks for tray execution under the full snapshot budget.</summary>
+    /// <exception cref="IOException">A limit was exceeded or the directory could not be read.</exception>
+    public static IReadOnlyList<ConditionalTask> LoadExecutionSnapshot(
+        string directoryPath,
+        Action<string, Exception>? onError = null) =>
+        LoadExecutionSnapshot(directoryPath, ConditionalTaskLoadLimits.Default, onError);
+
+    internal static IReadOnlyList<ConditionalTask> LoadExecutionSnapshot(
+        string directoryPath,
+        ConditionalTaskLoadLimits limits,
+        Action<string, Exception>? onError = null) =>
+        ReadDirectory(directoryPath, limits, onError);
+
+    private static IReadOnlyList<ConditionalTask> ReadDirectory(
+        string directoryPath,
+        ConditionalTaskLoadLimits? executionLimits,
+        Action<string, Exception>? onError)
     {
-        string[] files;
+        var files = new List<string>();
         try
         {
-            files = Directory.GetFiles(directoryPath, $"*{FileExtension}");
+            foreach (string filePath in Directory.EnumerateFiles(directoryPath, $"*{FileExtension}"))
+            {
+                if (executionLimits != null && files.Count == executionLimits.Files)
+                    throw new ConditionalTaskLoadLimitException(FormattableString.Invariant(
+                        $"Conditional task loading exceeds the limit of {executionLimits.Files} task files."));
+                files.Add(filePath);
+            }
         }
         catch (DirectoryNotFoundException)
         {
             return Array.Empty<ConditionalTask>();
         }
 
+        var executionBudget = executionLimits == null ? null : new ConditionalTaskLoadBudget(executionLimits);
         var tasks = new List<ConditionalTask>();
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Sorted, so the same copy of a duplicated task wins on every load.
@@ -201,13 +229,13 @@ public static class ConditionalTaskFileService
         {
             try
             {
-                ConditionalTask task = Load(filePath);
+                ConditionalTask task = Load(filePath, executionBudget);
                 // A copied task file would otherwise run the same task twice.
                 if (!ids.Add(task.Id))
                     throw new InvalidDataException($"Another task file already has the identifier {task.Id}.");
                 tasks.Add(task);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (executionBudget == null || ex is not ConditionalTaskLoadLimitException)
             {
                 // Invalid task files are skipped. The editor reports import errors to the user separately.
                 onError?.Invoke(filePath, ex);
@@ -217,19 +245,42 @@ public static class ConditionalTaskFileService
         return tasks;
     }
 
-    public static ConditionalTask Load(string filePath)
-    {
-        using var stream = File.OpenRead(filePath);
-        if (Serializer.Deserialize(stream) is not ConditionalTask task)
-            throw new InvalidDataException("The file does not contain a conditional task.");
+    public static ConditionalTask Load(string filePath) => Load(filePath, executionBudget: null);
 
-        Normalize(task);
-        Validate(task);
+    private static ConditionalTask Load(string filePath, ConditionalTaskLoadBudget? executionBudget)
+    {
+        long maximumFileBytes = executionBudget?.MaximumFileBytes ?? ConditionalTaskLoadLimits.MaximumTaskFileBytes;
+        using var stream = new MemoryStream();
+        ConditionalTaskLoadBudget.ReadFile(filePath, stream, maximumFileBytes, executionBudget);
+        ConditionalTask task = ReadTask(stream, maximumFileBytes, executionBudget);
         task.FilePath = Path.GetFullPath(filePath);
         return task;
     }
 
-    public static string Save(ConditionalTask task, string directoryPath, string? filePath = null)
+    private static ConditionalTask ReadTask(
+        Stream stream,
+        long maximumFileBytes,
+        ConditionalTaskLoadBudget? executionBudget = null)
+    {
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = maximumFileBytes,
+        });
+        if (Serializer.Deserialize(reader) is not ConditionalTask task)
+            throw new InvalidDataException("The file does not contain a conditional task.");
+
+        executionBudget?.CountTask(task);
+        Normalize(task);
+        Validate(task);
+        return task;
+    }
+
+    public static string Save(ConditionalTask task, string directoryPath, string? filePath = null) =>
+        Save(task, directoryPath, filePath, ConditionalTaskLoadLimits.MaximumTaskFileBytes);
+
+    internal static string Save(ConditionalTask task, string directoryPath, string? filePath, long maximumFileBytes)
     {
         Validate(task);
         task.Version = ConditionalTask.CurrentVersion;
@@ -249,21 +300,28 @@ public static class ConditionalTaskFileService
         if (!filePath.StartsWith(targetDirectory, StringComparison.OrdinalIgnoreCase))
             filePath = Path.Combine(directoryPath, $"{task.Id}{FileExtension}");
 
-        WriteTask(task, filePath);
+        WriteTask(task, filePath, maximumFileBytes);
 
         task.FilePath = filePath;
         return filePath;
     }
 
     // Writes next to the target and swaps the file in, so a crash never leaves a truncated task.
-    private static void WriteTask(ConditionalTask task, string filePath)
+    private static void WriteTask(ConditionalTask task, string filePath, long maximumFileBytes)
     {
         string tempPath = filePath + ".tmp";
         try
         {
-            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
             {
                 Serializer.Serialize(stream, task);
+
+                if (stream.Length > maximumFileBytes)
+                    throw ConditionalTaskLoadBudget.FileLimitExceeded(filePath, maximumFileBytes);
+
+                // Check the serialized candidate before replacing a task that the reader already accepts.
+                stream.Position = 0;
+                ReadTask(stream, maximumFileBytes);
                 stream.Flush(true);
             }
 
@@ -279,14 +337,17 @@ public static class ConditionalTaskFileService
         }
     }
 
-    public static void Export(ConditionalTask task, string filePath)
+    public static void Export(ConditionalTask task, string filePath) =>
+        Export(task, filePath, ConditionalTaskLoadLimits.MaximumTaskFileBytes);
+
+    internal static void Export(ConditionalTask task, string filePath, long maximumFileBytes)
     {
         Validate(task);
         task.Version = ConditionalTask.CurrentVersion;
         if (!string.Equals(Path.GetExtension(filePath), FileExtension, StringComparison.OrdinalIgnoreCase))
             filePath += FileExtension;
 
-        WriteTask(task, Path.GetFullPath(filePath));
+        WriteTask(task, Path.GetFullPath(filePath), maximumFileBytes);
     }
 
     public static void Validate(ConditionalTask task)

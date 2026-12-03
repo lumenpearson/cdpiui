@@ -319,7 +319,9 @@ var result = await dialog.ShowQueuedAsync();
 
 ## Локализация
 
-Приложение использует `WinUI3Localizer`. Строки находятся в `Strings/<language>/*.resw`. Языки — `en-us` и `ru`.
+Приложение использует `WinUI3Localizer`. Редактируйте каталоги интерфейса в `Localization/en-us` и `Localization/ru` в корне репозитория.
+`CDPIUI.csproj` копирует каталоги интерфейса в `Strings/<language>/<catalog>.resw` в выходных каталогах сборки и публикации.
+Оба исходных файла `Resources.resw` также входят в скомпилированный PRI.
 
 | Файл | Префикс в коде |
 | ---- | -------------- |
@@ -328,15 +330,17 @@ var result = await dialog.ShowQueuedAsync();
 
 В XAML используйте `l:Uids.Uid="Key"`. Ключ `Key.Text` или `Key.Content` задаёт свойство.
 
-`App.InitializeLocalizer` читает `SYSTEM/language`. Если значение пустое, равно `NaN`, не является допустимым именем папки или не является папкой в `Strings`, метод использует культуру UI: `ru` даёт `ru`, другие культуры дают `en-us`.
+`AppLocalizerInitializer` читает `SYSTEM/language` и передаёт значение в `LocalePreference`.
+`LocalePreference` использует сохранённый язык, затем язык интерфейса Windows, затем `en-us`.
+Региональные варианты, например `ru-RU` и `en-GB`, приводятся к поддерживаемым языкам каталогов.
 `LocalizationHelper.SaveLanguageSettings` меняет язык и сохраняет `SYSTEM/language`.
 
 Чтобы добавить строку:
 
-1. Добавьте ключ в файл `.resw` в `Strings/en-us`.
-2. Добавьте тот же ключ в тот же файл в `Strings/ru`.
+1. Добавьте ключ в файл `.resw` в `Localization/en-us`.
+2. Добавьте тот же ключ в соответствующий файл в `Localization/ru`.
 
-Файлы `.resw` — это элементы `Content`, и они не компилируются в файл PRI (`PRIResource Remove` в `CDPIUI.csproj`). Если вы добавляете новый файл `.resw`, добавьте те же две записи в `CDPIUI.csproj`.
+Существующие шаблоны проекта охватывают каталоги интерфейса в обеих языковых папках. Назначение каталогов, параметры форматирования и проверки описаны в [руководстве по переводам](../Localization/README.md).
 
 ## Встроенная справка
 
@@ -357,15 +361,15 @@ var result = await dialog.ShowQueuedAsync();
 - Файл в корне папки языка — пункт меню верхнего уровня. При запуске выбран `WelcomeToHelp.md`.
 - Вложенная папка — это категория. Файлы во вложенной папке — статьи категории. Более глубокие папки не читаются.
 - Имя в меню — строка `/Help/<file or folder name without extension>` из `Help.resw`. Если строки нет, меню показывает имя файла или папки.
-- Значок категории берётся из `HelpParser.HelpIconGlyphsPairs`. У категории без записи нет значка.
+- Значок категории берётся из словаря `_helpIconGlyphsPairs` в `HelpParser`. У категории без записи нет значка.
 - `HelpParser` сортирует файлы и папки по имени (порядковое сравнение, без учёта регистра). Файлы корня идут перед категориями. Числовой префикс, например `1AboutConfigImport.md`, сохраняет статьи в правильном порядке.
 
 Чтобы добавить статью:
 
 1. Добавьте `Help/EN/<Category>/<Article>.md`.
 2. Добавьте `Help/RU/<Category>/<Article>.md`.
-3. Добавьте ключ `<Article>` в `Strings/en-us/Help.resw` и `Strings/ru/Help.resw`.
-4. Для новой категории также добавьте ключ `<Category>` и значок в `HelpParser.HelpIconGlyphsPairs`.
+3. Добавьте ключ `<Article>` в `Localization/en-us/Help.resw` и `Localization/ru/Help.resw` в корне репозитория.
+4. Для новой категории добавьте её ключ `<Category>` в оба каталога. Добавьте её значок в `_helpIconGlyphsPairs` в `HelpParser`.
 
 Пример: у статьи `Help/EN/Utils/TroubleshootingUtility.md` есть ключ `TroubleshootingUtility` в обоих файлах `Help.resw`.
 

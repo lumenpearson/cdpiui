@@ -64,7 +64,7 @@ CAUTION: Do not start the GUI as administrator. Some GUI functions do not operat
 |---|---|
 | Run the unit tests | `dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj` |
 | Run real Windows Forms caption-font tests on Windows | `dotnet test CDPIUI.TrayIcon.Tests/CDPIUI.TrayIcon.Tests.csproj -c Release -p:Platform=x64` |
-| Run the unit tests on Linux or macOS | `dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj -p:EnableWindowsTargeting=true` |
+| Run the portable updater file-operation tests on Linux | `dotnet test CDPIUI.Tests/CDPIUI.Tests.csproj -c Release -p:EnableWindowsTargeting=true --filter FullyQualifiedName~UpdateInstallHelperTests` |
 | Build the release layout | `pwsh .github/scripts/build_portable.ps1` |
 | Compare the installer file list with the release layout | `pwsh .github/scripts/check_setup_files.ps1` |
 | Build the MSI installer | `dotnet build NewSetup/NewSetup.wixproj -c Release -p:Platform=x64` |
@@ -83,6 +83,7 @@ The workflow `.github/workflows/ci.yml` does these checks:
 
 - It scans the files and the new commits for secrets with gitleaks and `.gitleaks.toml` (job `secrets`).
 - It builds the libraries, runs the unit tests and checks the NuGet packages for known vulnerabilities (job `libraries`).
+- It runs the portable updater file-operation tests on Linux (job `updater-portable-tests`).
 - It builds the GUI and the release layout, compares the installer file list with the release layout and builds `Setup.msi` (job `gui`).
 - It builds `Update` and `EditHostFile` and publishes each tool as a single file. It publishes `CDPIUI.ElevatedLauncher` with Native AOT and fails on a trim or AOT warning (job `tools`).
 
