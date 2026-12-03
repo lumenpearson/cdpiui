@@ -141,6 +141,23 @@ jobs:
           path: NewSetup/bin/**/*.msi
           retention-days: 7
 
+      - name: Build and verify the opt-in Store v2 layout
+        shell: pwsh
+        run: |
+          $verifier = Join-Path $env:RUNNER_TEMP 'CDPIUI.StoreTuf.exe'
+          Push-Location tools/store-tuf
+          go test -mod=readonly ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -mod=readonly -trimpath -o $verifier .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $probeOut = Join-Path $env:RUNNER_TEMP 'store-v2-client'
+          dotnet build CDPIUI/CDPIUI.csproj -c Release -p:Platform=x64 "-p:StoreTufProbeExe=$verifier" -o $probeOut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = Get-FileHash -LiteralPath (Join-Path $probeOut 'CDPIUI.StoreTuf.exe')
+          $expected = Get-FileHash -LiteralPath $verifier
+          if ($actual.Hash -ne $expected.Hash) { throw 'Opt-in verifier copy differs from its build output' }
+
   tools:
     runs-on: windows-latest
     steps:
