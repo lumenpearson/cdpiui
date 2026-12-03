@@ -2,6 +2,7 @@ using CDPIUI.Core.Basic;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.Database;
 using CDPIUI.Core.Store.ViewModels;
+using CDPIUI.Core.System;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Models;
 using CDPIUI.Shared.PrettyErrorConversionService;
@@ -131,6 +132,49 @@ internal static class StoreItemFolders
         {
             return OperationResultModel<EmptyResult>
                 .FailureResult(ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(ex)));
+        }
+
+        return OperationResultModel<EmptyResult>
+            .SuccessResult();
+    }
+
+    public static OperationResultModel<EmptyResult> CopyVerifiedLocalPack(
+        string itemId,
+        string itemFolder,
+        VerifiedArchiveSnapshot verifiedPack)
+    {
+        string incoming = $"{itemFolder}.incoming-{Guid.NewGuid():N}";
+        try
+        {
+            if (itemId == SharedConstants.ApplicationStoreId)
+                throw new InvalidDataException("An application update cannot use a local pack snapshot.");
+
+            verifiedPack.ExtractTo(incoming);
+            if (!File.Exists(Path.Combine(incoming, "init.json")))
+                return OperationResultModel<EmptyResult>
+                    .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
+
+            Directory.CreateDirectory(Path.GetDirectoryName(itemFolder)!);
+            ReplaceItemFolder(itemFolder, incoming);
+        }
+        catch (Exception ex)
+        {
+            return OperationResultModel<EmptyResult>
+                .FailureResult(ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(ex)));
+        }
+        finally
+        {
+            if (Directory.Exists(incoming))
+            {
+                try
+                {
+                    Directory.Delete(incoming, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot delete verified pack staging folder \"{incoming}\": {ex.Message}");
+                }
+            }
         }
 
         return OperationResultModel<EmptyResult>

@@ -41,15 +41,37 @@ internal class ZipService
             return;
         }
 
-        // A signed archive is checked in a folder of its own and moved into place only when its
-        // catalog is valid, so files of a rejected archive never reach the destination.
-        string verifyDirectory = extractTo.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+        using VerifiedArchiveSnapshot snapshot = await ExtractVerifiedZip(
+            openArchive, zipFolderToUnpack, extractTo, filesToSkip);
+        snapshot.ExtractTo(extractTo);
+    }
+
+    /// <summary>
+    /// Extracts and verifies a signed archive, then seals the exact held members into one immutable
+    /// handle for parsing or later publication.
+    /// </summary>
+    internal static Task<VerifiedArchiveSnapshot> ExtractVerifiedZip(
+        string zipFilePath,
+        string? zipFolderToUnpack,
+        string temporaryPathBase,
+        IEnumerable<string>? filesToSkip = null) =>
+        ExtractVerifiedZip(() => ZipFile.OpenRead(zipFilePath), zipFolderToUnpack, temporaryPathBase, filesToSkip);
+
+    private static async Task<VerifiedArchiveSnapshot> ExtractVerifiedZip(
+        Func<ZipArchive> openArchive,
+        string? zipFolderToUnpack,
+        string temporaryPathBase,
+        IEnumerable<string>? filesToSkip)
+    {
+        string verifyDirectory = temporaryPathBase.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
             ".verify-" + Guid.NewGuid().ToString("N");
         try
         {
             await ExtractEntries(openArchive, zipFolderToUnpack, verifyDirectory, filesToSkip, mergeTextFiles: false);
-            await VerifyCatalog(verifyDirectory);
-            MoveContents(verifyDirectory, extractTo);
+            using VerifiedArchiveSource source = VerifiedArchiveSource.Open(verifyDirectory);
+            await VerifyCatalog(source);
+            string snapshotPath = verifyDirectory + ".snapshot-" + Guid.NewGuid().ToString("N");
+            return source.Seal(snapshotPath);
         }
         finally
         {
@@ -63,19 +85,6 @@ internal class ZipService
                 Basic.Logger.Instance.CreateWarningLog(nameof(ZipService), $"Cannot delete the verification folder {verifyDirectory}: {ex.Message}");
             }
         }
-    }
-
-    private static void MoveContents(string sourceDirectory, string destinationDirectory)
-    {
-        Directory.CreateDirectory(destinationDirectory);
-        foreach (string file in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
-        {
-            string destination = Path.Combine(destinationDirectory, Path.GetRelativePath(sourceDirectory, file));
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Move(file, destination, overwrite: true);
-        }
-        foreach (string directory in Directory.EnumerateDirectories(sourceDirectory, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Path.Combine(destinationDirectory, Path.GetRelativePath(sourceDirectory, directory)));
     }
 
     private static async Task ExtractEntries(
@@ -272,9 +281,9 @@ internal class ZipService
         return existing.ReadByte() == '\n';
     }
 
-    private static async Task VerifyCatalog(string directory)
+    private static async Task VerifyCatalog(VerifiedArchiveSource source)
     {
-        CatalogCheckResult catalogCheckResult = await CertificateCheck.CheckCatalog(Path.Combine(directory, "catalog.cat"), directory);
+        CatalogCheckResult catalogCheckResult = await source.VerifyCatalogAsync();
         switch (catalogCheckResult)
         {
             case CatalogCheckResult.Success:
