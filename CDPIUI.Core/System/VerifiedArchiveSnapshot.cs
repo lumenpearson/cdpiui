@@ -1,0 +1,240 @@
+using System.IO.Compression;
+using CDPIUI.Shared.Basic.Filesystem;
+using CDPIUI.Shared.Security;
+
+namespace CDPIUI.Core.System;
+
+/// <summary>
+/// One immutable archive whose open handle binds later reads to the files held during catalog
+/// verification. The backing file cannot be changed, renamed or deleted while this object lives.
+/// </summary>
+internal sealed class VerifiedArchiveSnapshot : IDisposable
+{
+    private readonly object _sync = new();
+    private FileStream? _stream;
+
+    internal VerifiedArchiveSnapshot(FileStream stream)
+    {
+        _stream = stream;
+    }
+
+    public string? ReadText(string relativePath)
+    {
+        lock (_sync)
+        {
+            FileStream stream = GetStream();
+            stream.Position = 0;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            string name = relativePath.Replace('\\', '/').TrimStart('/');
+            ZipArchiveEntry? entry = archive.Entries.FirstOrDefault(candidate =>
+                !candidate.FullName.EndsWith('/') &&
+                string.Equals(candidate.FullName, name, StringComparison.OrdinalIgnoreCase));
+            if (entry == null)
+                return null;
+
+            using StreamReader reader = new(entry.Open());
+            return reader.ReadToEnd();
+        }
+    }
+
+    public void ExtractTo(string destinationDirectory)
+    {
+        lock (_sync)
+        {
+            FileStream stream = GetStream();
+            stream.Position = 0;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            ArchivePaths.EnsureWithinLimits(archive.Entries);
+            Directory.CreateDirectory(destinationDirectory);
+
+            foreach (ZipArchiveEntry entry in archive.Entries)
+            {
+                string relativePath = entry.FullName.TrimEnd('/');
+                if (relativePath.Length == 0)
+                    continue;
+
+                string destination = ArchivePaths.GetDestinationOrThrow(destinationDirectory, relativePath);
+                ArchivePaths.EnsureNoReparsePoints(destinationDirectory, destination);
+                if (entry.FullName.EndsWith('/'))
+                {
+                    Directory.CreateDirectory(destination);
+                    continue;
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                ArchivePaths.ExtractToFileBounded(entry, destination);
+            }
+        }
+    }
+
+    private FileStream GetStream() =>
+        _stream ?? throw new ObjectDisposedException(nameof(VerifiedArchiveSnapshot));
+
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            _stream?.Dispose();
+            _stream = null;
+        }
+    }
+}
+
+/// <summary>
+/// Holds every extracted member and its parent folders while the catalog verifier reads them.
+/// </summary>
+internal sealed class VerifiedArchiveSource : IDisposable
+{
+    private readonly string _root;
+    private readonly ExecutableLease _parents = ExecutableLease.CreateEmpty();
+    private readonly List<HeldFile> _files = [];
+    private readonly List<string> _directories = [];
+    private readonly HashSet<string> _members = new(StringComparer.OrdinalIgnoreCase);
+
+    private VerifiedArchiveSource(string root)
+    {
+        _root = root;
+    }
+
+    public static VerifiedArchiveSource Open(string directory)
+    {
+        string root = Path.GetFullPath(directory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var source = new VerifiedArchiveSource(root);
+        try
+        {
+            source.OpenMembers();
+            return source;
+        }
+        catch
+        {
+            source.Dispose();
+            throw;
+        }
+    }
+
+    public VerifiedArchiveSnapshot Seal(string snapshotPath)
+    {
+        EnsureMembershipUnchanged();
+        string fullSnapshotPath = Path.GetFullPath(snapshotPath);
+        string rootPrefix = _root + Path.DirectorySeparatorChar;
+        if (fullSnapshotPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The verified snapshot must be outside its source directory.");
+
+        var output = new FileStream(
+            fullSnapshotPath,
+            FileMode.CreateNew,
+            FileAccess.ReadWrite,
+            FileShare.Read,
+            81920,
+            FileOptions.DeleteOnClose | FileOptions.SequentialScan);
+        try
+        {
+            using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (string directory in _directories)
+                    archive.CreateEntry(directory + "/", CompressionLevel.NoCompression);
+
+                foreach (HeldFile file in _files)
+                {
+                    ZipArchiveEntry entry = archive.CreateEntry(file.RelativePath, CompressionLevel.NoCompression);
+                    file.Stream.Position = 0;
+                    using Stream target = entry.Open();
+                    file.Stream.CopyTo(target);
+                }
+            }
+
+            output.Flush(flushToDisk: true);
+            output.Position = 0;
+            return new VerifiedArchiveSnapshot(output);
+        }
+        catch
+        {
+            output.Dispose();
+            throw;
+        }
+    }
+
+    private void OpenMembers()
+    {
+        List<Member> members = EnumerateMembers();
+        if (members.Count(member => !member.IsDirectory) > ArchivePaths.MaxEntries)
+            throw new InvalidDataException($"The archive has more than {ArchivePaths.MaxEntries} extracted files.");
+
+        long totalBytes = 0;
+        foreach (Member member in members)
+        {
+            _members.Add(member.Key);
+            if (member.IsDirectory)
+            {
+                _directories.Add(member.RelativePath);
+                continue;
+            }
+
+            FileStream stream = OperatingSystem.IsWindows()
+                ? _parents.OpenReadWithHeldParents(member.FullPath)
+                : new FileStream(member.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                totalBytes = checked(totalBytes + stream.Length);
+                if (totalBytes > ArchivePaths.MaxTotalBytes)
+                    throw new InvalidDataException("The extracted archive contains more data than allowed.");
+                _files.Add(new HeldFile(member.RelativePath, stream));
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
+            }
+        }
+    }
+
+    private void EnsureMembershipUnchanged()
+    {
+        HashSet<string> current = EnumerateMembers()
+            .Select(member => member.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!_members.SetEquals(current))
+            throw new InvalidDataException("The signed archive changed while its catalog was being verified.");
+    }
+
+    private List<Member> EnumerateMembers()
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = false,
+            AttributesToSkip = 0,
+        };
+        var members = new List<Member>();
+        foreach (string path in Directory.EnumerateFileSystemEntries(_root, "*", options))
+        {
+            FileAttributes attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"The signed archive contains a link: {path}");
+
+            bool isDirectory = (attributes & FileAttributes.Directory) != 0;
+            string relativePath = Path.GetRelativePath(_root, path).Replace('\\', '/');
+            members.Add(new Member(path, relativePath, isDirectory));
+        }
+        return members
+            .OrderBy(member => member.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(member => member.RelativePath, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public void Dispose()
+    {
+        foreach (HeldFile file in _files)
+            file.Stream.Dispose();
+        _files.Clear();
+        _parents.Dispose();
+    }
+
+    private sealed record HeldFile(string RelativePath, FileStream Stream);
+
+    private sealed record Member(string FullPath, string RelativePath, bool IsDirectory)
+    {
+        public string Key => (IsDirectory ? "D:" : "F:") + RelativePath;
+    }
+}

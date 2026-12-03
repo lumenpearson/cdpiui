@@ -2,6 +2,7 @@ using CDPIUI.Core.Basic;
 using CDPIUI.Core.JSON;
 using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
+using CDPIUI.Core.System;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Models;
 using CDPIUI.Shared.PrettyErrorConversionService;
@@ -27,14 +28,23 @@ internal static class LocalPackItemReader
     {
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath!;
+        VerifiedArchiveSnapshot? verifiedPack = qi.VerifiedPack;
         string itemFolder = Path.Combine(itemsDirectory, id);
         RepoItemModel? item = null;
         string? tag = string.Empty;
 
         if (id != SharedConstants.ApplicationStoreId)
         {
-            string initFilePath = Path.Combine(packFilePath, "init.json");
-            LocalItemInitModel? manifest = File.Exists(initFilePath) ? ReadInitFile(initFilePath) : null;
+            LocalItemInitModel? manifest;
+            if (verifiedPack != null)
+            {
+                manifest = ReadInitFile(verifiedPack);
+            }
+            else
+            {
+                string initFilePath = Path.Combine(packFilePath, "init.json");
+                manifest = File.Exists(initFilePath) ? ReadInitFile(initFilePath) : null;
+            }
             if (manifest == null)
                 return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
                     .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
@@ -46,7 +56,9 @@ internal static class LocalPackItemReader
         if (cancellationToken.IsCancellationRequested)
             return OperationResultModel<Tuple<string?, string?, RepoItemModel>>.UnSuccessResult();
 
-        var copyResult = StoreItemFolders.CopyLocalPack(id, itemFolder, packFilePath);
+        var copyResult = verifiedPack != null
+            ? StoreItemFolders.CopyVerifiedLocalPack(id, itemFolder, verifiedPack)
+            : StoreItemFolders.CopyLocalPack(id, itemFolder, packFilePath);
         if (!copyResult.Success)
             return OperationResultModel<Tuple<string?, string?, RepoItemModel>>.FailureResult(copyResult.Error);
 
@@ -73,6 +85,19 @@ internal static class LocalPackItemReader
         }
     }
 
+    private static LocalItemInitModel? ReadInitFile(VerifiedArchiveSnapshot snapshot)
+    {
+        try
+        {
+            return JSONConvertor.DeserializeObject<LocalItemInitModel>(snapshot.ReadText("init.json"));
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateErrorLog(nameof(StoreHelper), $"Cannot read the verified pack manifest: {ex.Message}");
+            return null;
+        }
+    }
+
     private static RepoItemModel CreateItem(QueueItemModel qi, LocalItemInitModel localItemInitModel)
     {
         return new()
@@ -83,15 +108,15 @@ internal static class LocalPackItemReader
             short_name = localItemInitModel.ShortName ?? qi.ItemId,
             // An unsigned pack is only a set of presets and lists: it cannot name the executable
             // the tray starts elevated, and it cannot run install actions.
-            target_executable_file = qi.IsSignedPack ? localItemInitModel.ExecutableFile : null,
+            target_executable_file = qi.VerifiedPack != null ? localItemInitModel.ExecutableFile : null,
             filetype = "localPack",
             version_control = "local",
             icon = localItemInitModel.Icon,
             developer = localItemInitModel.Developer,
             background = localItemInitModel.Color,
             dependencies = localItemInitModel.Requirements,
-            before_install_actions = qi.IsSignedPack ? localItemInitModel.BeforeInstallActions : null,
-            after_install_actions = qi.IsSignedPack ? localItemInitModel.AfterInstallActions : null,
+            before_install_actions = qi.VerifiedPack != null ? localItemInitModel.BeforeInstallActions : null,
+            after_install_actions = qi.VerifiedPack != null ? localItemInitModel.AfterInstallActions : null,
         };
     }
 }

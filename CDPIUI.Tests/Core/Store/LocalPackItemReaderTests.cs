@@ -1,5 +1,7 @@
 using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Queue;
+using VerifiedArchiveSnapshot = CDPIUI.Core.System.VerifiedArchiveSnapshot;
+using VerifiedArchiveSource = CDPIUI.Core.System.VerifiedArchiveSource;
 
 namespace CDPIUI.Tests.Core.Store;
 
@@ -71,5 +73,62 @@ public sealed class LocalPackItemReaderTests : IDisposable
         Assert.Equal("Example settings", result.Result.Item3.name);
         Assert.Equal("incoming settings", File.ReadAllText(Path.Combine(itemsDirectory, "ITEM01", "settings.txt")));
         Assert.False(Directory.Exists(incoming));
+    }
+
+    [Fact]
+    public void VerifiedSourceHoldsManifestDuringCatalogCheck()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string incoming = Path.Combine(_directory, "incoming");
+        Directory.CreateDirectory(incoming);
+        string manifest = Path.Combine(incoming, "init.json");
+        File.WriteAllText(manifest, """{"Name":"Verified settings"}""");
+
+        using (VerifiedArchiveSource.Open(incoming))
+            Assert.ThrowsAny<IOException>(() => File.WriteAllText(manifest, """{"Name":"Changed settings"}"""));
+
+        File.WriteAllText(manifest, """{"Name":"Changed after release"}""");
+        Assert.Contains("Changed after release", File.ReadAllText(manifest));
+    }
+
+    [Fact]
+    public void VerifiedSnapshotIgnoresLaterManifestAndMemberChanges()
+    {
+        string itemsDirectory = Path.Combine(_directory, "Items");
+        string incoming = Path.Combine(_directory, "incoming");
+        Directory.CreateDirectory(incoming);
+        File.WriteAllText(
+            Path.Combine(incoming, "init.json"),
+            """{"Name":"Verified settings","Version":"1.2.3","ExecutableFile":"bin/verified.exe","BeforeInstallActions":"before","AfterInstallActions":"after"}""");
+        File.WriteAllText(Path.Combine(incoming, "settings.txt"), "verified settings");
+
+        VerifiedArchiveSnapshot snapshot;
+        using (var source = VerifiedArchiveSource.Open(incoming))
+            snapshot = source.Seal(Path.Combine(_directory, "verified.snapshot"));
+
+        using (snapshot)
+        {
+            File.WriteAllText(
+                Path.Combine(incoming, "init.json"),
+                """{"Name":"Changed settings","ExecutableFile":"bin/changed.exe","BeforeInstallActions":"changed","AfterInstallActions":"changed"}""");
+            File.WriteAllText(Path.Combine(incoming, "settings.txt"), "changed settings");
+            File.WriteAllText(Path.Combine(incoming, "injected.cmd"), "injected");
+            var request = new QueueItemModel("ITEM01", "test")
+            {
+                VerifiedPack = snapshot,
+            };
+
+            var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
+
+            Assert.True(result.Success);
+            Assert.Equal("Verified settings", result.Result.Item3.name);
+            Assert.Equal("bin/verified.exe", result.Result.Item3.target_executable_file);
+            Assert.Equal("before", result.Result.Item3.before_install_actions);
+            Assert.Equal("after", result.Result.Item3.after_install_actions);
+            Assert.Equal("verified settings", File.ReadAllText(Path.Combine(itemsDirectory, "ITEM01", "settings.txt")));
+            Assert.False(File.Exists(Path.Combine(itemsDirectory, "ITEM01", "injected.cmd")));
+        }
     }
 }

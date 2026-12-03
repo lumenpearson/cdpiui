@@ -1,3 +1,5 @@
+using CDPIUI.Core.System;
+
 namespace CDPIUI.Core.Store.Queue;
 
 internal class QueueManagerService : IQueueManagerService
@@ -14,27 +16,55 @@ internal class QueueManagerService : IQueueManagerService
     // Every access to Queue and CurrentDownloadingItem changes goes through _queueLock: the
     // queue is used from the UI thread, download callbacks and the install worker.
     // Events are raised outside the lock.
-    public void AddItemToQueue(string itemId, string? version = null, bool cleanDirectoryBeforeInstalling = false, string? packFile = null, bool isSignedPack = false) // PUBLIC
+    public void AddItemToQueue(string itemId, string? version = null, bool cleanDirectoryBeforeInstalling = false, string? packFile = null) =>
+        AddItemToQueueCore(itemId, version, cleanDirectoryBeforeInstalling, packFile, verifiedPack: null);
+
+    // Takes ownership even when an item with this id is already queued.
+    public void AddVerifiedPackToQueue(string itemId, VerifiedArchiveSnapshot verifiedPack) =>
+        AddItemToQueueCore(
+            itemId, version: null, cleanDirectoryBeforeInstalling: false, packFile: null, verifiedPack: verifiedPack);
+
+    private void AddItemToQueueCore(
+        string itemId,
+        string? version,
+        bool cleanDirectoryBeforeInstalling,
+        string? packFile,
+        VerifiedArchiveSnapshot? verifiedPack)
     {
-        RemoveItemFromDownloadFailureList(itemId);
-
-        lock (_queueLock)
+        bool packOwnedByQueue = false;
+        try
         {
-            if (GetOperationIdFromItemId(itemId) != null)
-                return;
+            RemoveItemFromDownloadFailureList(itemId);
 
-            var opId = Guid.NewGuid().ToString();
-            _queue.Enqueue(new QueueItemModel(itemId, opId, version, cleanDirectoryBeforeInstalling, packFilePath: packFile, isSignedPack: isSignedPack));
+            lock (_queueLock)
+            {
+                if (GetOperationIdFromItemId(itemId) == null)
+                {
+                    var opId = Guid.NewGuid().ToString();
+                    _queue.Enqueue(new QueueItemModel(itemId, opId, version, cleanDirectoryBeforeInstalling, packFilePath: packFile)
+                    {
+                        VerifiedPack = verifiedPack,
+                    });
+                    packOwnedByQueue = verifiedPack != null;
+                }
+            }
+            TryProcessNext();
         }
-        TryProcessNext();
+        finally
+        {
+            if (!packOwnedByQueue)
+                verifiedPack?.Dispose();
+        }
     }
 
     public bool RemoveItemFromQueue(string itemId)
     {
         bool removed;
+        List<QueueItemModel> removedItems;
         lock (_queueLock)
         {
             var items = _queue.ToList();
+            removedItems = items.Where(i => i.ItemId == itemId).ToList();
             removed = items.RemoveAll(i => i.ItemId == itemId) > 0;
             if (removed)
             {
@@ -43,6 +73,8 @@ internal class QueueManagerService : IQueueManagerService
                     _queue.Enqueue(i);
             }
         }
+        foreach (QueueItemModel item in removedItems)
+            item.VerifiedPack?.Dispose();
         if (removed)
             QueueUpdated?.Invoke();
 

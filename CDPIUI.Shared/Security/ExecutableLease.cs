@@ -30,6 +30,7 @@ public sealed class ExecutableLease : IDisposable
     // Files the arguments refer to: locked like the code files, but not part of the fingerprint.
     private readonly List<FileStream> _argumentFiles = new();
     private readonly List<SafeFileHandle> _directories = new();
+    private readonly HashSet<string> _directoryPaths = new(StringComparer.OrdinalIgnoreCase);
 
     private ExecutableLease(string root, List<(string Path, FileStream Stream)> files)
     {
@@ -200,7 +201,7 @@ public sealed class ExecutableLease : IDisposable
     }
 
     // The caller owns the stream. The lease keeps its path's directories open until disposal.
-    internal FileStream OpenReadWithHeldParents(string fullPath)
+    public FileStream OpenReadWithHeldParents(string fullPath)
     {
         string root = Path.GetPathRoot(fullPath)!.TrimEnd('\\');
         HoldDirectories(Path.GetDirectoryName(fullPath)!, root);
@@ -219,8 +220,12 @@ public sealed class ExecutableLease : IDisposable
         chain.Reverse();
         foreach (string directory in chain)
         {
+            if (_directoryPaths.Contains(directory))
+                continue;
+
             SafeFileHandle handle = NativeMethods.OpenDirectory(directory);
             _directories.Add(handle);
+            _directoryPaths.Add(directory);
             if (NativeMethods.IsReparsePoint(handle))
                 throw new UnauthorizedAccessException($"{directory} is a link.");
         }
@@ -264,6 +269,7 @@ public sealed class ExecutableLease : IDisposable
         foreach (SafeFileHandle handle in _directories)
             handle.Dispose();
         _directories.Clear();
+        _directoryPaths.Clear();
     }
 
     // Win32 FILETIME has two 32-bit members. A managed long shifts the fields that follow it.

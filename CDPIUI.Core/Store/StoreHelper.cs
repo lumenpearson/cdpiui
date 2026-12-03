@@ -8,6 +8,7 @@ using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.Repository;
 using CDPIUI.Core.Store.Repository.Localization;
 using CDPIUI.Core.Store.ViewModels;
+using CDPIUI.Core.System;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Models;
 using CDPIUI.Shared.PrettyErrorConversionService;
@@ -192,8 +193,11 @@ public partial class StoreHelper :
     #endregion
 
     #region Queue
-    public void AddItemToQueue(string itemId, string? version = null, bool cleanDirectoryBeforeInstalling = false, string? packFile = null, bool isSignedPack = false) =>
-        _queueManagerService.AddItemToQueue(itemId, version, cleanDirectoryBeforeInstalling, packFile, isSignedPack);
+    public void AddItemToQueue(string itemId, string? version = null, bool cleanDirectoryBeforeInstalling = false, string? packFile = null) =>
+        _queueManagerService.AddItemToQueue(itemId, version, cleanDirectoryBeforeInstalling, packFile);
+
+    internal void AddVerifiedPackToQueue(string itemId, VerifiedArchiveSnapshot verifiedPack) =>
+        _queueManagerService.AddVerifiedPackToQueue(itemId, verifiedPack);
 
     public bool RemoveItemFromQueue(string itemId) =>
         _queueManagerService.RemoveItemFromQueue(itemId);
