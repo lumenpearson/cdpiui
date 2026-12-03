@@ -632,7 +632,15 @@ public class InstallHelper
             return ReadInheritedFileAccess(Path.GetDirectoryName(destination));
 
         RequireProtectedFile(destination);
-        return new FileInfo(destination).GetAccessControl(AccessControlSections.Access);
+        FileSecurity access = new FileInfo(destination).GetAccessControl(AccessControlSections.Access);
+        if (!access.AreAccessRulesProtected)
+        {
+            // A file moved here earlier can still have inherited rules from its old
+            // parent. Validate the rules Windows will inherit here before publishing.
+            ReadInheritedFileAccess(Path.GetDirectoryName(destination));
+        }
+
+        return access;
     }
 
     private FileSecurity ReadInheritedFileAccess(string directory)
