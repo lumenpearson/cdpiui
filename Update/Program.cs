@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.IO;
 using System.Windows.Forms;
 
 namespace Update;
@@ -11,34 +10,10 @@ internal static class Program
     static void Main(string[] args)
     {
         Strings.Language = Localization.LocalePreference.FromArguments(args);
-        string extractFileName = null;
-        string destinationPath = null;
-        for (int i = 0; i < args.Length; i++)
+        if (UpdateLaunchPolicy.TryCreate(args, AppContext.BaseDirectory, out UpdateLaunchRequest request))
         {
-            // A quoted path that ends with a backslash ("C:\") reaches us with a trailing quote.
-            if (args[i] == "--directory-to-zip" && i + 1 < args.Length)
-            {
-                extractFileName = args[++i].Trim('"');
-            }
-            else if (args[i] == "--destination-directory" && i + 1 < args.Length)
-            {
-                destinationPath = args[++i].Trim('"');
-            }
-        }
-        if (!string.IsNullOrEmpty(extractFileName) && !string.IsNullOrEmpty(destinationPath))
-        {
-            string updatePath = Environment.ProcessPath;
-            string trayPath = Path.Combine(destinationPath, "CDPIUI_TrayIcon.exe");
-            if (string.IsNullOrEmpty(updatePath) ||
-                !PrivilegedPathTrust.IsProtectedApplicationDirectory(destinationPath, updatePath, trayPath))
-            {
-                MessageBox.Show(string.Format(Strings.UnsafeUpdatePath, destinationPath),
-                    Strings.StartedWithoutArgumentsTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return;
-            }
-
-            InstallHelper.Instance.Init(extractFileName, destinationPath, "CDPIUI_TrayIcon.exe");
-
+            using var ownedRequest = request;
+            InstallHelper.Instance.Init(ownedRequest, "CDPIUI_TrayIcon.exe");
 
             // The window layout has fixed sizes in pixels. As on .NET Framework without a
             // dpiAware manifest entry, Windows scales the window.

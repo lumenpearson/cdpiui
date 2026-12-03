@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CDPIUI.Shared.Basic.Filesystem;
@@ -17,14 +18,21 @@ public static class PackageStaging
 {
     private static string Root => Path.Combine(Utils.GetDataDirectory(), ".staging");
 
-    public static string Stage(string sourcePath)
-    {
-        string root = Root;
-        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(Path.GetDirectoryName(root)))
-            throw new UnauthorizedAccessException("The update installation directory is not protected.");
+    public static string Stage(string sourcePath) =>
+        Stage(sourcePath, PrepareStagingRoot(Utils.GetDataDirectory()), restrictInheritance: false);
 
-        // Test an existing stage root before making changes below it. An earlier installation
-        // could have left a writable directory even if the current application root is safe.
+    internal static string StageApplicationPatch(string sourcePath, string applicationDirectory, string updaterPath) =>
+        Stage(sourcePath, PrepareStagingRoot(applicationDirectory, Environment.ProcessPath, updaterPath),
+            restrictInheritance: true);
+
+    private static string PrepareStagingRoot(string applicationDirectory, params string?[] privilegedFiles)
+    {
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(applicationDirectory, privilegedFiles))
+            throw new UnauthorizedAccessException("The update installation path is not protected.");
+
+        string root = Path.Combine(applicationDirectory, ".staging");
+        // Check an existing root before creating its children. Earlier installs may have
+        // left a writable staging directory in an otherwise protected installation.
         try
         {
             _ = File.GetAttributes(root);
@@ -36,9 +44,26 @@ public static class PackageStaging
         if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
             throw new UnauthorizedAccessException("The update staging root is not protected.");
 
+        return root;
+    }
+
+    private static string Stage(string sourcePath, string root, bool restrictInheritance)
+    {
         string directory = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        if (restrictInheritance)
+        {
+            // Install permissions can include inherit-only ACEs. A patch and its extracted
+            // verification tree must never inherit new desktop-user write access from them.
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+            new DirectoryInfo(directory).Create(security);
+        }
+        else
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         string stagedPath = Path.Combine(directory, Path.GetFileName(sourcePath));
-        Directory.CreateDirectory(directory);
         try
         {
             if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
@@ -93,15 +118,15 @@ public static class PackageStaging
     /// <summary>
     /// Checks the signed catalog of every layer of an application update package
     /// </summary>
-    public static async Task<bool> VerifyUpdatePackageAsync(string stagedPackage)
+    internal static async Task<bool> VerifyUpdatePackageAsync(FileStream stagedPackage)
     {
-        string verifyDirectory = Path.Combine(Path.GetDirectoryName(stagedPackage)!, "verify");
+        string verifyDirectory = Path.Combine(Path.GetDirectoryName(stagedPackage.Name)!, "verify");
         try
         {
             // The catalog can only be checked on extracted files, so the archive is limited first:
             // an unverified package must not fill the disk of the installation volume.
             List<string> layerPrefixes;
-            using (ZipArchive archive = ZipFile.OpenRead(stagedPackage))
+            using (var archive = new ZipArchive(stagedPackage, ZipArchiveMode.Read, leaveOpen: true))
             {
                 ArchivePaths.EnsureWithinLimits(archive.Entries);
                 // Update.exe installs exactly these folders (the same rule is compiled into it),
@@ -125,7 +150,7 @@ public static class PackageStaging
             if (!PrivilegedPathTrust.IsProtectedDirectoryTree(verifyDirectory))
             {
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging),
-                    "The extracted update verification tree is writable by the desktop user.");
+                    "The desktop user can change the extracted update verification files.");
                 return false;
             }
 
@@ -161,6 +186,31 @@ public static class PackageStaging
             {
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot delete the verification folder: {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>
+    /// Records the hash of the exact staged package after its catalogs pass verification. The
+    /// updater consumes this protected seal before it accepts the package.
+    /// </summary>
+    internal static bool SealVerifiedUpdatePackage(FileStream stagedPackage)
+    {
+        try
+        {
+            UpdatePackageSeal.Create(stagedPackage.Name, stagedPackage);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                Path.GetDirectoryName(stagedPackage.Name), stagedPackage.Name, UpdatePackageSeal.GetPath(stagedPackage.Name)))
+            {
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                    "The desktop user can change the sealed update package or its staging directory.");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot seal the update package: {ex.Message}");
+            return false;
         }
     }
 

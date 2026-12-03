@@ -111,19 +111,21 @@ public class Utils
             return;
         }
 
-        string applicationDirectory = GetDataDirectory();
-        string updaterPath = Path.Combine(applicationDirectory, "Update.exe");
-        bool isMsi = string.Equals(Path.GetExtension(targetFile), ".msi", StringComparison.OrdinalIgnoreCase);
-        string?[] appFiles = isMsi ? [Environment.ProcessPath] : [Environment.ProcessPath, updaterPath];
-        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(applicationDirectory, appFiles))
+        if (!string.Equals(Path.GetExtension(targetFile), ".msi", StringComparison.OrdinalIgnoreCase))
         {
-            Logger.Instance.CreateErrorLog(nameof(Utils),
-                "Cannot start the update because the desktop user can change the elevated application path.");
+            if (!await TryStartApplicationPatch(targetFile))
+                NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
+            return;
+        }
+
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(GetDataDirectory(), Environment.ProcessPath))
+        {
+            Logger.Instance.CreateErrorLog(nameof(Utils), "Cannot start the update because the elevated application path is not protected.");
             NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
             return;
         }
 
-        // The installer runs from a copy the user cannot change, checked where possible.
+        // The installer runs from the checked copy in the protected staging directory.
         string stagedFile;
         try
         {
@@ -136,17 +138,8 @@ public class Utils
             return;
         }
 
-        if (isMsi)
-        {
-            // The release workflow signs Setup.msi with the certificate that signs the catalogs.
-            if (!PackageStaging.HasPinnedSignature(stagedFile, Secret.TrustedCertificates))
-            {
-                PackageStaging.Release(stagedFile);
-                NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
-                return;
-            }
-        }
-        else if (!await PackageStaging.VerifyUpdatePackageAsync(stagedFile))
+        // The release workflow signs Setup.msi with the certificate that signs the catalogs.
+        if (!PackageStaging.HasPinnedSignature(stagedFile, Secret.TrustedCertificates))
         {
             PackageStaging.Release(stagedFile);
             NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
@@ -154,9 +147,7 @@ public class Utils
         }
 
         if (!UpdatePackageHandoff.TryLaunch(stagedFile,
-            () => isMsi
-                ? RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedFile}\" /qn+")
-                : RunHelper.Run(updaterPath, $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{applicationDirectory}\" --language {LocaleHelper.GetLanguage()}"),
+            () => RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedFile}\" /qn+"),
             PackageStaging.Release))
         {
             Logger.Instance.CreateErrorLog(nameof(Utils), "The update process did not start.");
@@ -164,11 +155,48 @@ public class Utils
             return;
         }
 
-        if (isMsi)
+        _ = PipeHelper.SendApplicationPacket(ApplicationMessageIds.CloseApplicationUI);
+        NotifyHelper.Instance.Dispose();
+        ExitApplication();
+    }
+
+    private static async Task<bool> TryStartApplicationPatch(string targetFile)
+    {
+        string? stagedFile = null;
+        bool releaseStagedPackage = true;
+        try
         {
-            _ = PipeHelper.SendApplicationPacket(ApplicationMessageIds.CloseApplicationUI);
-            NotifyHelper.Instance.Dispose();
-            ExitApplication();
+            string applicationDirectory = GetDataDirectory();
+            string updaterPath = Path.Combine(applicationDirectory, "Update.exe");
+            stagedFile = PackageStaging.StageApplicationPatch(targetFile, applicationDirectory, updaterPath);
+
+            // Hold the catalog-verified bytes until the process starts. The protected stage
+            // preserves those bytes until the updater opens its own read-only handle.
+            using FileStream heldArchive = PackageStaging.OpenForInstallerRead(stagedFile);
+            if (!await PackageStaging.VerifyUpdatePackageAsync(heldArchive) ||
+                !PackageStaging.SealVerifiedUpdatePackage(heldArchive))
+                return false;
+
+            // A launch exception leaves the handoff uncertain. Release only after a null
+            // result, and close our read handle before releasing the staged copy.
+            releaseStagedPackage = false;
+            bool started = UpdatePackageHandoff.TryLaunch(stagedFile,
+                () => RunHelper.Run(updaterPath,
+                    $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{applicationDirectory}\" --language {LocaleHelper.GetLanguage()}"),
+                _ => releaseStagedPackage = true);
+            if (!started)
+                Logger.Instance.CreateErrorLog(nameof(Utils), "The update process did not start.");
+            return started;
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateErrorLog(nameof(Utils), $"Cannot prepare or start the application patch: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            if (releaseStagedPackage && stagedFile != null)
+                PackageStaging.Release(stagedFile);
         }
     }
 

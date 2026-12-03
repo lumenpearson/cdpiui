@@ -22,6 +22,16 @@ public static class ExecutableTrust
     // A Lua file the arguments give the component is read whole to hash it.
     private const long MaxCodeFileBytes = 16 << 20;
 
+    private static readonly HashSet<string> ApplicationExecutableNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CDPIUI.exe",
+        "CDPIUI_TrayIcon.exe",
+        "CDPIUI_ElevatedLauncher.exe",
+        "EditHostFile.exe",
+        "Update.exe",
+        "_Update.exe",
+    };
+
     // Under the installation directory, which only administrators can change in an MSI installation.
     private static string ApprovalFile => Path.Combine(Utils.GetDataDirectory(), ".trust", "approved.txt");
 
@@ -41,6 +51,12 @@ public static class ExecutableTrust
             return null;
 
         string fullPath = Path.GetFullPath(executable);
+        if (!IsGenericComponentExecutableAllowed(fullPath, Utils.GetDataDirectory()))
+        {
+            Logger.Instance.CreateWarningLog(nameof(ExecutableTrust),
+                $"Rejected {operation} for \"{fullPath}\": application executables cannot be used as components");
+            return null;
+        }
 
         bool protectedInstallationProgram = TrustedPathValidator.IsInside(fullPath, [Utils.GetDataDirectory()]) &&
             PrivilegedPathTrust.IsProtectedDirectoryTree(Path.GetDirectoryName(fullPath));
@@ -110,6 +126,34 @@ public static class ExecutableTrust
         {
             lease.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Application executables have capability-specific launch paths. They must not be
+    /// repurposed through the generic elevated component-start command and its client-selected
+    /// arguments. Store components in subdirectories remain eligible for the existing checks.
+    /// </summary>
+    internal static bool IsGenericComponentExecutableAllowed(string executable, string applicationDirectory)
+    {
+        try
+        {
+            string fullExecutable = Path.GetFullPath(executable);
+            string fileName = Path.GetFileName(fullExecutable).TrimEnd(' ', '.');
+            if (ApplicationExecutableNames.Contains(fileName))
+                return false;
+
+            string? executableDirectory = Path.GetDirectoryName(fullExecutable);
+            string normalizedApplicationDirectory = Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(applicationDirectory));
+            return executableDirectory != null && !string.Equals(
+                Path.TrimEndingDirectorySeparator(executableDirectory),
+                normalizedApplicationDirectory,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
         }
     }
 
