@@ -113,8 +113,9 @@ public class Utils
 
         string applicationDirectory = GetDataDirectory();
         string updaterPath = Path.Combine(applicationDirectory, "Update.exe");
-        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
-            applicationDirectory, Environment.ProcessPath, updaterPath))
+        bool isMsi = string.Equals(Path.GetExtension(targetFile), ".msi", StringComparison.OrdinalIgnoreCase);
+        string?[] appFiles = isMsi ? [Environment.ProcessPath] : [Environment.ProcessPath, updaterPath];
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(applicationDirectory, appFiles))
         {
             Logger.Instance.CreateErrorLog(nameof(Utils),
                 "Cannot start the update because the desktop user can change the elevated application path.");
@@ -135,7 +136,6 @@ public class Utils
             return;
         }
 
-        bool isMsi = string.Equals(Path.GetExtension(stagedFile), ".msi", StringComparison.OrdinalIgnoreCase);
         if (isMsi)
         {
             // The release workflow signs Setup.msi with the certificate that signs the catalogs.

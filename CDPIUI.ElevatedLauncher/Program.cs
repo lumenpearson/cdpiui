@@ -30,7 +30,12 @@ internal static class Program
         string path = Path.Combine(directory, fileName);
         if (!File.Exists(path))
             return FileNotFound;
-        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, launcherPath, path))
+        bool isAutorun = args[0] == LaunchPolicy.TrayTarget &&
+            args.Length == 2 && args[1] == "--autorun";
+        bool protectedPaths = isAutorun
+            ? PrivilegedPathTrust.IsProtectedApplicationDirectoryAtLogon(directory, launcherPath, path)
+            : PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, launcherPath, path);
+        if (!protectedPaths)
             return Failure;
 
         var startInfo = new ProcessStartInfo(path)

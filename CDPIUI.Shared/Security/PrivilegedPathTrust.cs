@@ -1,7 +1,11 @@
+#nullable enable
+
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 #if UPDATE_TOOL
 namespace Update;
@@ -23,6 +27,7 @@ public static class PrivilegedPathTrust
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenDuplicate = 0x0002;
     private const uint TokenQuery = 0x0008;
+    private const int TokenElevation = 20;
 
     private const uint OwnerSecurityInformation = 0x00000001;
     private const uint GroupSecurityInformation = 0x00000002;
@@ -53,29 +58,28 @@ public static class PrivilegedPathTrust
     /// </summary>
     public static bool IsProtectedApplicationDirectory(
         string? applicationDirectory,
-        params string?[] privilegedFiles)
+        params string?[] privilegedFiles) =>
+        CheckApplicationDirectory(applicationDirectory, TimeSpan.Zero, privilegedFiles);
+
+    // Task Scheduler can start the launcher before the interactive shell publishes its window.
+    internal static bool IsProtectedApplicationDirectoryAtLogon(
+        string? applicationDirectory,
+        params string?[] privilegedFiles) =>
+        CheckApplicationDirectory(applicationDirectory, TimeSpan.FromSeconds(15), privilegedFiles);
+
+    private static bool CheckApplicationDirectory(
+        string? applicationDirectory,
+        TimeSpan shellWait,
+        string?[] privilegedFiles)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ||
-            string.IsNullOrWhiteSpace(applicationDirectory))
+            !TryNormalizeLocalPath(applicationDirectory, out string fullDirectory))
         {
             return false;
         }
+        fullDirectory = TrimEndingDirectorySeparators(fullDirectory);
 
-        string fullDirectory;
-        try
-        {
-            fullDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(applicationDirectory));
-            // Privileged application programs are local files. Remote and device paths do not
-            // have a local desktop-token boundary that this check can establish.
-            if (!Path.IsPathFullyQualified(fullDirectory) || fullDirectory.StartsWith("\\\\", StringComparison.Ordinal))
-                return false;
-        }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return false;
-        }
-
-        IntPtr desktopToken = OpenDesktopUserToken();
+        IntPtr desktopToken = OpenDesktopUserToken(shellWait);
         if (desktopToken == IntPtr.Zero)
             return false;
 
@@ -86,20 +90,8 @@ public static class PrivilegedPathTrust
 
             foreach (string? privilegedFile in privilegedFiles)
             {
-                if (string.IsNullOrWhiteSpace(privilegedFile))
-                    return false;
-
-                string fullFile;
-                try
-                {
-                    fullFile = Path.GetFullPath(privilegedFile);
-                }
-                catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-                {
-                    return false;
-                }
-
-                if (!string.Equals(Path.GetDirectoryName(fullFile), fullDirectory, StringComparison.OrdinalIgnoreCase) ||
+                if (!TryNormalizeLocalPath(privilegedFile, out string fullFile) ||
+                    !string.Equals(Path.GetDirectoryName(fullFile), fullDirectory, StringComparison.OrdinalIgnoreCase) ||
                     !TryGetAttributes(fullFile, expectDirectory: false, out _) ||
                     !TryGetGrantedAccess(fullFile, desktopToken, out uint grantedAccess) ||
                     HasDangerousAccess(grantedAccess, protectsContents: true))
@@ -122,22 +114,14 @@ public static class PrivilegedPathTrust
     /// </summary>
     public static bool IsProtectedDirectoryTree(string? root)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || string.IsNullOrWhiteSpace(root))
-            return false;
-
-        string fullRoot;
-        try
-        {
-            fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-            if (!Path.IsPathFullyQualified(fullRoot) || fullRoot.StartsWith("\\\\", StringComparison.Ordinal))
-                return false;
-        }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ||
+            !TryNormalizeLocalPath(root, out string fullRoot))
         {
             return false;
         }
+        fullRoot = TrimEndingDirectorySeparators(fullRoot);
 
-        IntPtr desktopToken = OpenDesktopUserToken();
+        IntPtr desktopToken = OpenDesktopUserToken(TimeSpan.Zero);
         if (desktopToken == IntPtr.Zero)
             return false;
 
@@ -207,13 +191,45 @@ public static class PrivilegedPathTrust
         return true;
     }
 
+    internal static bool TryNormalizeLocalPath(string? path, out string fullPath)
+    {
+        fullPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        try
+        {
+            if (!Path.IsPathFullyQualified(path))
+                return false;
+
+            string normalized = Path.GetFullPath(path);
+            // Remote and device paths do not have a local desktop-token boundary.
+            if (normalized.StartsWith(@"\\", StringComparison.Ordinal))
+                return false;
+
+            fullPath = normalized;
+            return true;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static string TrimEndingDirectorySeparators(string path)
+    {
+        int rootLength = Path.GetPathRoot(path)?.Length ?? 0;
+        string trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return trimmed.Length < rootLength ? path.Substring(0, rootLength) : trimmed;
+    }
+
     private static List<string> GetDirectoryChain(string directory)
     {
         var chain = new List<string>();
         try
         {
             for (DirectoryInfo? current = new(directory); current != null; current = current.Parent)
-                chain.Add(Path.TrimEndingDirectorySeparator(current.FullName));
+                chain.Add(TrimEndingDirectorySeparators(current.FullName));
             chain.Reverse();
             return chain;
         }
@@ -306,7 +322,41 @@ public static class PrivilegedPathTrust
         }
     }
 
-    private static IntPtr OpenDesktopUserToken()
+    private static IntPtr OpenDesktopUserToken(TimeSpan shellWait)
+    {
+        Stopwatch? elapsed = shellWait > TimeSpan.Zero ? Stopwatch.StartNew() : null;
+        while (true)
+        {
+            IntPtr token = OpenShellToken();
+            if (token != IntPtr.Zero)
+                return token;
+            if (elapsed == null || elapsed.Elapsed >= shellWait)
+                break;
+            Thread.Sleep(250);
+        }
+
+        // Without the shell, only a non-elevated caller can use its own desktop identity.
+        // An elevated caller may run under a different account from the desktop user.
+        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery | TokenDuplicate, out IntPtr processToken))
+            return IntPtr.Zero;
+        try
+        {
+            if (!GetTokenInformation(processToken, TokenElevation, out int elevated, sizeof(int), out _) ||
+                elevated != 0)
+            {
+                return IntPtr.Zero;
+            }
+            return DuplicateToken(processToken, SecurityImpersonation, out IntPtr duplicate)
+                ? duplicate
+                : IntPtr.Zero;
+        }
+        finally
+        {
+            CloseHandle(processToken);
+        }
+    }
+
+    private static IntPtr OpenShellToken()
     {
         IntPtr shellWindow = GetShellWindow();
         if (shellWindow != IntPtr.Zero &&
@@ -328,10 +378,7 @@ public static class PrivilegedPathTrust
             }
         }
 
-        // A usual-user GUI can still establish its own boundary without Explorer. In an
-        // elevated process this conservative fallback normally rejects administrator-writable
-        // paths, rather than treating an unknown desktop identity as trusted.
-        return DuplicateProcessToken(GetCurrentProcess());
+        return IntPtr.Zero;
     }
 
     private static IntPtr DuplicateProcessToken(IntPtr process)
@@ -385,6 +432,15 @@ public static class PrivilegedPathTrust
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool OpenProcessToken(IntPtr process, uint desiredAccess, out IntPtr token);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(
+        IntPtr token,
+        int informationClass,
+        out int information,
+        int informationLength,
+        out int returnLength);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

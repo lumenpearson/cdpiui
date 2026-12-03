@@ -42,13 +42,14 @@ public static class ExecutableTrust
 
         string fullPath = Path.GetFullPath(executable);
 
-        bool insideInstallation = TrustedPathValidator.IsInside(fullPath, [Utils.GetDataDirectory()]);
+        bool protectedInstallationProgram = TrustedPathValidator.IsInside(fullPath, [Utils.GetDataDirectory()]) &&
+            PrivilegedPathTrust.IsProtectedDirectoryTree(Path.GetDirectoryName(fullPath));
         ExecutableLease lease;
         try
         {
-            // A program of the installation folder is not checked (only administrators change
-            // it), but its arguments are: the lease then holds only the files they refer to.
-            lease = insideInstallation ? ExecutableLease.CreateEmpty() : ExecutableLease.Open(fullPath);
+            // An installation subdirectory can have its own access rules. Skip the code-file
+            // lease only after checking the whole executable folder, including its dependencies.
+            lease = protectedInstallationProgram ? ExecutableLease.CreateEmpty() : ExecutableLease.Open(fullPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -72,7 +73,7 @@ public static class ExecutableTrust
                 Dictionary<string, string> approved = LoadApprovals();
                 bool changed = false;
 
-                if (!insideInstallation)
+                if (!protectedInstallationProgram)
                 {
                     string fingerprint = lease.ComputeFingerprint();
                     if (!(approved.TryGetValue(fullPath, out string? known) && known == fingerprint))
@@ -215,8 +216,11 @@ public static class ExecutableTrust
         string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
         if (!TrustedPaths.IsAllowed(fullFolder + Path.DirectorySeparatorChar, operation))
             return null;
-        if (TrustedPathValidator.IsInside(fullFolder + Path.DirectorySeparatorChar, [Utils.GetDataDirectory()]))
+        if (TrustedPathValidator.IsInside(fullFolder + Path.DirectorySeparatorChar, [Utils.GetDataDirectory()]) &&
+            PrivilegedPathTrust.IsProtectedDirectoryTree(fullFolder))
+        {
             return ExecutableLease.CreateEmpty();
+        }
 
         ExecutableLease lease;
         try
@@ -509,7 +513,10 @@ public static class ExecutableTrust
     {
         try
         {
-            return ExecutableApprovals.Load(ApprovalFile);
+            string path = ApprovalFile;
+            return PrivilegedPathTrust.IsProtectedApplicationDirectory(Path.GetDirectoryName(path), path)
+                ? ExecutableApprovals.Load(path)
+                : new(StringComparer.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -522,7 +529,17 @@ public static class ExecutableTrust
     {
         try
         {
-            ExecutableApprovals.Save(ApprovalFile, approved);
+            string path = ApprovalFile;
+            string directory = Path.GetDirectoryName(path)!;
+            if (!Directory.Exists(directory) &&
+                PrivilegedPathTrust.IsProtectedApplicationDirectory(Utils.GetDataDirectory()))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            string?[] existingFiles = File.Exists(path) ? [path] : [];
+            if (PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, existingFiles))
+                ExecutableApprovals.Save(path, approved);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

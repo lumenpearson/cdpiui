@@ -118,7 +118,9 @@ When one component starts a proxy, the tray stops the other components that use 
 - Run level: highest. Logon type: interactive token.
 - No execution time limit. The task also runs on battery power.
 
-An earlier version made a task that starts `CDPIUI_TrayIcon.exe` directly. At each start, the tray changes such a task (`AutoStartManager.MoveTaskToLauncher`), if its action starts the tray of the same directory and the launcher exists. The action then starts the launcher with `tray` before the old arguments. The other settings of the task do not change.
+Elevated startup requires an installation directory that the desktop user cannot modify. A portable copy in a writable location such as Downloads cannot start the elevated tray. Use an MSI installation or have an administrator install the portable copy in a protected directory.
+
+At the first start from a protected installation, the tray checks any existing CDPIUI autorun task. It disables a task with an unsafe target. If a legacy task starts the tray in the current protected installation directly, it changes the action to start through the launcher. To restore autostart after moving a writable portable copy, start the protected copy and turn on Autostart in Settings. The launcher waits up to 15 seconds for the desktop shell at logon.
 
 If `AddToAutorun` fails, the tray sends `Settings/AutorunFalse` to the GUI and shows a notification.
 

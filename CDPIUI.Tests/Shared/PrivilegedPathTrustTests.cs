@@ -26,6 +26,23 @@ public class PrivilegedPathTrustTests
         }
     }
 
+    [Fact]
+    public void LocalAbsolutePathIsPreserved()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string path = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        Assert.True(PrivilegedPathTrust.TryNormalizeLocalPath(path, out string normalized));
+        Assert.Equal(path, normalized);
+    }
+
+    [Fact]
+    public void RelativePathIsRejectedWithoutResolvingAgainstWorkingDirectory()
+    {
+        Assert.False(PrivilegedPathTrust.TryNormalizeLocalPath("application", out _));
+    }
+
     [Theory]
     [InlineData(PrivilegedPathTrust.FileWriteData)]
     [InlineData(PrivilegedPathTrust.FileAppendData)]
