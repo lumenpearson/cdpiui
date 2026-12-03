@@ -73,11 +73,11 @@ The write check makes a temporary file with a random name and the `DeleteOnClose
 |---|---|
 | `CheckTimestamps` | Runs `netsh interface tcp set global timestamps=enabled`. The fix is successful if the exit code is 0. |
 | `CheckWinDivert` | Sends the `StopService` request through `ProcessService.StopService`. It then checks every 500 ms, a maximum of 20 times, until the service does not operate. |
-| `CheckWriteAccess`, `CheckWriteAccessIntoItemsFolder`, `CheckWriteAccessIntoRepoFolder`, `CheckWriteAccessIntoDatabaseFolder` | Sends a `GrantAccessRequest` pipe message for the folder to the tray (`PipeHelper.SendGrantAccessPacket`) |
+| `CheckWriteAccess`, `CheckWriteAccessIntoItemsFolder`, `CheckWriteAccessIntoRepoFolder`, `CheckWriteAccessIntoDatabaseFolder` | Sends a `GrantAccessRequest` pipe message with the matching fixed Store target (`PipeHelper.SendGrantAccessPacket`) |
 
 A failed fix returns `ERR_WIN32_UNKNOWN`.
 
-The tray changes the access only for paths in the Store (`TrustedPaths.IsInStore`). It sends the answer `GrantAccessResponse`. `CDPIUI/Commands/CommandsHandler.cs` gives the answer to `TroubleshootingService.OnGrantAccessCompleted`. If no answer comes in 30 seconds, the fix returns `false`.
+The tray resolves the fixed target to the application or desktop-profile Store. It opens each directory with retained no-follow handles and changes the ACL through the final handle. It then sends `GrantAccessResponse`. `CDPIUI/Commands/CommandsHandler.cs` gives the answer to `TroubleshootingService.OnGrantAccessCompleted`. If no answer comes in 30 seconds, the fix returns `false`.
 
 ## GUI entry points
 

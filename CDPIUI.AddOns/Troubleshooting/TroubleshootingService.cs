@@ -3,6 +3,7 @@ using CDPIUI.Core.ComponentServices;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Proxy;
 using CDPIUI.Core.Store;
+using CDPIUI.Shared.Pipe.Models;
 
 namespace CDPIUI.AddOns.Troubleshooting;
 
@@ -304,25 +305,22 @@ public class TroubleshootingService
     {
         FixResultModel fixResultModel = new() { IsFixed = false, ErrorCode = "INFO_CANNOT_FIX" };
 
-        string localAppData = Core.Data.Directories.DataDirectory;
-        string storeFolder = Directories.StoreDirectory;
-
         switch (state)
         {
             case StoreCheckStates.CheckWriteAccess:
-                fixResultModel.IsFixed = await GrantAccess(storeFolder);
+                fixResultModel.IsFixed = await GrantAccess(StoreDirectoryIds.Store);
                 fixResultModel.ErrorCode = fixResultModel.IsFixed ? string.Empty : "ERR_WIN32_UNKNOWN";
                 break;
             case StoreCheckStates.CheckWriteAccessIntoDatabaseFolder:
-                fixResultModel.IsFixed = await GrantAccess(Directories.StoreLocalCacheDirectory);
+                fixResultModel.IsFixed = await GrantAccess(StoreDirectoryIds.LocalCache);
                 fixResultModel.ErrorCode = fixResultModel.IsFixed ? string.Empty : "ERR_WIN32_UNKNOWN";
                 break;
             case StoreCheckStates.CheckWriteAccessIntoItemsFolder:
-                fixResultModel.IsFixed = await GrantAccess(Directories.StoreItemsDirectory);
+                fixResultModel.IsFixed = await GrantAccess(StoreDirectoryIds.Items);
                 fixResultModel.ErrorCode = fixResultModel.IsFixed ? string.Empty : "ERR_WIN32_UNKNOWN";
                 break;
             case StoreCheckStates.CheckWriteAccessIntoRepoFolder:
-                fixResultModel.IsFixed = await GrantAccess(Directories.StoreRepoCacheDirectory);
+                fixResultModel.IsFixed = await GrantAccess(StoreDirectoryIds.RepoCache);
                 fixResultModel.ErrorCode = fixResultModel.IsFixed ? string.Empty : "ERR_WIN32_UNKNOWN";
                 break;
             default:
@@ -338,7 +336,7 @@ public class TroubleshootingService
     // The answer of the tray can be lost; without a time limit the fix waited forever.
     private static readonly TimeSpan GrantAccessTimeout = TimeSpan.FromSeconds(30);
 
-    private async Task<bool> GrantAccess(string file, CancellationToken ct = default)
+    private async Task<bool> GrantAccess(StoreDirectoryIds directory, CancellationToken ct = default)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _tcs = tcs;
@@ -347,7 +345,7 @@ public class TroubleshootingService
         cts.CancelAfter(GrantAccessTimeout);
         using (cts.Token.Register(() => tcs.TrySetResult(false)))
         {
-            await PipeHelper.SendGrantAccessPacket(file);
+            await PipeHelper.SendGrantAccessPacket(directory);
             return await tcs.Task.ConfigureAwait(false);
         }
     }
