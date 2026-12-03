@@ -76,7 +76,8 @@ function Read-VstestResult([string] $Path) {
     }
 }
 
-function Get-LinkedCoberturaReport($Result, [string] $Scratch) {
+function Get-LinkedCoberturaReport($Result, [string] $Scratch, $Progress = @{}) {
+    $Progress.check = 'trx-deployment-root'
     $document = $Result.Document
     $namespaces = $Result.Namespaces
     $deployment = $document.SelectSingleNode('/t:TestRun/t:TestSettings/t:Deployment', $namespaces)
@@ -86,18 +87,23 @@ function Get-LinkedCoberturaReport($Result, [string] $Scratch) {
         throw 'TRX run deployment root is not relative.'
     }
 
+    $Progress.check = 'trx-coverlet-collector'
     $collectors = @($document.SelectNodes('/t:TestRun/t:ResultSummary/t:CollectorDataEntries/t:Collector', $namespaces) |
         Where-Object { $_.GetAttribute('uri') -ieq 'datacollector://microsoft/CoverletCodeCoverage/1.0' -and
             $_.GetAttribute('collectorDisplayName') -ieq 'XPlat code coverage' })
+    $Progress.coverletCollectors = $collectors.Count
     if ($collectors.Count -ne 1) { throw 'TRX does not identify one run-level Coverlet collector.' }
+    $Progress.check = 'trx-cobertura-link'
     $links = @($collectors[0].SelectNodes('t:UriAttachments/t:UriAttachment/t:A', $namespaces) |
         ForEach-Object { $_.GetAttribute('href').Replace('\', '/') } |
         Where-Object { $_.Split('/')[-1] -ceq 'coverage.cobertura.xml' })
+    $Progress.coberturaLinks = $links.Count
     if ($links.Count -ne 1 -or $links[0] -notmatch '\A([^/:]+)/coverage\.cobertura\.xml\z' -or $Matches[1] -in @('.', '..')) {
         throw 'TRX does not identify one relative Cobertura attachment.'
     }
 
     # VSTest writes the run-level collector href relative to the run deployment's In directory.
+    $Progress.check = 'trx-cobertura-file'
     $path = Join-Path $Scratch $runDirectory 'In' $links[0]
     if (-not [IO.File]::Exists($path)) { throw 'The TRX-linked Cobertura attachment is missing.' }
     return $path
@@ -111,7 +117,7 @@ function Get-CoverageCount($Element, [string] $Name) {
     return $count
 }
 
-function Resolve-CoverageSource([string] $File, [string] $Module, [string] $Root, [string[]] $Sources) {
+function Resolve-CoverageSource([string] $File, [string] $Module, [string] $Root, [string[]] $Sources, $Progress = @{}) {
     if ([string]::IsNullOrWhiteSpace($File)) { throw 'Cobertura contains an empty source name.' }
     $filePath = $File.Replace('\', '/')
     $matching = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -131,18 +137,24 @@ function Resolve-CoverageSource([string] $File, [string] $Module, [string] $Root
             $null = $matching.Add($relative)
         }
     }
-    if ($matching.Count -ne 1) { throw 'A production coverage source does not resolve uniquely in its project.' }
+    if ($matching.Count -ne 1) {
+        $Progress.sourceMatches = $matching.Count
+        throw 'A production coverage source does not resolve uniquely in its project.'
+    }
     $relative = $matching | Select-Object -First 1
     if ($relative -match '(^|/)obj/|(?:\.g(?:\.i)?|\.designer)\.cs$') {
+        $Progress.check = 'cobertura-generated-source'
         throw 'A generated source is present in the production coverage scope.'
     }
     return $relative
 }
 
-function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $RequiredHits) {
+function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $RequiredHits, $Progress = @{}) {
+    $Progress.check = 'cobertura-xml'
     $document = Read-BoundedXml $Path
     $coverage = $document.SelectSingleNode('/coverage')
     if ($null -eq $coverage) { throw 'The linked XML is not a Cobertura report.' }
+    $Progress.check = 'cobertura-totals'
     $totals = [ordered]@{
         linesValid = Get-CoverageCount $coverage 'lines-valid'
         linesCovered = Get-CoverageCount $coverage 'lines-covered'
@@ -153,6 +165,7 @@ function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $Requ
         $totals.branchesCovered -gt $totals.branchesValid) {
         throw 'Cobertura reports no executed lines or inconsistent totals.'
     }
+    $Progress.coberturaCounts = $totals
     $sources = @($Root) + @($coverage.SelectNodes('sources/source') | ForEach-Object { $_.InnerText } |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $modules = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -162,11 +175,14 @@ function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $Requ
     $hitLines = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $counts = [ordered]@{}
     foreach ($package in $coverage.SelectNodes('packages/package')) {
+        $Progress.check = 'cobertura-module-inventory'
+        $Progress.Remove('module')
         $name = $package.GetAttribute('name')
         if ([string]::IsNullOrWhiteSpace($name) -or $name -match '\.Tests$|^xunit\.' -or -not $modules.Add($name)) {
             throw 'Cobertura contains a test package or an invalid module inventory.'
         }
         if ($name -cnotin $productionModules) { continue }
+        $Progress.module = $name
         $moduleFiles = $files.Count
         $moduleHitFiles = $hitFiles.Count
         $moduleLines = $lines.Count
@@ -174,9 +190,11 @@ function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $Requ
         foreach ($class in $package.SelectNodes('classes/class')) {
             $classLines = $class.SelectNodes('lines/line')
             if ($classLines.Count -eq 0) { continue }
-            $file = Resolve-CoverageSource $class.GetAttribute('filename') $name $Root $sources
+            $Progress.check = 'cobertura-source-path'
+            $file = Resolve-CoverageSource $class.GetAttribute('filename') $name $Root $sources $Progress
             $fileKey = "$name|$file"
             $null = $files.Add($fileKey)
+            $Progress.check = 'cobertura-line-inventory'
             foreach ($line in $classLines) {
                 $number = Get-CoverageCount $line 'number'
                 $hits = Get-CoverageCount $line 'hits'
@@ -196,11 +214,15 @@ function Read-CoberturaCoverage([string] $Path, [string] $Root, [string[]] $Requ
             hitLines = $hitLines.Count - $moduleHitLines
         }
     }
+    $Progress.check = 'cobertura-required-module-hits'
     foreach ($name in $RequiredHits) {
+        $Progress.module = $name
         if (-not $counts.Contains($name) -or $counts[$name].hitFiles -eq 0) {
             throw 'An expected production module has no covered source file.'
         }
     }
+    $Progress.Remove('module')
+    $Progress.check = 'cobertura-updater-file-hits'
     if ($RequiredHits -contains 'Update' -and -not $hitFiles.Contains('Update|Update/InstallHelper.cs')) {
         throw 'The updater fixture recorded no hits in InstallHelper.cs.'
     }
@@ -279,20 +301,28 @@ function Read-SdkVersion([string] $Directory, [string] $Scratch) {
     finally { Pop-Location }
 }
 
-function Invoke-CoverletSuite($Suite, [string] $Directory, [string] $Scratch, [string] $ExpectedCollector) {
+function Invoke-CoverletSuite($Suite, [string] $Directory, [string] $Scratch, [string] $ExpectedCollector, $Progress) {
+    $Progress.check = 'suite-setup'
     $null = [System.IO.Directory]::CreateDirectory($Scratch)
     Push-Location -LiteralPath $Directory
     try {
+        $Progress.check = 'secret-stub'
         & ./.github/scripts/create_secret_stub.ps1 *> $null
         $arguments = @('test', $Suite.Project, '-c', 'Release') + $Suite.Options
         $discoveryPath = Join-Path $Scratch 'discovery.log'
+        $Progress.check = 'discovery-command'
         & dotnet @arguments --list-tests *> $discoveryPath
-        if ($LASTEXITCODE -ne 0) { throw 'VSTest discovery failed.' }
+        $Progress.discoveryExit = $LASTEXITCODE
+        if ($Progress.discoveryExit -ne 0) { throw 'VSTest discovery failed.' }
+        $Progress.check = 'discovery-list'
         [string[]] $discovered = @(Read-VstestDiscovery $discoveryPath)
         if ($discovered.Count -eq 0) { throw 'VSTest discovered no tests.' }
+        $Progress.discovered = $discovered.Count
 
+        $Progress.check = 'restore-assets'
         $assetsPath = Join-Path (Split-Path -Parent $Suite.Project) 'obj/project.assets.json'
         $assets = Get-Content -Raw -LiteralPath $assetsPath | ConvertFrom-Json -AsHashtable
+        $Progress.check = 'restore-versions'
         $adapter = Get-RestoredVersion $assets 'xunit.runner.visualstudio'
         $testSdk = Get-RestoredVersion $assets 'Microsoft.NET.Test.Sdk'
         $testHost = Get-RestoredVersion $assets 'Microsoft.TestPlatform.TestHost'
@@ -306,12 +336,19 @@ function Invoke-CoverletSuite($Suite, [string] $Directory, [string] $Scratch, [s
         if ($collector -ne $ExpectedCollector) { throw 'The restored coverage collector differs from the qualification contract.' }
 
         $runLog = Join-Path $Scratch 'test.log'
+        $Progress.check = 'collection-command'
         & dotnet @arguments --no-build --collect 'XPlat Code Coverage' --settings coverage.runsettings `
             --logger 'trx;LogFileName=results.trx' --results-directory $Scratch *> $runLog
-        $success = $LASTEXITCODE -eq 0
+        $Progress.collectionExit = $LASTEXITCODE
+        $success = $Progress.collectionExit -eq 0
+        $Progress.check = 'trx-results'
         $result = Read-VstestResult (Join-Path $Scratch 'results.trx')
-        $coveragePath = Get-LinkedCoberturaReport $result $Scratch
-        $coverage = Read-CoberturaCoverage $coveragePath (Get-Location).ProviderPath $Suite.RequiredHits
+        $Progress.passed = $result.Passed
+        $Progress.skipped = $result.Skipped
+        $Progress.other = $result.Other
+        $coveragePath = Get-LinkedCoberturaReport $result $Scratch $Progress
+        $coverage = Read-CoberturaCoverage $coveragePath (Get-Location).ProviderPath $Suite.RequiredHits $Progress
+        $Progress.check = 'complete'
         return @{
             Discovery = $discovered
             Result = $result.Inventory
@@ -375,10 +412,12 @@ try {
     if (-not $report.sdkEqual -or $report.baselineSdk -ne '8.0.428') { throw 'SDK selection differs from the qualification contract.' }
 
     $stage = "$($suite.Name)-baseline"
-    $baseline = Invoke-CoverletSuite $suite './baseline' (Join-Path $owned.FullName $stage) '6.0.4'
+    $report.baselineProgress = [ordered]@{}
+    $baseline = Invoke-CoverletSuite $suite './baseline' (Join-Path $owned.FullName $stage) '6.0.4' $report.baselineProgress
     $report.baseline = $baseline.Summary
     $stage = "$($suite.Name)-candidate"
-    $candidate = Invoke-CoverletSuite $suite './candidate' (Join-Path $owned.FullName $stage) '10.1.1'
+    $report.candidateProgress = [ordered]@{}
+    $candidate = Invoke-CoverletSuite $suite './candidate' (Join-Path $owned.FullName $stage) '10.1.1' $report.candidateProgress
     $report.candidate = $candidate.Summary
     $stage = 'compare'
     $report.discoveryEqual = Test-SameInventory $baseline.Discovery $candidate.Discovery

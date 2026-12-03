@@ -17,17 +17,10 @@ concurrency:
 jobs:
   compare:
     if: github.repository == 'lumenpearson/cdpiui'
-    name: Compare ${{ matrix.cohort }} coverage
-    runs-on: ${{ matrix.runner }}
+    # The Ubuntu pair passed on evidence revision afb92551 in run 47025007080.
+    name: Compare Windows coverage
+    runs-on: windows-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - cohort: windows
-            runner: windows-latest
-          - cohort: portable
-            runner: ubuntu-latest
     env:
       DOTNET_CLI_UI_LANGUAGE: en-US
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -61,7 +54,5 @@ jobs:
 
       - name: Compare discovery, outcomes and coverage scope
         shell: pwsh
-        env:
-          COVERLET_COHORT: ${{ matrix.cohort }}
         run: |
-          ./evidence/.github/scripts/compare_coverlet.ps1 -Cohort $env:COVERLET_COHORT -BaselineRevision $env:BASELINE_REVISION -CandidateRevision $env:CANDIDATE_REVISION
+          ./evidence/.github/scripts/compare_coverlet.ps1 -Cohort windows -BaselineRevision $env:BASELINE_REVISION -CandidateRevision $env:CANDIDATE_REVISION
