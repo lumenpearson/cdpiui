@@ -41,7 +41,16 @@ public sealed class UpdatePackageManifest
     public static UpdatePackageManifest Load(string layerDirectory)
     {
         string path = Path.Combine(layerDirectory, FileName);
-        JObject root = LoadStrictObject(File.ReadAllText(path));
+        JObject root;
+        try
+        {
+            root = LoadStrictObject(File.ReadAllText(path));
+        }
+        catch (JsonReaderException exception)
+        {
+            throw new InvalidDataException("The update manifest contains invalid JSON.", exception);
+        }
+
         RequireProperties(root, "format_version", "product", "version", "dependencies");
 
         if (RequireInt32(root, "format_version") != CurrentFormatVersion)
