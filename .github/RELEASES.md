@@ -195,6 +195,16 @@ The catalog therefore authenticates the product identity, monotonic version and 
 objects. Each dependency object has `url`, `version` and `catalog_sha256` fields. Unknown, missing
 or duplicate manifest fields are rejected.
 
+### Transition to signed manifests
+
+Earlier portable updaters expect `requirements.json`. They cannot read a patch that contains only the signed manifest. Do not list a manifest-only patch as an in-app update for those clients.
+
+1. Qualify an upgrade using the signed full MSI for installed copies. For portable copies, provide the full ZIP with its signed catalog and publish the archive digest. Verify the archive and use it to start a new protected copy.
+2. After those clients can read the manifest, build one cumulative patch with `previous_tag=none` and an empty `patch_urls`. Verify its signature and apply it to the full portable copy before publishing it.
+3. For later incremental releases, use only dependencies that already carry signed manifests.
+
+The build workflow produces artifacts. Publish and route the transition release only after the installed checks pass.
+
 ## How the application applies a patch
 
 ### GUI side
