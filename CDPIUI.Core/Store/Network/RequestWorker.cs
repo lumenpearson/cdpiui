@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
+using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Secrets;
 
 namespace CDPIUI.Core.Store.Network;
@@ -60,6 +61,9 @@ internal sealed class RequestWorker : IDisposable
 
     internal readonly record struct ResponseBudget(int MaxBytes, TimeSpan Timeout);
 
+    private const long MinimumFreeSpaceReserve = 64L * 1024 * 1024;
+    private static readonly ResponseBudget ApplicationAssetBudget =
+        new(checked((int)ArchivePaths.MaxTotalBytes), TimeSpan.FromHours(2));
     private static readonly ResponseBudget RepositoryArchiveBudget = new(64 * 1024 * 1024, TimeSpan.FromMinutes(2));
     private static readonly ResponseBudget ReleaseJsonBudget = new(8 * 1024 * 1024, TimeSpan.FromSeconds(100));
     private static readonly TimeSpan ReadStallTimeout = TimeSpan.FromSeconds(60);
@@ -164,32 +168,42 @@ internal sealed class RequestWorker : IDisposable
         return encoding.GetString(body);
     }
 
-    public Task DownloadFileAsync(
+    internal async Task DownloadFileAsync(
         string url,
         string destinationPath,
-        Action<long, long, TimeSpan>? progress = null,
-        string? token = null,
-        string authenticationScheme = "Bearer",
-        bool useStoreUserAgent = false,
-        HttpCompletionOption completionOption = HttpCompletionOption.ResponseHeadersRead,
-        CancellationToken cancellationToken = default) =>
-        DownloadAsync(url, destinationPath, openDestination: null, progress, token, authenticationScheme,
-            useStoreUserAgent, completionOption, cancellationToken);
+        Func<Stream> openDestination,
+        Action<long, long, TimeSpan>? progress,
+        CancellationToken cancellationToken,
+        ResponseBudget? budget = null)
+    {
+        ResponseBudget limits = budget ?? ApplicationAssetBudget;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(limits.Timeout);
+        try
+        {
+            await DownloadAsync(url, destinationPath, openDestination, progress, token: null,
+                useStoreUserAgent: false, deadline.Token, limits.MaxBytes);
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The Store application asset exceeded its download deadline.", ex);
+        }
+    }
 
     internal async Task DownloadComponentAssetAsync(
         string url,
         string destinationPath,
         ResponseBudget budget,
+        Func<Stream> openDestination,
         Action<long, long, TimeSpan>? progress,
-        CancellationToken cancellationToken,
-        Func<Stream>? openDestination = null)
+        CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(budget.Timeout);
         try
         {
-            await DownloadAsync(url, destinationPath, openDestination, progress, token: null, "Bearer",
-                useStoreUserAgent: false, HttpCompletionOption.ResponseHeadersRead, deadline.Token, budget.MaxBytes);
+            await DownloadAsync(url, destinationPath, openDestination, progress, token: null,
+                useStoreUserAgent: false, deadline.Token, budget.MaxBytes);
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -212,8 +226,8 @@ internal sealed class RequestWorker : IDisposable
         deadline.CancelAfter(limits.Timeout);
         try
         {
-            await DownloadAsync(url, destinationPath, openDestination, progress: null, token, "Bearer",
-                useStoreUserAgent, HttpCompletionOption.ResponseHeadersRead, deadline.Token, limits.MaxBytes);
+            await DownloadAsync(url, destinationPath, openDestination, progress: null, token,
+                useStoreUserAgent, deadline.Token, limits.MaxBytes);
         }
         catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
@@ -224,29 +238,31 @@ internal sealed class RequestWorker : IDisposable
     private async Task DownloadAsync(
         string url,
         string destinationPath,
-        Func<Stream>? openDestination,
+        Func<Stream> openDestination,
         Action<long, long, TimeSpan>? progress,
         string? token,
-        string authenticationScheme,
         bool useStoreUserAgent,
-        HttpCompletionOption completionOption,
         CancellationToken cancellationToken,
-        long maxBytes = long.MaxValue)
+        long maxBytes)
     {
-        using var response = await GetAsync(url, token, authenticationScheme, useStoreUserAgent,
-            completionOption: completionOption, cancellationToken: cancellationToken);
+        using var response = await GetAsync(url, token, useStoreUserAgent: useStoreUserAgent,
+            completionOption: HttpCompletionOption.ResponseHeadersRead, cancellationToken: cancellationToken);
         response.EnsureSuccessStatusCode();
 
         long totalBytes = response.Content.Headers.ContentLength ?? -1L;
         if (totalBytes > maxBytes)
             throw ResponseTooLarge(maxBytes);
-        EnsureFreeSpace(destinationPath, totalBytes);
+        var space = GetAvailableSpace(destinationPath);
+        long writeLimit = space is { } volume
+            ? Math.Min(maxBytes, Math.Max(0, volume.AvailableBytes - MinimumFreeSpaceReserve))
+            : maxBytes;
+        if (totalBytes > writeLimit)
+            throw NotEnoughFreeSpace(space!.Value, totalBytes);
+
         using var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        using var ownedStream = openDestination is null
-            ? new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true)
-            : null;
-        Stream fileStream = ownedStream ?? openDestination!();
+        // The caller holds and releases this stage after verification and apply.
+        Stream fileStream = openDestination();
         var buffer = new byte[81920];
         long totalRead = 0;
         var stopwatch = Stopwatch.StartNew();
@@ -255,13 +271,15 @@ internal sealed class RequestWorker : IDisposable
         using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         while (true)
         {
-            long remaining = maxBytes - totalRead;
+            long remaining = writeLimit - totalRead;
             int readSize = remaining < buffer.Length ? (int)remaining + 1 : buffer.Length;
             int read = await ReadBodyChunkAsync(contentStream, buffer.AsMemory(0, readSize), stall, cancellationToken);
             if (read == 0)
                 break;
             if (read > remaining)
-                throw ResponseTooLarge(maxBytes);
+                throw writeLimit < maxBytes
+                    ? NotEnoughFreeSpace(space!.Value, totalRead + read)
+                    : ResponseTooLarge(maxBytes);
 
             await fileStream.WriteAsync(buffer, 0, read, cancellationToken);
             totalRead += read;
@@ -300,22 +318,24 @@ internal sealed class RequestWorker : IDisposable
     private static HttpRequestException ResponseTooLarge(long maxBytes) =>
         new(HttpRequestError.ConfigurationLimitExceeded, $"The Store response body exceeds its {maxBytes}-byte limit.");
 
-    private static void EnsureFreeSpace(string destinationPath, long requiredBytes)
+    private static IOException NotEnoughFreeSpace((string Root, long AvailableBytes) space, long requiredBytes) =>
+        new($"Not enough free space on {space.Root}: the download needs {requiredBytes} bytes plus a " +
+            $"{MinimumFreeSpaceReserve}-byte reserve, and {space.AvailableBytes} bytes are free.");
+
+    private static (string Root, long AvailableBytes)? GetAvailableSpace(string destinationPath)
     {
-        if (requiredBytes <= 0)
-            return;
         try
         {
             string? root = Path.GetPathRoot(Path.GetFullPath(destinationPath));
             if (string.IsNullOrEmpty(root))
-                return;
+                return null;
             var drive = new DriveInfo(root);
-            if (drive.IsReady && drive.AvailableFreeSpace < requiredBytes)
-                throw new IOException($"Not enough free space on {root}: {requiredBytes} bytes are needed, {drive.AvailableFreeSpace} are free.");
+            return drive.IsReady ? (root, drive.AvailableFreeSpace) : null;
         }
         catch (ArgumentException)
         {
             // A network path or another root DriveInfo does not support: no check.
+            return null;
         }
     }
 
