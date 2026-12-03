@@ -2,10 +2,8 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 #if UPDATE_TOOL
 namespace Update;
@@ -16,23 +14,26 @@ namespace CDPIUI.Shared.Security;
 #endif
 
 /// <summary>
-/// Checks that the signed-in desktop user cannot replace privileged application programs or
-/// redirect any directory in their path. The check uses the desktop shell token because an
-/// elevated process can run under another administrator account after over-the-shoulder UAC.
+/// Checks that only trusted Windows administration principals can change the privileged
+/// application path. It applies the same policy with or without an interactive desktop.
 /// </summary>
 public static class PrivilegedPathTrust
 {
     private const int MaxProtectedTreeEntries = 100000;
 
-    private const uint ProcessQueryLimitedInformation = 0x1000;
-    private const uint TokenDuplicate = 0x0002;
-    private const uint TokenQuery = 0x0008;
-    private const int TokenElevation = 20;
-
     private const uint OwnerSecurityInformation = 0x00000001;
-    private const uint GroupSecurityInformation = 0x00000002;
     private const uint DaclSecurityInformation = 0x00000004;
-    private const uint MaximumAllowed = 0x02000000;
+    private const int FileObject = 1;
+    private const int AclSizeInformationClass = 2;
+    private const byte AccessAllowedAce = 0;
+    private const byte AccessDeniedAce = 1;
+    private const byte InheritOnlyAce = 0x08;
+    private const int AceSizeOffset = 2;
+    private const int AceMaskOffset = 4;
+    private const int AceSidOffset = 8;
+    private const int MinimumSidLength = 8;
+    private const uint GenericAll = 0x10000000;
+    private const uint GenericWrite = 0x40000000;
 
     internal const uint FileWriteData = 0x00000002;
     internal const uint FileAppendData = 0x00000004;
@@ -43,34 +44,12 @@ public static class PrivilegedPathTrust
     internal const uint WriteDac = 0x00040000;
     internal const uint WriteOwner = 0x00080000;
 
-    private const uint FileGenericRead = 0x00120089;
-    private const uint FileGenericWrite = 0x00120116;
-    private const uint FileGenericExecute = 0x001200A0;
-    private const uint FileAllAccess = 0x001F01FF;
-
-    private const uint ErrorInsufficientBuffer = 122;
-    private const int FileObject = 1;
-    private const int SecurityImpersonation = 2;
-
     /// <summary>
-    /// Returns true when the application directory, every ancestor and each named adjacent file
-    /// cannot be changed or redirected by the signed-in desktop user.
+    /// Checks the application directory, its ancestors and the specified adjacent files.
     /// </summary>
     public static bool IsProtectedApplicationDirectory(
         string? applicationDirectory,
-        params string?[] privilegedFiles) =>
-        CheckApplicationDirectory(applicationDirectory, TimeSpan.Zero, privilegedFiles);
-
-    // Task Scheduler can start the launcher before the interactive shell publishes its window.
-    internal static bool IsProtectedApplicationDirectoryAtLogon(
-        string? applicationDirectory,
-        params string?[] privilegedFiles) =>
-        CheckApplicationDirectory(applicationDirectory, TimeSpan.FromSeconds(15), privilegedFiles);
-
-    private static bool CheckApplicationDirectory(
-        string? applicationDirectory,
-        TimeSpan shellWait,
-        string?[] privilegedFiles)
+        params string?[] privilegedFiles)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ||
             !TryNormalizeLocalPath(applicationDirectory, out string fullDirectory))
@@ -79,38 +58,25 @@ public static class PrivilegedPathTrust
         }
         fullDirectory = TrimEndingDirectorySeparators(fullDirectory);
 
-        IntPtr desktopToken = OpenDesktopUserToken(shellWait);
-        if (desktopToken == IntPtr.Zero)
+        if (!IsProtectedDirectoryChain(fullDirectory))
             return false;
 
-        try
+        foreach (string? privilegedFile in privilegedFiles)
         {
-            if (!IsProtectedDirectoryChain(fullDirectory, desktopToken))
-                return false;
-
-            foreach (string? privilegedFile in privilegedFiles)
+            if (!TryNormalizeLocalPath(privilegedFile, out string fullFile) ||
+                !string.Equals(Path.GetDirectoryName(fullFile), fullDirectory, StringComparison.OrdinalIgnoreCase) ||
+                !TryGetAttributes(fullFile, expectDirectory: false, out _) ||
+                !HasProtectedAccess(fullFile, protectsContents: true))
             {
-                if (!TryNormalizeLocalPath(privilegedFile, out string fullFile) ||
-                    !string.Equals(Path.GetDirectoryName(fullFile), fullDirectory, StringComparison.OrdinalIgnoreCase) ||
-                    !TryGetAttributes(fullFile, expectDirectory: false, out _) ||
-                    !TryGetGrantedAccess(fullFile, desktopToken, out uint grantedAccess) ||
-                    HasDangerousAccess(grantedAccess, protectsContents: true))
-                {
-                    return false;
-                }
+                return false;
             }
-
-            return true;
         }
-        finally
-        {
-            CloseHandle(desktopToken);
-        }
+        return true;
     }
 
     /// <summary>
-    /// Returns true when the desktop user cannot change any existing file or directory in a
-    /// bounded tree. Call this after privileged staging is complete and before consuming it.
+    /// Checks each existing file and directory in a bounded tree. Call this after privileged
+    /// staging is complete and before consuming it.
     /// </summary>
     public static bool IsProtectedDirectoryTree(string? root)
     {
@@ -121,13 +87,9 @@ public static class PrivilegedPathTrust
         }
         fullRoot = TrimEndingDirectorySeparators(fullRoot);
 
-        IntPtr desktopToken = OpenDesktopUserToken(TimeSpan.Zero);
-        if (desktopToken == IntPtr.Zero)
-            return false;
-
         try
         {
-            if (!IsProtectedDirectoryChain(fullRoot, desktopToken))
+            if (!IsProtectedDirectoryChain(fullRoot))
                 return false;
 
             var pending = new Stack<string>();
@@ -140,8 +102,7 @@ public static class PrivilegedPathTrust
                     if (++entryCount > MaxProtectedTreeEntries)
                         return false;
                     if (!TryGetAttributes(entry, expectDirectory: null, out FileAttributes attributes) ||
-                        !TryGetGrantedAccess(entry, desktopToken, out uint grantedAccess) ||
-                        HasDangerousAccess(grantedAccess, protectsContents: true))
+                        !HasProtectedAccess(entry, protectsContents: true))
                     {
                         return false;
                     }
@@ -155,22 +116,18 @@ public static class PrivilegedPathTrust
         {
             return false;
         }
-        finally
-        {
-            CloseHandle(desktopToken);
-        }
     }
 
     internal static bool HasDangerousAccess(uint grantedAccess, bool protectsContents)
     {
-        uint dangerous = FileWriteExtendedAttributes | FileDeleteChild | FileWriteAttributes |
+        uint dangerous = GenericAll | GenericWrite | FileWriteExtendedAttributes | FileDeleteChild | FileWriteAttributes |
             Delete | WriteDac | WriteOwner;
         if (protectsContents)
             dangerous |= FileWriteData | FileAppendData;
         return (grantedAccess & dangerous) != 0;
     }
 
-    private static bool IsProtectedDirectoryChain(string fullDirectory, IntPtr desktopToken)
+    private static bool IsProtectedDirectoryChain(string fullDirectory)
     {
         List<string> directoryChain = GetDirectoryChain(fullDirectory);
         if (directoryChain.Count == 0)
@@ -178,15 +135,12 @@ public static class PrivilegedPathTrust
 
         foreach (string directory in directoryChain)
         {
+            bool protectsContents = string.Equals(directory, fullDirectory, StringComparison.OrdinalIgnoreCase);
             if (!TryGetAttributes(directory, expectDirectory: true, out _) ||
-                !TryGetGrantedAccess(directory, desktopToken, out uint grantedAccess))
+                !HasProtectedAccess(directory, protectsContents))
             {
                 return false;
             }
-
-            bool protectsContents = string.Equals(directory, fullDirectory, StringComparison.OrdinalIgnoreCase);
-            if (HasDangerousAccess(grantedAccess, protectsContents))
-                return false;
         }
         return true;
     }
@@ -255,16 +209,15 @@ public static class PrivilegedPathTrust
         }
     }
 
-    private static bool TryGetGrantedAccess(string path, IntPtr token, out uint grantedAccess)
+    private static bool HasProtectedAccess(string path, bool protectsContents)
     {
-        grantedAccess = 0;
         uint result = GetNamedSecurityInfo(
             path,
             FileObject,
-            OwnerSecurityInformation | GroupSecurityInformation | DaclSecurityInformation,
+            OwnerSecurityInformation | DaclSecurityInformation,
+            out IntPtr owner,
             out _,
-            out _,
-            out _,
+            out IntPtr dacl,
             out _,
             out IntPtr securityDescriptor);
         if (result != 0 || securityDescriptor == IntPtr.Zero)
@@ -272,49 +225,32 @@ public static class PrivilegedPathTrust
 
         try
         {
-            var mapping = new GenericMapping
+            if (!IsTrustedPrincipal(owner) || dacl == IntPtr.Zero ||
+                !GetAclInformation(dacl, out AclSizeInformation acl, Marshal.SizeOf<AclSizeInformation>(), AclSizeInformationClass))
             {
-                GenericRead = FileGenericRead,
-                GenericWrite = FileGenericWrite,
-                GenericExecute = FileGenericExecute,
-                GenericAll = FileAllAccess,
-            };
-
-            uint privilegeSetLength = 0;
-            _ = AccessCheck(
-                securityDescriptor,
-                token,
-                MaximumAllowed,
-                ref mapping,
-                IntPtr.Zero,
-                ref privilegeSetLength,
-                out _,
-                out _);
-            if (Marshal.GetLastWin32Error() != ErrorInsufficientBuffer || privilegeSetLength == 0)
                 return false;
+            }
 
-            IntPtr privilegeSet = Marshal.AllocHGlobal(checked((int)privilegeSetLength));
-            try
+            for (uint index = 0; index < acl.AceCount; index++)
             {
-                if (!AccessCheck(
-                    securityDescriptor,
-                    token,
-                    MaximumAllowed,
-                    ref mapping,
-                    privilegeSet,
-                    ref privilegeSetLength,
-                    out grantedAccess,
-                    out _))
-                {
-                    grantedAccess = 0;
+                if (!GetAce(dacl, index, out IntPtr ace) || ace == IntPtr.Zero)
                     return false;
-                }
-                return true;
+                byte type = Marshal.ReadByte(ace);
+                byte flags = Marshal.ReadByte(ace, 1);
+                if ((flags & InheritOnlyAce) != 0 || type == AccessDeniedAce)
+                    continue;
+
+                // Only an ordinary access-allowed ACE has a SID at this offset.
+                int size = (ushort)Marshal.ReadInt16(ace, AceSizeOffset);
+                if (type != AccessAllowedAce || size < AceSidOffset + MinimumSidLength)
+                    return false;
+
+                uint access = unchecked((uint)Marshal.ReadInt32(ace, AceMaskOffset));
+                IntPtr sid = IntPtr.Add(ace, AceSidOffset);
+                if (HasDangerousAccess(access, protectsContents) && !IsTrustedPrincipal(sid))
+                    return false;
             }
-            finally
-            {
-                Marshal.FreeHGlobal(privilegeSet);
-            }
+            return true;
         }
         finally
         {
@@ -322,88 +258,31 @@ public static class PrivilegedPathTrust
         }
     }
 
-    private static IntPtr OpenDesktopUserToken(TimeSpan shellWait)
+    private static bool IsTrustedPrincipal(IntPtr sid)
     {
-        Stopwatch? elapsed = shellWait > TimeSpan.Zero ? Stopwatch.StartNew() : null;
-        while (true)
-        {
-            IntPtr token = OpenShellToken();
-            if (token != IntPtr.Zero)
-                return token;
-            if (elapsed == null || elapsed.Elapsed >= shellWait)
-                break;
-            Thread.Sleep(250);
-        }
-
-        // Without the shell, only a non-elevated caller can use its own desktop identity.
-        // An elevated caller may run under a different account from the desktop user.
-        if (!OpenProcessToken(GetCurrentProcess(), TokenQuery | TokenDuplicate, out IntPtr processToken))
-            return IntPtr.Zero;
+        if (sid == IntPtr.Zero || !ConvertSidToStringSid(sid, out IntPtr value))
+            return false;
         try
         {
-            if (!GetTokenInformation(processToken, TokenElevation, out int elevated, sizeof(int), out _) ||
-                elevated != 0)
-            {
-                return IntPtr.Zero;
-            }
-            return DuplicateToken(processToken, SecurityImpersonation, out IntPtr duplicate)
-                ? duplicate
-                : IntPtr.Zero;
+            return IsTrustedPrincipal(Marshal.PtrToStringUni(value));
         }
         finally
         {
-            CloseHandle(processToken);
+            LocalFree(value);
         }
     }
 
-    private static IntPtr OpenShellToken()
-    {
-        IntPtr shellWindow = GetShellWindow();
-        if (shellWindow != IntPtr.Zero &&
-            GetWindowThreadProcessId(shellWindow, out uint shellProcessId) != 0)
-        {
-            IntPtr shellProcess = OpenProcess(ProcessQueryLimitedInformation, false, shellProcessId);
-            if (shellProcess != IntPtr.Zero)
-            {
-                try
-                {
-                    IntPtr shellToken = DuplicateProcessToken(shellProcess);
-                    if (shellToken != IntPtr.Zero)
-                        return shellToken;
-                }
-                finally
-                {
-                    CloseHandle(shellProcess);
-                }
-            }
-        }
-
-        return IntPtr.Zero;
-    }
-
-    private static IntPtr DuplicateProcessToken(IntPtr process)
-    {
-        if (!OpenProcessToken(process, TokenQuery | TokenDuplicate, out IntPtr processToken))
-            return IntPtr.Zero;
-        try
-        {
-            return DuplicateToken(processToken, SecurityImpersonation, out IntPtr duplicate)
-                ? duplicate
-                : IntPtr.Zero;
-        }
-        finally
-        {
-            CloseHandle(processToken);
-        }
-    }
+    internal static bool IsTrustedPrincipal(string? sid) => sid is
+        "S-1-5-18" or // Local System
+        "S-1-5-32-544" or // Built-in Administrators
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"; // TrustedInstaller
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct GenericMapping
+    private struct AclSizeInformation
     {
-        public uint GenericRead;
-        public uint GenericWrite;
-        public uint GenericExecute;
-        public uint GenericAll;
+        public uint AceCount;
+        public uint BytesInUse;
+        public uint BytesFree;
     }
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -419,48 +298,19 @@ public static class PrivilegedPathTrust
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AccessCheck(
-        IntPtr securityDescriptor,
-        IntPtr clientToken,
-        uint desiredAccess,
-        ref GenericMapping genericMapping,
-        IntPtr privilegeSet,
-        ref uint privilegeSetLength,
-        out uint grantedAccess,
-        [MarshalAs(UnmanagedType.Bool)] out bool accessStatus);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool OpenProcessToken(IntPtr process, uint desiredAccess, out IntPtr token);
-
-    [DllImport("advapi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetTokenInformation(
-        IntPtr token,
-        int informationClass,
-        out int information,
+    private static extern bool GetAclInformation(
+        IntPtr acl,
+        out AclSizeInformation information,
         int informationLength,
-        out int returnLength);
+        int informationClass);
 
     [DllImport("advapi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DuplicateToken(IntPtr existingToken, int impersonationLevel, out IntPtr duplicateToken);
+    private static extern bool GetAce(IntPtr acl, uint index, out IntPtr ace);
 
-    [DllImport("user32.dll")]
-    private static extern IntPtr GetShellWindow();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
-
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(IntPtr handle);
+    private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);

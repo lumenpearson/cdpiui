@@ -118,9 +118,9 @@ When one component starts a proxy, the tray stops the other components that use 
 - Run level: highest. Logon type: interactive token.
 - No execution time limit. The task also runs on battery power.
 
-Elevated startup requires an installation directory that the desktop user cannot modify. A portable copy in a writable location such as Downloads cannot start the elevated tray. Use an MSI installation or have an administrator install the portable copy in a protected directory.
+Elevated startup requires a protected installation. Windows administration principals must own the executable paths and be the only principals with permission to modify them. A portable copy in a writable location such as Downloads cannot start the elevated tray. Use an MSI installation or have an administrator install the portable copy in a protected directory.
 
-At the first start from a protected installation, the tray checks any existing CDPIUI autorun task. It disables a task with an unsafe target. If a legacy task starts the tray in the current protected installation directly, it changes the action to start through the launcher. To restore autostart after moving a writable portable copy, start the protected copy and turn on Autostart in Settings. The launcher waits up to 15 seconds for the desktop shell at logon.
+Start the protected copy to check the existing CDPIUI autorun task. The tray disables a recognized task with an unsafe target. If the task starts its tray directly, the tray changes the action to use the launcher. After moving a writable copy, open the protected copy and turn on Autostart in Settings. The previous task remains in effect until this migration takes place.
 
 If `AddToAutorun` fails, the tray sends `Settings/AutorunFalse` to the GUI and shows a notification.
 
@@ -199,7 +199,7 @@ GoodCheck starts the components itself: the program from the `ZapretFolder`, `Go
 
 `ExecutableLease` (the locks, the fingerprint and the write targets) and `ExecutableApprovals` (the approval file and the Store item folder) are in `CDPIUI.Shared/Security`, so `CDPIUI.Tests` can test them. `ExecutableTrust` in the tray decides and asks the user.
 
-A portable copy only does the argument check of step 3 (the file writing options), because the user can change the tray itself.
+A protected portable installation uses the same component fingerprint, argument checks, and file leases as an MSI installation. A folder inside the installation gets the trusted-code exemption only if it meets the protected-path policy.
 
 A limit that the tray cannot close: a process started by the component (`ChildProcessJob` keeps it) can run after the component exits and its files are released.
 

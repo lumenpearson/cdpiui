@@ -83,4 +83,17 @@ public class PrivilegedPathTrustTests
     {
         Assert.False(PrivilegedPathTrust.HasDangerousAccess(grantedAccess, protectsContents: false));
     }
+
+    [Theory]
+    [InlineData("S-1-5-18", true)]
+    [InlineData("S-1-5-32-544", true)]
+    [InlineData("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", true)]
+    [InlineData("S-1-5-32-545", false)]
+    [InlineData("S-1-5-11", false)]
+    [InlineData("S-1-5-21-555-555-555-1001", false)]
+    public void OnlySystemAdministrationPrincipalsAreTrusted(string sid, bool trusted)
+    {
+        Assert.Equal(trusted, PrivilegedPathTrust.IsTrustedPrincipal(sid));
+    }
+
 }

@@ -15,21 +15,45 @@ namespace CDPIUI.TrayIcon.Helper;
 /// </summary>
 public static class PackageStaging
 {
-    // StartUpdate first requires the complete application path to be protected from the desktop
-    // user, so the verified package cannot be replaced before Update.exe consumes it.
     private static string Root => Path.Combine(Utils.GetDataDirectory(), ".staging");
 
     public static string Stage(string sourcePath)
     {
-        string directory = Path.Combine(Root, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
-            throw new UnauthorizedAccessException("The update staging directory is writable by the desktop user.");
+        string root = Root;
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(Path.GetDirectoryName(root)))
+            throw new UnauthorizedAccessException("The update installation directory is not protected.");
+
+        // Test an existing stage root before making changes below it. An earlier installation
+        // could have left a writable directory even if the current application root is safe.
+        try
+        {
+            _ = File.GetAttributes(root);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Directory.CreateDirectory(root);
+        }
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
+            throw new UnauthorizedAccessException("The update staging root is not protected.");
+
+        string directory = Path.Combine(root, Guid.NewGuid().ToString("N"));
         string stagedPath = Path.Combine(directory, Path.GetFileName(sourcePath));
-        File.Copy(sourcePath, stagedPath);
-        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, stagedPath))
-            throw new UnauthorizedAccessException("The staged update package is writable by the desktop user.");
-        return stagedPath;
+        Directory.CreateDirectory(directory);
+        try
+        {
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
+                throw new UnauthorizedAccessException("The update staging directory is not protected.");
+
+            File.Copy(sourcePath, stagedPath);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, stagedPath))
+                throw new UnauthorizedAccessException("The staged update package is not protected.");
+            return stagedPath;
+        }
+        catch
+        {
+            Release(stagedPath);
+            throw;
+        }
     }
 
     internal static FileStream OpenForInstallerRead(string stagedPath) =>
@@ -40,7 +64,7 @@ public static class PackageStaging
         try
         {
             string? directory = Path.GetDirectoryName(stagedPath);
-            if (directory != null && Directory.Exists(directory))
+            if (directory != null && PrivilegedPathTrust.IsProtectedDirectoryTree(directory))
                 Directory.Delete(directory, true);
         }
         catch (Exception ex)
@@ -56,7 +80,7 @@ public static class PackageStaging
     {
         try
         {
-            if (Directory.Exists(Root))
+            if (PrivilegedPathTrust.IsProtectedDirectoryTree(Root))
                 Directory.Delete(Root, true);
         }
         catch (Exception ex)
