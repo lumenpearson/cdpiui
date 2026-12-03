@@ -23,6 +23,12 @@ public class HostsFileEditService
 
         if (!Path.Exists(path) || !Path.Exists(launcherPath))
             throw new ApplicationFilesDamagedException("File not found");
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+            directory, Environment.ProcessPath, launcherPath, path))
+        {
+            throw new ApplicationFilesDamagedException(
+                "The desktop user can change the application path of the elevated hosts editor.");
+        }
 
         // The launcher removes the .NET variables of the user profile, starts the tool and
         // returns its exit code.

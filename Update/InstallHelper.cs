@@ -26,7 +26,7 @@ public class InstallHelper
             lock (SyncRoot)
             {
                 if (_instance == null)
-                    _instance = new InstallHelper();
+                    _instance = new InstallHelper(enforceProtectedPaths: true);
                 return _instance;
             }
         }
@@ -37,6 +37,7 @@ public class InstallHelper
     private string _targetExecutable;
     private bool _ownsBackup;
     private bool _ownsStaging;
+    private readonly bool _enforceProtectedPaths;
     private readonly List<string> _skipFiles = new List<string> { "Update.exe", "catalog.cat" };
 
     public Action<InstallState> InstallationStateChanged;
@@ -47,7 +48,13 @@ public class InstallHelper
     public InstallError FinishStatus { get; private set; } = InstallError.None;
 
     public InstallHelper()
+        : this(enforceProtectedPaths: false)
     {
+    }
+
+    private InstallHelper(bool enforceProtectedPaths)
+    {
+        _enforceProtectedPaths = enforceProtectedPaths;
     }
 
     public void Init(string archiveFilePath, string targetFolder, string targetExecutable)
@@ -415,6 +422,11 @@ public class InstallHelper
     {
         if (!CheckWorkingPaths())
             return false;
+        if (_enforceProtectedPaths && !PrivilegedPathTrust.IsProtectedDirectoryTree(StagingFolder))
+        {
+            ReportUnsafePath(new UnsafeUpdatePathException(StagingFolder));
+            return false;
+        }
 
         UpdateApplyMarker marker = null;
         try
@@ -647,6 +659,13 @@ public class InstallHelper
             {
                 FinishStatus = InstallError.FileNotFound;
                 ErrorOccurred?.Invoke(FinishStatus, $"{exePath} not found");
+                return false;
+            }
+            if (_enforceProtectedPaths && !PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                _targetFolder, Environment.ProcessPath, exePath))
+            {
+                FinishStatus = InstallError.UnsafeUpdatePath;
+                ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.UnsafeUpdatePath, exePath));
                 return false;
             }
 

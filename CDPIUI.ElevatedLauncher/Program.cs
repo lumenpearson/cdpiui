@@ -22,13 +22,16 @@ internal static class Program
         if (args.Length == 0 || !LaunchPolicy.TryGetTargetFileName(args[0], out string fileName))
             return InvalidArgument;
 
-        string? directory = Path.GetDirectoryName(Environment.ProcessPath);
-        if (string.IsNullOrEmpty(directory))
+        string? launcherPath = Environment.ProcessPath;
+        string? directory = Path.GetDirectoryName(launcherPath);
+        if (string.IsNullOrEmpty(launcherPath) || string.IsNullOrEmpty(directory))
             return Failure;
 
         string path = Path.Combine(directory, fileName);
         if (!File.Exists(path))
             return FileNotFound;
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, launcherPath, path))
+            return Failure;
 
         var startInfo = new ProcessStartInfo(path)
         {

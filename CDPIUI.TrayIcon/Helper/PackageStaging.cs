@@ -15,15 +15,20 @@ namespace CDPIUI.TrayIcon.Helper;
 /// </summary>
 public static class PackageStaging
 {
-    // Under the installation directory, which only administrators can change in a per-machine installation.
+    // StartUpdate first requires the complete application path to be protected from the desktop
+    // user, so the verified package cannot be replaced before Update.exe consumes it.
     private static string Root => Path.Combine(Utils.GetDataDirectory(), ".staging");
 
     public static string Stage(string sourcePath)
     {
         string directory = Path.Combine(Root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
+            throw new UnauthorizedAccessException("The update staging directory is writable by the desktop user.");
         string stagedPath = Path.Combine(directory, Path.GetFileName(sourcePath));
         File.Copy(sourcePath, stagedPath);
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, stagedPath))
+            throw new UnauthorizedAccessException("The staged update package is writable by the desktop user.");
         return stagedPath;
     }
 
@@ -91,6 +96,13 @@ public static class PackageStaging
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     ArchivePaths.ExtractToFileBounded(entry, destination);
                 }
+            }
+
+            if (!PrivilegedPathTrust.IsProtectedDirectoryTree(verifyDirectory))
+            {
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                    "The extracted update verification tree is writable by the desktop user.");
+                return false;
             }
 
             List<string> layers = layerPrefixes

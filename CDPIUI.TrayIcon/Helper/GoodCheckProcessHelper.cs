@@ -62,11 +62,10 @@ public class GoodCheckProcessHelper
                 if (lease == null)
                     return ReportFailure("ERR_UNABLE_START_PROCESS", operationId);
 
-                // In MSI installations GoodCheck's configured child components are checked and
-                // locked like the programs the tray starts directly.
-                List<ExecutableLease>? childLeases = Utils.IsInstalledByMsi()
-                    ? await ExecutableTrust.AcquireGoodCheckChildrenAsync(lease, executable, args)
-                    : [];
+                // GoodCheck's configured child components are checked and locked like the
+                // programs the tray starts directly in every supported deployment layout.
+                List<ExecutableLease>? childLeases =
+                    await ExecutableTrust.AcquireGoodCheckChildrenAsync(lease, executable, args);
                 if (childLeases == null)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

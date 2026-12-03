@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Pipe.Models;
 using CDPIUI.Shared.Secrets;
+using CDPIUI.Shared.Security;
 using CDPIUI.TrayIcon.Helper.Basic;
 using Microsoft.Win32;
 
@@ -110,6 +111,17 @@ public class Utils
             return;
         }
 
+        string applicationDirectory = GetDataDirectory();
+        string updaterPath = Path.Combine(applicationDirectory, "Update.exe");
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+            applicationDirectory, Environment.ProcessPath, updaterPath))
+        {
+            Logger.Instance.CreateErrorLog(nameof(Utils),
+                "Cannot start the update because the desktop user can change the elevated application path.");
+            NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
+            return;
+        }
+
         // The installer runs from a copy the user cannot change, checked where possible.
         string stagedFile;
         try
@@ -144,7 +156,7 @@ public class Utils
         if (!UpdatePackageHandoff.TryLaunch(stagedFile,
             () => isMsi
                 ? RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedFile}\" /qn+")
-                : RunHelper.Run(Path.Combine(GetDataDirectory(), "Update.exe"), $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{GetDataDirectory()}\" --language {LocaleHelper.GetLanguage()}"),
+                : RunHelper.Run(updaterPath, $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{applicationDirectory}\" --language {LocaleHelper.GetLanguage()}"),
             PackageStaging.Release))
         {
             Logger.Instance.CreateErrorLog(nameof(Utils), "The update process did not start.");

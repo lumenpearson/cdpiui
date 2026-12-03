@@ -35,6 +35,14 @@ public static class AutoStartManager
                 Logger.Instance.CreateErrorLog(nameof(AutoStartManager), $"Autorun error: {launcherPath} does not exist.");
                 return false;
             }
+            string applicationDirectory = Path.GetDirectoryName(executablePath)!;
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                applicationDirectory, launcherPath, executablePath))
+            {
+                Logger.Instance.CreateErrorLog(nameof(AutoStartManager),
+                    "Autorun error: the desktop user can change the elevated application path.");
+                return false;
+            }
 
             lock (SyncRoot)
             using (TaskService taskService = new TaskService())

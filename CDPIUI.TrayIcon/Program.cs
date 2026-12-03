@@ -35,6 +35,15 @@ class Programm
     [STAThread]
     static void Main(string[] args)
     {
+        string? processPath = Environment.ProcessPath;
+        string? applicationDirectory = Path.GetDirectoryName(processPath);
+        if (string.IsNullOrEmpty(processPath) || string.IsNullOrEmpty(applicationDirectory) ||
+            !CDPIUI.Shared.Security.PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                applicationDirectory, processPath))
+        {
+            return;
+        }
+
         if (args.Contains(UninstallHelper.CleanupArgument))
         {
             UninstallHelper.Cleanup();

@@ -26,6 +26,16 @@ internal static class Program
         }
         if (!string.IsNullOrEmpty(extractFileName) && !string.IsNullOrEmpty(destinationPath))
         {
+            string updatePath = Environment.ProcessPath;
+            string trayPath = Path.Combine(destinationPath, "CDPIUI_TrayIcon.exe");
+            if (string.IsNullOrEmpty(updatePath) ||
+                !PrivilegedPathTrust.IsProtectedApplicationDirectory(destinationPath, updatePath, trayPath))
+            {
+                MessageBox.Show(string.Format(Strings.UnsafeUpdatePath, destinationPath),
+                    Strings.StartedWithoutArgumentsTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
             InstallHelper.Instance.Init(extractFileName, destinationPath, "CDPIUI_TrayIcon.exe");
 
 

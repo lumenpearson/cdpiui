@@ -42,17 +42,6 @@ public static class ExecutableTrust
 
         string fullPath = Path.GetFullPath(executable);
 
-        // In a portable copy the user can change the tray itself, so the checks would protect
-        // nothing; only the arguments are checked, as before.
-        if (!Utils.IsInstalledByMsi())
-        {
-            string? unsafeOption = FileWritingOptions.FindOutsideWrite(arguments, TrustedPaths.AllowedRoots, baseDirectory, followArgumentFiles: true);
-            if (unsafeOption == null)
-                return ExecutableLease.CreateEmpty();
-            Logger.Instance.CreateWarningLog(nameof(ExecutableTrust), $"Rejected {operation} for \"{fullPath}\": the arguments write a file outside the application directories: {unsafeOption}");
-            return null;
-        }
-
         bool insideInstallation = TrustedPathValidator.IsInside(fullPath, [Utils.GetDataDirectory()]);
         ExecutableLease lease;
         try
