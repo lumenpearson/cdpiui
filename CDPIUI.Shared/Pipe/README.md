@@ -195,8 +195,10 @@ The GUI reads `operationId` as an integer.
 
 | Type | Direction | Data |
 |---|---|---|
-| `GrantAccessRequest` | GUI → tray | `file`: a directory below `Store` |
+| `GrantAccessRequest` | GUI → tray | `target`: one named `StoreAccessTargetIds` value |
 | `GrantAccessResponse` | tray → GUI | `result`: `True` or `False` |
+
+The access targets identify the application or desktop-profile Store and one of `Store`, `Items`, `LocalCache` or `RepoCache`. The tray does not accept a pathname for this operation.
 
 ### Settings
 

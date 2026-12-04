@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using CDPIUI.Core.Data;
 using CDPIUI.Shared.ConditionalLaunch;
 using CDPIUI.Shared.Pipe;
 using CDPIUI.Shared.Pipe.Models;
@@ -150,18 +151,47 @@ public static class PipeHelper
         await PipeClientService.Instance.SendMessageAsync(model.ToString());
     }
 
-    public static async Task SendGrantAccessPacket(string file)
+    public static async Task SendGrantAccessPacket(StoreDirectoryIds directory)
     {
+        bool applicationDirectory = !State.IsApplicationBuildAsMsi && IsApplicationDataDirectory();
+        StoreAccessTargetIds target = (applicationDirectory, directory) switch
+        {
+            (true, StoreDirectoryIds.Store) => StoreAccessTargetIds.ApplicationStore,
+            (true, StoreDirectoryIds.Items) => StoreAccessTargetIds.ApplicationItems,
+            (true, StoreDirectoryIds.LocalCache) => StoreAccessTargetIds.ApplicationLocalCache,
+            (true, StoreDirectoryIds.RepoCache) => StoreAccessTargetIds.ApplicationRepoCache,
+            (false, StoreDirectoryIds.Store) => StoreAccessTargetIds.ProfileStore,
+            (false, StoreDirectoryIds.Items) => StoreAccessTargetIds.ProfileItems,
+            (false, StoreDirectoryIds.LocalCache) => StoreAccessTargetIds.ProfileLocalCache,
+            (false, StoreDirectoryIds.RepoCache) => StoreAccessTargetIds.ProfileRepoCache,
+            _ => throw new ArgumentOutOfRangeException(nameof(directory)),
+        };
         UtilsMessageModel model = new()
         {
             MessageType = UtilsMessageIds.GrantAccessRequest,
             MessageData = new()
         {
-            { "file", file }
+            { "target", target.ToString() }
         }
         };
 
         await PipeClientService.Instance.SendMessageAsync(model.ToString());
+    }
+
+    private static bool IsApplicationDataDirectory()
+    {
+        try
+        {
+            string? applicationDirectory = Path.GetDirectoryName(Environment.ProcessPath);
+            return applicationDirectory != null && string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(Directories.DataDirectory)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(applicationDirectory)),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     public static async Task<bool> SendConPTYHelpCaptureRequest(

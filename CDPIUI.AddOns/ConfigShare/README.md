@@ -21,7 +21,7 @@ The export puts resources into these folders:
 | The component folder | `resources/component/...` |
 | Other locations | `resources/external/<volume hash>/...` |
 
-The file list comes only from `ConfigItem.UsedFiles`. The export resolves each path with `ConfigItem.ResolveFilePath`. It uses the component folder and the preset kit folder. ConfigShare packages only this list and changes the related references in the preset. It copies the files, also component libraries, without changes. ConfigShare does not parse Lua and does not look for more dependencies.
+The file list comes only from `ConfigItem.UsedFiles`. The export resolves each path with `ConfigItem.ResolveFilePath`. It uses the component folder and the preset kit folder. ConfigShare packages only this list and changes the related references in the preset. It copies the files and component libraries without changes. When the plan contains files outside the preset and component folders, the export shows their resolved paths and asks for consent before reading them or creating the archive. Cancel to stop that export. ConfigShare does not parse Lua or look for more dependencies.
 
 `UsedFiles` does not contain the target of `--debug`, so the export does not package it. If a file from `UsedFiles` is missing, the export fails with `SHARE_FILE_MISSING`. Exception: if the list of `--hostlist-auto` or `--hostlist-auto-debug` is missing, the export packages an empty file for it. The export does not make a file in the preset kit. The component makes this list while it operates.
 

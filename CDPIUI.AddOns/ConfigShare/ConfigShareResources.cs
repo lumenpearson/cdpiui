@@ -6,7 +6,7 @@ namespace CDPIUI.AddOns.ConfigShare;
 
 internal sealed class ConfigShareResources(ConfigItem config, string packDirectory, string? componentDirectory)
 {
-    internal sealed record Resource(string ArchivePath);
+    internal sealed record Resource(string ArchivePath, bool IsExternal);
     internal Dictionary<string, Resource> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _replacements = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _emptyResources = new(StringComparer.OrdinalIgnoreCase);
@@ -36,9 +36,8 @@ internal sealed class ConfigShareResources(ConfigItem config, string packDirecto
             {
                 if (Files.Count >= 4095)
                     throw new ConfigShareException("SHARE_TOO_LARGE", "Too many resource files.");
-                string archivePath = GetArchivePath(source);
-                ConfigShareService.SafeDestination(packDirectory, archivePath);
-                resource = new Resource(archivePath);
+                resource = DescribeResource(source);
+                ConfigShareService.SafeDestination(packDirectory, resource.ArchivePath);
                 Files.Add(source, resource);
             }
             string portable = ConfigShareService.ReferencePrefix + resource.ArchivePath;
@@ -73,7 +72,7 @@ internal sealed class ConfigShareResources(ConfigItem config, string packDirecto
         _replacements[reference.Replace('/', '\\')] = portable;
     }
 
-    private string GetArchivePath(string path)
+    private Resource DescribeResource(string path)
     {
         foreach (var (root, category) in new[] { (packDirectory, "preset"), (componentDirectory, "component") })
         {
@@ -81,14 +80,16 @@ internal sealed class ConfigShareResources(ConfigItem config, string packDirecto
                 continue;
             string prefix = Path.GetFullPath(root).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
             if (path.TrimEnd('\\', '/').Equals(prefix.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
-                return "resources/" + category;
+                return new("resources/" + category, IsExternal: false);
             if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                return "resources/" + category + "/" + Path.GetRelativePath(root, path).Replace('\\', '/');
+                return new("resources/" + category + "/" + Path.GetRelativePath(root, path).Replace('\\', '/'),
+                    IsExternal: false);
         }
         string volume = Path.GetPathRoot(path)!;
         string volumeId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(volume.ToUpperInvariant())))[..12];
         string relative = Path.GetRelativePath(volume, path).Replace('\\', '/');
-        return "resources/external/" + volumeId + (relative == "." ? "" : "/" + relative);
+        return new("resources/external/" + volumeId + (relative == "." ? "" : "/" + relative),
+            IsExternal: true);
     }
 
     internal static void MapConfig(ConfigItem item, Func<string, string> map)

@@ -73,54 +73,100 @@ public sealed class ConfigShareService
         .ThenBy(item => item.ShortName ?? item.Name).ToList();
 
     public Task<ConfigSharePackage> ExportAsync(ConfigItem source, string name, string developer,
-        string? componentDirectory = null) => Task.Run(() => Export(source, name, developer, componentDirectory));
+        string? componentDirectory = null) => ExportAsync(source, name, developer, componentDirectory, null);
 
-    private ConfigSharePackage Export(ConfigItem source, string name, string developer, string? componentDirectory)
+    /// <summary>
+    /// Asks for consent using the resolved external paths before reading their contents or creating a package.
+    /// </summary>
+    public async Task<ConfigSharePackage> ExportAsync(ConfigItem source, string name, string developer,
+        string? componentDirectory, Func<IReadOnlyList<string>, Task<bool>>? confirmExternalResources)
+    {
+        try
+        {
+            ExportPlan plan = await Task.Run(() => PrepareExport(source, name, developer, componentDirectory));
+            if (plan.ExternalPaths.Count > 0)
+            {
+                if (confirmExternalResources == null)
+                {
+                    throw new ConfigShareException("SHARE_EXTERNAL_RESOURCE_CONSENT_REQUIRED",
+                        "External resource consent is required to export this preset.");
+                }
+                if (!await confirmExternalResources(plan.ExternalPaths))
+                    throw new OperationCanceledException();
+            }
+            return await Task.Run(() => WriteExport(plan));
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            throw Report("SHARE_EXPORT_FAILED", exception);
+        }
+    }
+
+    private static ExportPlan PrepareExport(ConfigItem source, string name, string developer, string? componentDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(developer))
+            throw new ConfigShareException("SHARE_NAME_REQUIRED", "Preset name and developer are required.");
+        ConfigItem config = Clone(source);
+        if (config.target is not { Count: > 0 } || string.IsNullOrWhiteSpace(config.startup_string))
+            throw new ConfigShareException("SHARE_CONFIG_INVALID", "The preset has no component or startup arguments.");
+
+        string packDirectory = Path.IsPathFullyQualified(source.packId ?? "") ? source.packId!
+            : ConfigurationService.GetItemFolderFromPackId(source.packId ?? SharedConstants.LocalUserItemsId);
+        componentDirectory ??= DatabaseHelper.Instance.GetItemById(config.target[0])?.Directory;
+        var collector = new ConfigShareResources(config, packDirectory, componentDirectory);
+        collector.Collect();
+
+        ExportResource[] resources = collector.Files
+            .Select(file => new ExportResource(file.Key, file.Value.ArchivePath, collector.IsEmptyResource(file.Key)))
+            .ToArray();
+        var externalPaths = Array.AsReadOnly(collector.Files
+            .Where(file => file.Value.IsExternal)
+            .Select(file => file.Key)
+            .ToArray());
+
+        name = name.Trim();
+        config.name = config.not_converted_name = name;
+        config.jparams ??= [];
+        config.variables ??= [];
+        config.packId = null;
+        config.file_name = null;
+        config.MarkAsRemoved = false;
+        return new ExportPlan(config, name, developer.Trim(), resources, externalPaths);
+    }
+
+    private static ConfigSharePackage WriteExport(ExportPlan plan)
     {
         string directory = CreateTemporaryDirectory();
         try
         {
-            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(developer))
-                throw new ConfigShareException("SHARE_NAME_REQUIRED", "Preset name and developer are required.");
-            ConfigItem config = Clone(source);
-            if (config.target is not { Count: > 0 } || string.IsNullOrWhiteSpace(config.startup_string))
-                throw new ConfigShareException("SHARE_CONFIG_INVALID", "The preset has no component or startup arguments.");
-            string packDirectory = Path.IsPathFullyQualified(source.packId ?? "") ? source.packId!
-                : ConfigurationService.GetItemFolderFromPackId(source.packId ?? SharedConstants.LocalUserItemsId);
-            componentDirectory ??= DatabaseHelper.Instance.GetItemById(config.target[0])?.Directory;
-            var collector = new ConfigShareResources(config, packDirectory, componentDirectory);
-            collector.Collect();
-            // The same check as the import: a preset that writes outside its files exported fine,
-            // and every receiver then got an archive that cannot be opened.
-            ConfigShareResources.MapConfig(config, text =>
+            // Check the same options as import so the receiver can open the archive.
+            ConfigShareResources.MapConfig(plan.Config, text =>
             {
                 EnsureNoOutsideWrites(
                     text.Replace(ReferencePrefix, directory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
                     directory);
                 return text;
             });
-            config.name = config.not_converted_name = name.Trim();
-            config.jparams ??= [];
-            config.variables ??= [];
-            config.packId = null;
-            config.file_name = null;
-            config.MarkAsRemoved = false;
-            var manifest = new ConfigShareManifest { Name = name.Trim(), Developer = developer.Trim(), Config = config };
-            string archivePath = Path.Combine(directory, SafeFileName(name) + Extension);
+            var manifest = new ConfigShareManifest { Name = plan.Name, Developer = plan.Developer, Config = plan.Config };
+            string archivePath = Path.Combine(directory, SafeFileName(plan.Name) + Extension);
             long total = 0;
             using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
             {
-                foreach (var resource in collector.Files)
+                foreach (ExportResource resource in plan.Resources)
                 {
-                    byte[] bytes = collector.IsEmptyResource(resource.Key) ? [] : ReadBoundedFile(resource.Key);
+                    byte[] bytes = resource.IsEmpty ? [] : ReadBoundedFile(resource.SourcePath);
                     total += bytes.LongLength;
                     if (total > MaxTotalBytes || manifest.Resources.Count >= MaxEntries - 1)
                         throw new ConfigShareException("SHARE_TOO_LARGE", "The preset exceeds the package size or file count limit.");
-                    using (var output = archive.CreateEntry(resource.Value.ArchivePath, CompressionLevel.Optimal).Open())
+                    using (var output = archive.CreateEntry(resource.ArchivePath, CompressionLevel.Optimal).Open())
                         output.Write(bytes);
                     manifest.Resources.Add(new ConfigShareResource
                     {
-                        Path = resource.Value.ArchivePath,
+                        Path = resource.ArchivePath,
                         Length = bytes.Length,
                         Sha256 = Convert.ToHexString(SHA256.HashData(bytes))
                     });
@@ -132,14 +178,19 @@ public sealed class ConfigShareService
                 outputManifest.Write(manifestBytes);
             }
             Log($"Exported {manifest.Name}: {manifest.Resources.Count} resources.");
-            return new ConfigSharePackage(directory, archivePath, manifest, config);
+            return new ConfigSharePackage(directory, archivePath, manifest, plan.Config);
         }
-        catch (Exception exception)
+        catch
         {
             DeleteTemporaryDirectory(directory);
-            throw Report("SHARE_EXPORT_FAILED", exception);
+            throw;
         }
     }
+
+    private sealed record ExportPlan(ConfigItem Config, string Name, string Developer,
+        IReadOnlyList<ExportResource> Resources, IReadOnlyList<string> ExternalPaths);
+
+    private sealed record ExportResource(string SourcePath, string ArchivePath, bool IsEmpty);
 
     /// <summary>
     /// A shared preset may only write into its own files.

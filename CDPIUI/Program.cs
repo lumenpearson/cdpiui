@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
+using CDPIUI.Core.Store.Repository;
 using CDPIUI.Shared.Migration;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -32,6 +34,16 @@ public class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length > 0 && string.Equals(args[0], StoreV2Probe.Switch, StringComparison.Ordinal))
+        {
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                return 2;
+            }
+            return StoreV2Probe.RunAsync(args).GetAwaiter().GetResult();
+        }
+
         WinRT.ComWrappersSupport.InitializeComWrappers();
         ObserveMigrationArguments(args);
         bool isRedirect = DecideRedirection();

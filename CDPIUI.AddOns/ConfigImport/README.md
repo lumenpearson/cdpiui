@@ -682,7 +682,7 @@ original path: lists\ipset-exclude.txt
 saved path: List\Converted\<importId>\ipset-exclude.txt
 ```
 
-The installer does not copy an existing resource outside the folder of the source config. The config keeps the original path of this resource, and the result has the warning `REFERENCED_FILE_OUTSIDE_SOURCE`. The user sees the path in the review and can change it later in the preset. Thus a crafted BAT file cannot add a private file of the user to a preset that the user shares later.
+The installer does not copy an existing resource outside the folder of the source config. The config keeps the original path of this resource, and the result has the warning `REFERENCED_FILE_OUTSIDE_SOURCE`. The user sees the path in the review and can change it later in the preset. If the user later exports this preset as a shared package, ConfigShare asks for consent before including resources outside the preset and component folders.
 
 If a missing resource outside the folder of the source config has a replacement, the installer uses only the file name. This does not permit a write outside the target folder: the installer checks the final destination again.
 

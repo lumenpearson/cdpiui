@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using CDPIUI.Controls.CreateConfigHelper;
 using CDPIUI.Controls.Universal;
@@ -74,7 +75,7 @@ public sealed partial class ConfigMakerViewModel : ObservableObject, IConfigMake
             new ConfigMakerPresetFileReplacementBackend(_presetResources));
         _documentCoordinator = new ConfigMakerDocumentCoordinator(
             _presetDocument, this, () => new ConfigMakerPresetStorageService(),
-            ConfigMakerPresetExporter.ExportAsync);
+            (document, path) => ConfigMakerPresetExporter.ExportAsync(document, path, ConfirmExternalResourcesAsync));
         _commandHelpPanel = new ConfigMakerCommandHelpPanel(_localizer.GetLocalizedString, () => IsEditorReadOnly);
         _commandHelpPanel.PropertyChanged += (_, args) => OnPropertyChanged(args.PropertyName);
         _diagnostics = new ConfigMakerDiagnostics<ConfigMakerDiagnosticViewModel>(Diagnostics,
@@ -134,6 +135,16 @@ public sealed partial class ConfigMakerViewModel : ObservableObject, IConfigMake
         _diagnosticsTimer.IsRepeating = false;
         _diagnosticsTimer.Tick += DiagnosticsTimer_Tick;
         _presetDocument.ContentChanged += PresetDocument_ContentChanged;
+    }
+
+    private Task<bool> ConfirmExternalResourcesAsync(IReadOnlyList<string> paths)
+    {
+        string message = _localizer.GetLocalizedString("ConfigShareExternalResourcesMessage") +
+            Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, paths);
+        return _view.ConfirmAsync(
+            _localizer.GetLocalizedString("ConfigShareExternalResourcesTitle"),
+            message,
+            _localizer.GetLocalizedString("ConfigShareIncludeExternalResources"));
     }
 
     public event Action<string> CommandTextChanged;

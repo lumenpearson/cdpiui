@@ -73,11 +73,11 @@
 |---|---|
 | `CheckTimestamps` | Выполняет `netsh interface tcp set global timestamps=enabled`. Исправление успешно, если код выхода равен 0. |
 | `CheckWinDivert` | Отправляет запрос `StopService` через `ProcessService.StopService`. Затем проверяет каждые 500 мс, не более 20 раз, пока служба не перестанет работать. |
-| `CheckWriteAccess`, `CheckWriteAccessIntoItemsFolder`, `CheckWriteAccessIntoRepoFolder`, `CheckWriteAccessIntoDatabaseFolder` | Отправляет трею сообщение pipe `GrantAccessRequest` для папки (`PipeHelper.SendGrantAccessPacket`) |
+| `CheckWriteAccess`, `CheckWriteAccessIntoItemsFolder`, `CheckWriteAccessIntoRepoFolder`, `CheckWriteAccessIntoDatabaseFolder` | Отправляет трею сообщение pipe `GrantAccessRequest` с соответствующей фиксированной целью Store (`PipeHelper.SendGrantAccessPacket`) |
 
 Неудачное исправление возвращает `ERR_WIN32_UNKNOWN`.
 
-Трей изменяет доступ только для путей в Магазине (`TrustedPaths.IsInStore`). Он отправляет ответ `GrantAccessResponse`. `CDPIUI/Commands/CommandsHandler.cs` передаёт ответ в `TroubleshootingService.OnGrantAccessCompleted`. Если ответ не приходит за 30 секунд, исправление возвращает `false`.
+Трей преобразует фиксированную цель в Store приложения или профиля пользователя рабочего стола. Он открывает каждую папку через удерживаемые дескрипторы без перехода по ссылкам и изменяет ACL через конечный дескриптор. Затем он отправляет ответ `GrantAccessResponse`. `CDPIUI/Commands/CommandsHandler.cs` передаёт ответ в `TroubleshootingService.OnGrantAccessCompleted`. Если ответ не приходит за 30 секунд, исправление возвращает `false`.
 
 ## Точки входа в GUI
 
