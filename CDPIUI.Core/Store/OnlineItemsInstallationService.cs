@@ -57,53 +57,85 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
         DeleteDownloadWorker();
     }
 
-    public async Task<bool> LaunchBeforeInstallActions(string? actions, string destDir)
+    public Task<bool> ApplyEmittedDownloadsAsync(string? actions, string itemFolder) =>
+        ApplyEmittedDownloadsAsync(actions, itemFolder, DownloadWorker);
+
+    internal static Task<bool> ApplyEmittedDownloadsAsync(
+        string? actions, string itemFolder, DownloadWorker? worker, DownloadWorker.AssetPreparationLimits? limits = null)
     {
         if (string.IsNullOrEmpty(actions))
-            return true;
-        string[] _sActions = actions.Split(';');
-        foreach (var _sAction in _sActions)
+            return Task.FromResult(true);
+
+        var phaseLimits = limits ?? DownloadWorker.ActionAssetPreparationLimits;
+        CancellationToken cancellationToken = worker?.CallerCancellation ?? CancellationToken.None;
+        var assets = new List<DownloadLinkModel>();
+        ReadOnlySpan<char> remaining = actions.AsSpan();
+        while (!remaining.IsEmpty && !cancellationToken.IsCancellationRequested)
         {
-            if (_sAction.StartsWith("DOWNLOAD=", StringComparison.Ordinal))
-            {
-                var _p = _sAction.Substring(9).Split("$SEPARATOR");
-                if (_p.Length < 2)
-                    continue;
-                string url = _p[0];
-                string filename = _p[1];
-                // A third part is the SHA-256 of the file; the download is rejected when it differs.
-                string? expectedSha256 = _p.Length > 2 && !string.IsNullOrWhiteSpace(_p[2]) ? _p[2].Trim() : null;
+            int end = remaining.IndexOf(';');
+            ReadOnlySpan<char> action = end < 0 ? remaining : remaining[..end];
+            remaining = end < 0 ? default : remaining[(end + 1)..];
+            if (cancellationToken.IsCancellationRequested)
+                break;
 
-                // Both come from item metadata: download only over HTTPS and only into the item folder.
-                if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
-                    throw new InvalidDataException($"Only HTTPS downloads are allowed: {url}");
-                if (string.IsNullOrWhiteSpace(filename) || filename != Path.GetFileName(filename) ||
-                    filename == "." || filename == ".." || filename.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                    throw new InvalidDataException($"Invalid download file name: {filename}");
+            DownloadLinkModel? asset = ParseActionDownload(action);
+            if (asset == null)
+                continue;
 
-                if (DownloadWorker == null)
-                {
-                    throw new InvalidOperationException("The download worker is not created.");
-                }
-
-                string extension = Path.GetExtension(FileSystemService.GetFileNameFromUrl(url));
-                bool result =
-                    await DownloadWorker.DownloadAndExtractAsync(
-                        url,
-                        destDir,
-                        extractArchive: string.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase),
-                        null,
-                        null,
-                        string.Empty,
-                        extension,
-                        false,
-                        filename,
-                        expectedSha256);
-                if (!result)
-                    return false;
-            }
+            assets.Add(asset);
+            if (assets.Count > phaseLimits.MaxAssets)
+                break;
         }
-        return true;
+
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromResult(false);
+        if (assets.Count == 0)
+            return Task.FromResult(true);
+        if (worker == null)
+            throw new InvalidOperationException("The download worker is not created.");
+
+        return worker.PrepareAndApplyActionAssetsAsync(assets, itemFolder, phaseLimits);
+    }
+
+    private static DownloadLinkModel? ParseActionDownload(ReadOnlySpan<char> action)
+    {
+        const string prefix = "DOWNLOAD=";
+        const string separator = "$SEPARATOR";
+        if (!action.StartsWith(prefix, StringComparison.Ordinal))
+            return null;
+
+        ReadOnlySpan<char> fields = action[prefix.Length..];
+        int urlEnd = fields.IndexOf(separator, StringComparison.Ordinal);
+        if (urlEnd < 0)
+            return null;
+
+        string url = fields[..urlEnd].ToString();
+        fields = fields[(urlEnd + separator.Length)..];
+        int filenameEnd = fields.IndexOf(separator, StringComparison.Ordinal);
+        string filename = (filenameEnd < 0 ? fields : fields[..filenameEnd]).ToString();
+
+        // Both come from item metadata: download only over HTTPS and only into the item folder.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidDataException($"Only HTTPS downloads are allowed: {url}");
+        if (string.IsNullOrWhiteSpace(filename) || filename != Path.GetFileName(filename) ||
+            filename == "." || filename == ".." || filename.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException($"Invalid download file name: {filename}");
+
+        ReadOnlySpan<char> digest = default;
+        if (filenameEnd >= 0)
+        {
+            fields = fields[(filenameEnd + separator.Length)..];
+            int digestEnd = fields.IndexOf(separator, StringComparison.Ordinal);
+            digest = (digestEnd < 0 ? fields : fields[..digestEnd]).Trim();
+        }
+
+        return new DownloadLinkModel
+        {
+            link = url,
+            target_executable_file = filename,
+            type = Path.GetExtension(FileSystemService.GetFileNameFromUrl(url)),
+            sha256 = digest.IsEmpty ? null : digest.ToString(),
+        };
     }
 
 

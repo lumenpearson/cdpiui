@@ -98,14 +98,15 @@ public sealed class StoreComponentAssetBudgetTests
     {
         using var fixture = new AssetFixture("abcdef", declaredLength: null, Budget);
         string temporaryFile = Path.Combine(fixture.StagingDirectory, "owned-transfer.tmp");
+        using var stage = new MemoryStream();
 
         HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(() =>
             fixture.Request.DownloadComponentAssetAsync(
-                SourceUrl, temporaryFile, Budget, progress: null, CancellationToken.None));
+                SourceUrl, temporaryFile, Budget, () => stage, progress: null, CancellationToken.None));
 
         Assert.Equal(HttpRequestError.ConfigurationLimitExceeded, error.HttpRequestError);
         Assert.Equal(5, fixture.Body.BytesRead);
-        Assert.Equal("abcd", File.ReadAllText(temporaryFile));
+        Assert.Equal("abcd", Encoding.UTF8.GetString(stage.ToArray()));
     }
 
     [Theory]
@@ -163,13 +164,44 @@ public sealed class StoreComponentAssetBudgetTests
     [Fact]
     public async Task DownloadWithoutComponentProfileKeepsExistingTransferBehavior()
     {
-        using var fixture = new AssetFixture("abcde", declaredLength: 5, budget: null);
+        using var fixture = new AssetFixture("abcd", declaredLength: 4, budget: null);
 
-        Assert.True(await fixture.DownloadAsync());
+        Assert.True(await fixture.DownloadAsync(FourByteDigest));
 
-        Assert.Equal("abcde", File.ReadAllText(fixture.InstalledFile));
+        Assert.Equal("abcd", File.ReadAllText(fixture.InstalledFile));
         Assert.Equal(100d, fixture.Progress.Last());
         Assert.Empty(Directory.GetFileSystemEntries(fixture.StagingDirectory));
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task FallbackTransferChecksBudgetBeforeOpeningStage(int length)
+    {
+        string payload = new('a', length);
+        using var fixture = new AssetFixture(payload, length, budget: null);
+        using var stage = new MemoryStream();
+        string path = Path.Combine(fixture.StagingDirectory, "fallback-asset.tmp");
+        bool opened = false;
+        Task Transfer() => fixture.Request.DownloadFileAsync(SourceUrl, path, () =>
+        {
+            opened = true;
+            return stage;
+        }, progress: null, CancellationToken.None, Budget);
+
+        if (length <= Budget.MaxBytes)
+        {
+            await Transfer();
+            Assert.True(opened);
+            Assert.Equal(payload, Encoding.UTF8.GetString(stage.ToArray()));
+        }
+        else
+        {
+            HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(Transfer);
+            Assert.Equal(HttpRequestError.ConfigurationLimitExceeded, error.HttpRequestError);
+            Assert.False(opened);
+            Assert.Equal(0, fixture.Body.BytesRead);
+        }
     }
 
     private sealed class AssetFixture : IDisposable

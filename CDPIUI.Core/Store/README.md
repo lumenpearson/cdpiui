@@ -229,24 +229,30 @@ An update is available when the latest release tag is newer than the installed v
 
 - The URL must be an absolute HTTPS URL. This also applies to the `DOWNLOAD=` requests of the install actions. A `DOWNLOAD=` request can also have a SHA-256: see `download_easy_designer_annotation_file` in [LScript/README.md](../LScript/README.md).
 - The client sends the Store token only to `github.com`, `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com` and `gitlab.com`. It sends the token only in a direct request, not through the Store proxy.
-- If the server gives the file size, the drive must have enough free space.
+- When the client can query the local drive, it uses the free space at the start of the response, less 64 MiB, as another limit for each file download.
 - A download stops when no data arrives for 60 seconds.
 - An HTTP error status gives `ERR_DOWNLOAD_UNEXPECTED_STATUS_CODE_<code>`.
 - The file goes to `TempFiles\Downloads` first. The client deletes it after the operation.
 
 When `STORE/ProxyEnable` is `true` and the Store host is GitHub, the client sends the requests through the Store proxy (`Secret.ProxyURL`). A proxy request has the `X-Key` header with `Secret.ProxyKey`. It does not have the Store token (`Secret.GitHubToken` or `Secret.GitLabToken`). Thus the proxy must use a GitHub token of its own. Without a token, the proxy gets the lower rate limit of anonymous API requests. A direct request does not have the `X-Key` header.
 
-Each ordinary Store item asset has a provisional 256 MiB transfer limit and a 30-minute request deadline.
-This also covers vendor installers and downloads requested by an install action.
+Each ordinary primary Store item asset, including vendor installers, has a provisional 256 MiB transfer limit and a 30-minute request deadline.
 A size refusal or a timeout stops that asset before extraction, copying or installer start.
 The existing 60-second read stall check still applies.
-The application update uses its own download workflow. Compatibility measurements are pending for the provisional limits.
+The application update uses its own download workflow. Each of its asset or dependency transfers has a 1 GiB limit and a two-hour request deadline.
+The client checks the actual byte count and stops writing at the limit, including for responses without a declared size. The Store holds the temporary file open from transfer through digest verification and extraction or copying. It releases the file when processing ends.
+Compatibility measurements are pending for the provisional limits.
 
 For online updates of installed items of type `component` or `addon`, the Store prepares every primary asset and checks its advertised digest before changing the item folder.
-For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing workflows.
+For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing primary asset workflows.
 The preparation limits are provisional. One update can prepare up to 32 assets, 512 MiB in total, and take up to 60 minutes for transfers and digest checks.
-The files are applied in their existing order after preparation. Install action downloads retain their existing place in the sequence.
+The files are applied in their existing order after preparation.
 For a prepared non-archive file, the Store writes a temporary sibling and replaces the installed file only after the write succeeds and cancellation is checked. If the update stops before changing the installed files, the Store resumes the component when it had confirmed that the component was running before the stop and the folder was kept. When a single file has already committed, an update without installers, directory cleanup, or install actions completes registration and resumes the previously running component. A cancellation or failure after an earlier asset commits can still leave a multi-asset update partly applied.
+
+Each install action list runs at its existing point in the installation sequence. The Store prepares and verifies all downloads returned by that list before applying its first file.
+The provisional limits per list are eight downloads, 64 MiB retained in total, and 15 minutes for transfers and digest checks. Each transfer has a 32 MiB limit and a 10-minute request deadline.
+If preparation fails, the Store releases the temporary files from that list. Primary assets, scripts, installers and registration may already have taken effect.
+Each non-archive output uses the same temporary sibling replacement. A refused write or replacement preserves that output's previous version. The Store can keep earlier output files that succeeded before a later failure or cancellation.
 
 ### SHA-256 of a download
 
