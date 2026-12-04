@@ -116,7 +116,8 @@ public class PipeServer : PipeServiceBase
                 var connectedStream = (NamedPipeServerStream)PipeStream;
                 var authorization = new PipeAuthorizationDeadline();
                 _connectionAuthorization = authorization;
-                await authorization.RunAsync(HandleConnectionAsync, () => DisconnectExpiredClient(connectedStream),
+                await authorization.RunAsync(HandleConnectionAsync,
+                    () => DisconnectClient(connectedStream, "The client did not authorize in time; disconnecting."),
                     AuthorizationTimeout, TimeProvider.System);
             }
             catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
@@ -151,12 +152,12 @@ public class PipeServer : PipeServiceBase
 
     private static readonly TimeSpan AuthorizationTimeout = TimeSpan.FromSeconds(15);
 
-    private void DisconnectExpiredClient(NamedPipeServerStream connection)
+    private void DisconnectClient(NamedPipeServerStream connection, string reason)
     {
         if (!connection.IsConnected)
             return;
 
-        Logger?.CreateWarningLog(nameof(PipeServer), "The client did not authorize in time; disconnecting.");
+        Logger?.CreateWarningLog(nameof(PipeServer), reason);
         try
         { connection.Disconnect(); }
         catch (Exception ex)
@@ -190,34 +191,27 @@ public class PipeServer : PipeServiceBase
     protected override async Task RunMessageActions(IPipeMessage message)
     {
         PipeAuthorizationDeadline? authorization = _connectionAuthorization;
-        if (message is ServiceMessageModel messageModel)
+        if (message is ServiceMessageModel { MessageType: ServiceMessageIds.RequestAuth } messageModel)
         {
-            if (messageModel.MessageType == ServiceMessageIds.RequestAuth)
-            {
-                // An empty key must never let a client in.
-                string key = PipeSessionWriter.Key;
-                if (!string.IsNullOrEmpty(key) &&
-                    messageModel.MessageData != null && SecretEquals(messageModel.MessageData["GUID"], key))
-                {
-                    if (authorization?.TryAuthorize() != true)
-                        return;
+            if (authorization == null || PipeStream is not NamedPipeServerStream requestingConnection)
+                return;
 
-                    _ = SendMessageAsync(ServiceMessageModel.AuthSuccessful().ToString());
-                }
-                else
-                {
-                    authorization?.RevokeAuthorization();
-                    await SendMessageAsync(ServiceMessageModel.AuthFailure().ToString());
-                    Logger?.CreateWarningLog(nameof(PipeServer), "Authorization failed; disconnecting the client.");
-                    try
-                    { (PipeStream as NamedPipeServerStream)?.Disconnect(); }
-                    catch (Exception ex)
-                    {
-                        // The client can leave at the same time; the pipe is then already closed.
-                        Logger?.CreateDebugLog(nameof(PipeServer), $"Cannot disconnect the client: {ex.Message}");
-                    }
+            // An empty key must never let a client in.
+            string key = PipeSessionWriter.Key;
+            if (!string.IsNullOrEmpty(key) &&
+                messageModel.MessageData != null && SecretEquals(messageModel.MessageData["GUID"], key))
+            {
+                if (!authorization.TryAuthorize())
                     return;
-                }
+
+                _ = SendMessageOnConnectionAsync(ServiceMessageModel.AuthSuccessful().ToString(), requestingConnection);
+            }
+            else
+            {
+                authorization.RevokeAuthorization();
+                await SendMessageOnConnectionAsync(ServiceMessageModel.AuthFailure().ToString(), requestingConnection);
+                DisconnectClient(requestingConnection, "Authorization failed; disconnecting the client.");
+                return;
             }
         }
 
