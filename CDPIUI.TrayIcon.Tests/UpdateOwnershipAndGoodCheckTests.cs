@@ -93,6 +93,23 @@ public sealed class UpdateOwnershipAndGoodCheckTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task GoodCheckRejectsFolderRelativeToTheCurrentDrive()
+    {
+        string installation = Directory.CreateDirectory(Path.Combine(_root, "Application")).FullName;
+        string tool = Directory.CreateDirectory(Path.Combine(_root, "GoodCheck")).FullName;
+        string drive = Path.GetPathRoot(Environment.CurrentDirectory)![..2];
+        File.WriteAllText(Path.Combine(tool, "config.ini"),
+            $"[Zapret]\nZapretFolder={drive}.\nZapretExecutableName=example.exe\n");
+        using ExecutableLease toolLease = ExecutableLease.CreateEmpty();
+
+        List<ExecutableLease>? children = await ExecutableTrust.AcquireGoodCheckChildrenAsync(
+            toolLease, Path.Combine(tool, "goodcheck.exe"), string.Empty, installation,
+            (_, _) => Task.FromResult<ExecutableLease?>(ExecutableLease.CreateEmpty()));
+
+        Assert.Null(children);
+    }
+
     private string MakeStage(string name)
     {
         string path = Path.Combine(_root, Guid.NewGuid().ToString("N"), name);

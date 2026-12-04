@@ -210,7 +210,7 @@ public static class ExecutableTrust
                     string folder = Unquote(value);
                     if (folder.Length == 0)
                         continue;
-                    if (!Path.IsPathRooted(folder))
+                    if (!Path.IsPathFullyQualified(folder))
                         return RejectAll(leases, $"the folder of {section} in config.ini is not a full path: {folder}");
                     if (!Directory.Exists(folder))
                         continue;
