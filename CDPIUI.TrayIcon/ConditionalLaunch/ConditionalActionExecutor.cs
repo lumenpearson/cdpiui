@@ -17,17 +17,36 @@ internal static class ConditionalActionExecutor
     private static readonly ConcurrentDictionary<string, TaskCompletionSource<ConditionalActionResult>>
         PendingCoreActions = new(StringComparer.OrdinalIgnoreCase);
 
-    public static async Task ExecuteTaskAsync(ConditionalTask task)
+    public static async Task<(bool ApprovalRequired, bool ServiceFailed)> ExecuteTaskAsync(
+        ConditionalTask task, ConditionalServiceConsent consent, bool manual)
     {
+        bool serviceApprovalRequired = false;
+        bool serviceFailed = false;
         foreach (var action in task.Actions)
         {
             ConditionalActionResult result;
             try
             {
-                result = await ExecuteActionAsync(action, task.Name);
+                if (action.Type == ConditionalActionType.StopNetworkService)
+                {
+                    ConditionalServiceResult outcome = await consent.StopAsync(task, manual);
+                    serviceApprovalRequired |= outcome == ConditionalServiceResult.ApprovalRequired;
+                    serviceFailed |= outcome == ConditionalServiceResult.Failed;
+                    result = outcome switch
+                    {
+                        ConditionalServiceResult.Stopped => ConditionalActionResult.Ok(),
+                        ConditionalServiceResult.ApprovalRequired => ConditionalActionResult.Failed("Conditional service approval is required."),
+                        _ => ConditionalActionResult.Failed("The network service did not stop."),
+                    };
+                }
+                else
+                {
+                    result = await ExecuteActionAsync(action, task.Name);
+                }
             }
             catch (Exception ex)
             {
+                serviceFailed |= action.Type == ConditionalActionType.StopNetworkService;
                 result = ConditionalActionResult.Failed(ex.Message);
             }
 
@@ -41,6 +60,7 @@ internal static class ConditionalActionExecutor
             if (task.StopAfterError)
                 break;
         }
+        return (serviceApprovalRequired, serviceFailed);
     }
 
     public static void CompleteCoreAction(
@@ -88,10 +108,6 @@ internal static class ConditionalActionExecutor
 
             case ConditionalActionType.StopAllComponents:
                 await TasksHelper.Instance.StopAllTasksInOrder();
-                return ConditionalActionResult.Ok();
-
-            case ConditionalActionType.StopNetworkService:
-                await TasksHelper.Instance.StopService();
                 return ConditionalActionResult.Ok();
 
             case ConditionalActionType.RunCompatibilityCheck:
