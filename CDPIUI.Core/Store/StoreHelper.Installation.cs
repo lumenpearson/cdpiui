@@ -3,6 +3,7 @@ using CDPIUI.Core.Communication;
 using CDPIUI.Core.ComponentServices;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.Database;
+using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
 using CDPIUI.Shared;
@@ -74,7 +75,7 @@ public partial class StoreHelper
         bool localPackPublished = false;
         var result = await InstallItemWorker(qi, firstInstall, () => localPackPublished = true);
 
-        if (_cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
+        if (!result.Success && _cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
             return false;
 
         if (!result.Success)
@@ -142,6 +143,7 @@ public partial class StoreHelper
 
         List<Tuple<string, string>> requiredItems = [];
         bool restartAfterUpdate = false;
+        bool finishCommittedFileUpdate = false;
         DatabaseStoreItem? stagedItem = null;
         CancellationToken cancellationToken = _cancellationToken.GetValueOrDefault();
         if (DatabaseHelper.Instance.IsItemInstalled(id))
@@ -188,12 +190,20 @@ public partial class StoreHelper
             var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall,
                 stagedItem is DatabaseStoreItem installed ? () => PrepareInstalledDestinationAsync(installed) : null);
 
+            PreparedAssetPublication? publication = _onlineItemsInstallationService.DownloadWorker?.PreparedPublication;
             if (!onlineDownloadResult.Success)
+            {
+                if (stagedItem != null && restartAfterUpdate && !qi.CleanDirectoryBeforeInstalling &&
+                    publication == PreparedAssetPublication.Unchanged)
+                    await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
                 return onlineDownloadResult.ToEmptyResult();
+            }
 
             item = onlineDownloadResult.Result.Item3;
             tag = onlineDownloadResult.Result.Item1;
             downloadUrl = onlineDownloadResult.Result.Item2;
+            finishCommittedFileUpdate = stagedItem != null && CanFinishCommittedFileUpdate(
+                publication, qi.CleanDirectoryBeforeInstalling, item);
         }
         else
         {
@@ -213,7 +223,7 @@ public partial class StoreHelper
             downloadUrl = offlineCopyResult.Result.Item2;
         }
 
-        if (_cancellationToken?.IsCancellationRequested ?? false)
+        if (!finishCommittedFileUpdate && cancellationToken.IsCancellationRequested)
             return OperationResultModel<EmptyResult>
                 .UnSuccessResult();
 
@@ -234,7 +244,9 @@ public partial class StoreHelper
         if (id == SharedConstants.ApplicationStoreId)
             return await PrepareApplicationUpdate(itemFolder);
 
-        var addResult = await _itemRegistrar.AddItemToDatabase(tag, downloadUrl, itemFolder, item, requiredItems, _cancellationToken);
+        // Once the sole file has committed, finish the corresponding record without running any install actions.
+        CancellationToken? registrationToken = finishCommittedFileUpdate ? CancellationToken.None : _cancellationToken;
+        var addResult = await _itemRegistrar.AddItemToDatabase(tag, downloadUrl, itemFolder, item, requiredItems, registrationToken);
         if (restartAfterUpdate)
             await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
         return addResult;
@@ -265,6 +277,11 @@ public partial class StoreHelper
     internal static bool ShouldPrepareInstalledPrimaryAssets(string itemId, string? installedType, bool isLocalPack) =>
         !isLocalPack && (installedType is "component" or "addon") &&
         itemId != SharedConstants.ApplicationStoreId && itemId != SharedConstants.LocalUserItemsId;
+
+    internal static bool CanFinishCommittedFileUpdate(
+        PreparedAssetPublication? publication, bool cleanDirectory, RepoItemModel item) =>
+        publication == PreparedAssetPublication.SingleFileCommitted && !cleanDirectory &&
+        string.IsNullOrEmpty(item.before_install_actions) && string.IsNullOrEmpty(item.after_install_actions);
 
     private async Task<OperationResultModel<EmptyResult>> PrepareApplicationUpdate(string itemFolder)
     {

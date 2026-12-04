@@ -5,6 +5,7 @@ using System.Text;
 using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.Store.Network.Models;
+using CDPIUI.Core.Store.ViewModels;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Logger;
 using CDPIUI.Shared.Models;
@@ -94,8 +95,10 @@ public sealed class StorePreparedComponentAssetsTests
         }
     }
 
-    [Fact]
-    public async Task CancellationDuringPreparedCopyFinishesTheInstalledFile()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InterruptedPreparedCopyPreservesTheInstalledFile(bool cancel)
     {
         DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-prepared-copy-tests-");
         try
@@ -103,14 +106,18 @@ public sealed class StorePreparedComponentAssetsTests
             string destination = Path.Combine(scratch.FullName, "component.txt");
             File.WriteAllText(destination, "old version");
             using var cancellation = new CancellationTokenSource();
-            using var prepared = new CopyThatCancels(cancellation);
+            using var prepared = new InterruptedCopy(cancellation, cancel);
             var copiedFiles = new List<string>();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                DownloadWorker.CopyPreparedFileAsync(prepared, destination, copiedFiles, cancellation.Token));
+            Task copy = DownloadWorker.CopyPreparedFileAsync(prepared, destination, copiedFiles, cancellation.Token);
+            if (cancel)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => copy);
+            else
+                await Assert.ThrowsAsync<IOException>(() => copy);
 
-            Assert.Equal("new version", File.ReadAllText(destination));
-            Assert.Equal(destination, Assert.Single(copiedFiles));
+            Assert.Equal("old version", File.ReadAllText(destination));
+            Assert.Empty(copiedFiles);
+            Assert.Equal(destination, Assert.Single(Directory.EnumerateFiles(scratch.FullName)));
         }
         finally
         {
@@ -118,13 +125,84 @@ public sealed class StorePreparedComponentAssetsTests
         }
     }
 
-    private sealed class CopyThatCancels(CancellationTokenSource cancellation) : MemoryStream
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    public async Task PreparedApplyReportsWhatCommittedWhenCancellationArrives(
+        bool cancelBeforeCommit, bool hasAnotherAsset, bool success)
+    {
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-prepared-boundary-tests-");
+        try
+        {
+            string staging = scratch.CreateSubdirectory("staging").FullName;
+            string installed = scratch.CreateSubdirectory("installed").FullName;
+            string destination = Path.Combine(installed, "second.txt");
+            string otherDestination = Path.Combine(installed, "last.txt");
+            File.WriteAllText(destination, "old version");
+            File.WriteAllText(otherDestination, "other version");
+            using var cancellation = new CancellationTokenSource();
+            using var client = new HttpClient(new AssetHandler([], "abcd", []));
+            var request = new RequestWorker(client, useStoreProxy: false);
+            var logger = new LoggerBase(actualPath: null, LogSelevirity.WARN);
+            using var worker = new DownloadWorker("prepared-boundary", cancellation.Token, staging, request, logger,
+                new RequestWorker.ResponseBudget(16, TimeSpan.FromSeconds(30)));
+            worker.StageChanged += change =>
+            {
+                if (!cancelBeforeCommit && change.Item2 == "Completed")
+                    cancellation.Cancel();
+            };
+
+            string digest = Convert.ToHexString(SHA256.HashData("abcd"u8));
+            var assets = new List<DownloadLinkModel> { Asset("second", digest) };
+            if (hasAnotherAsset)
+                assets.Add(Asset("last", digest));
+
+            OperationResultModel<EmptyResult> result = await worker.PrepareAndApplyComponentAssetsAsync(
+                assets, installed, () =>
+                {
+                    if (cancelBeforeCommit)
+                        cancellation.Cancel();
+                    return Task.FromResult(OperationResultModel<EmptyResult>.SuccessResult());
+                });
+
+            Assert.Equal(success, result.Success);
+            var expected = cancelBeforeCommit ? PreparedAssetPublication.Unchanged
+                : hasAnotherAsset ? PreparedAssetPublication.FilesMayHaveChanged : PreparedAssetPublication.SingleFileCommitted;
+            Assert.Equal(expected, worker.PreparedPublication);
+            Assert.Equal(cancelBeforeCommit ? "old version" : "abcd", File.ReadAllText(destination));
+            Assert.Equal("other version", File.ReadAllText(otherDestination));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(staging));
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, null, null, true)]
+    [InlineData(true, null, null, false)]
+    [InlineData(false, "before", null, false)]
+    [InlineData(false, null, "after", false)]
+    public void OnlyAnActionlessRetainedFileCanFinishRegistrationAfterCancellation(
+        bool cleanDirectory, string? beforeAction, string? afterAction, bool finish)
+    {
+        var item = new RepoItemModel { before_install_actions = beforeAction, after_install_actions = afterAction };
+
+        Assert.Equal(finish, StoreHelper.CanFinishCommittedFileUpdate(
+            PreparedAssetPublication.SingleFileCommitted, cleanDirectory, item));
+        Assert.False(StoreHelper.CanFinishCommittedFileUpdate(PreparedAssetPublication.FilesMayHaveChanged, false, item));
+    }
+
+    private sealed class InterruptedCopy(CancellationTokenSource cancellation, bool cancel) : MemoryStream
     {
         public override async Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
         {
             await destination.WriteAsync("new "u8.ToArray(), cancellationToken);
+            if (!cancel)
+                throw new IOException("Fixture output failure.");
             cancellation.Cancel();
-            await destination.WriteAsync("version"u8.ToArray(), cancellationToken);
         }
     }
 

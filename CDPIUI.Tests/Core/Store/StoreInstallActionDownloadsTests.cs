@@ -98,6 +98,41 @@ public sealed class StoreInstallActionDownloadsTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EmittedRawReplacementReleasesBothStagesAndKeepsAFileThatCannotBeReplaced(bool heldForReading)
+    {
+        if (heldForReading && !OperatingSystem.IsWindows())
+            return;
+
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-action-publication-");
+        try
+        {
+            string itemFolder = scratch.CreateSubdirectory("item").FullName;
+            string staging = scratch.CreateSubdirectory("staging").FullName;
+            string settings = Path.Combine(itemFolder, "settings.txt");
+            File.WriteAllText(settings, "previous settings");
+            using var client = new HttpClient(new ActionAssetHandler(_ => "ordinary settings"u8.ToArray()));
+            using var worker = CreateWorker(client, staging);
+
+            using (heldForReading ? File.Open(settings, FileMode.Open, FileAccess.Read, FileShare.Read) : null)
+            {
+                bool result = await OnlineItemsInstallationService.ApplyEmittedDownloadsAsync(
+                    "DOWNLOAD=https://example.invalid/input.txt$SEPARATORsettings", itemFolder, worker);
+                Assert.Equal(!heldForReading, result);
+            }
+
+            Assert.Equal(heldForReading ? "previous settings" : "ordinary settings", File.ReadAllText(settings));
+            Assert.Equal(settings, Assert.Single(Directory.EnumerateFiles(itemFolder)));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(staging));
+        }
+        finally
+        {
+            scratch.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task CancelledPhaseReturnsBeforeValidatingAnEmittedRecord()
     {
