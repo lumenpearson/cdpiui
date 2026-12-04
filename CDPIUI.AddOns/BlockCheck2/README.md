@@ -682,18 +682,18 @@ If an error occurs, the service deletes the incomplete dependency folders. It do
 
 ## 25. Localization
 
-The main strings are in these files:
+The source files for the main UI strings are:
 
 ```text
-CDPIUI/Strings/ru/Resources.resw
-CDPIUI/Strings/en-us/Resources.resw
+Localization/ru/Resources.resw
+Localization/en-us/Resources.resw
 ```
 
 The Russian word "Пресеты" is "Configs" in English. New UI elements must get their text through `l:Uids.Uid` or `ILocalizer`. Do not translate technical IDs, issue codes, report keys or strategy IDs.
 
 ## 26. Tests
 
-The solution has no separate test project for BlockCheck2. `CDPIUI.Tests` has no BlockCheck2 tests at this time. The core does not use WinUI or the tray. Thus tests can use fake `IBlockCheckStrategyRunner`, `IBlockCheckProbeRunner` and `ICommandExecutor` implementations. `CDPIUI.AddOns` gives `CDPIUI.Tests` access to internal types through `InternalsVisibleTo`.
+The solution has no separate test project for BlockCheck2. `CDPIUI.Tests` covers BlockCheck2 [add-on logic](../../CDPIUI.Tests/AddOns) and [presentation logic](../../CDPIUI.Tests/Presentation). The core does not use WinUI or the tray. Thus tests can use fake `IBlockCheckStrategyRunner`, `IBlockCheckProbeRunner` and `ICommandExecutor` implementations. `CDPIUI.AddOns` gives `CDPIUI.Tests` access to internal types through `InternalsVisibleTo`.
 
 ## 27. Known limits
 
