@@ -79,8 +79,11 @@ internal static class StoreV2ArchiveInstall
 
         await File.WriteAllBytesAsync(Path.Combine(folder, "catalog-v2.json"), catalog.ToArray(),
             cancellationToken).ConfigureAwait(false);
-        RequireFresh(expiresUtc, clock);
-        if (!stage.PublishUnlessCancelled(cancellationToken))
+        if (!stage.PublishUnlessCancelled(cancellationToken, () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                RequireFresh(expiresUtc, clock);
+            }))
         {
             cancellationToken.ThrowIfCancellationRequested();
         }

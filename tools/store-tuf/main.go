@@ -179,10 +179,15 @@ func run(ctx context.Context, opt options, client *http.Client, stdout io.Writer
 		receipt := resultReceipt{
 			Origin: origin.String(), CatalogSHA256: hashHex(catalog.data), ExpiresUTC: catalog.expiresUTC,
 		}
+		encodedReceipt, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
 		if err := writeFreshOutput(opt.output, catalog); err != nil {
 			return err
 		}
-		return json.NewEncoder(stdout).Encode(receipt)
+		_, err = stdout.Write(append(encodedReceipt, '\n'))
+		return err
 	}
 	return errors.Join(failures...)
 }
