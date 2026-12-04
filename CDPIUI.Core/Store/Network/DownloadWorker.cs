@@ -23,6 +23,13 @@ using static CDPIUI.Core.Store.MSI.MsiInstallerService;
 
 namespace CDPIUI.Core.Store.Network;
 
+internal enum PreparedAssetPublication
+{
+    Unchanged,
+    FilesMayHaveChanged,
+    SingleFileCommitted,
+}
+
 internal class DownloadWorker : IDisposable
 {
     private const int MaxPreparedAssets = 32;
@@ -41,6 +48,7 @@ internal class DownloadWorker : IDisposable
     private string? _msiGUID;
 
     public ErrorModel? LastError { get; private set; }
+    internal PreparedAssetPublication PreparedPublication { get; private set; }
 
     public DownloadWorker(string operationId, CancellationToken cancellationToken, HttpClient? client,
         RequestWorker.ResponseBudget? componentAssetBudget)
@@ -90,6 +98,7 @@ internal class DownloadWorker : IDisposable
     {
         LastError = null;
         IsRestartNeeded = false;
+        PreparedPublication = PreparedAssetPublication.Unchanged;
         var prepared = new List<FileStream>();
         using var preparation = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
         preparation.CancelAfter(PreparationTimeout);
@@ -126,13 +135,17 @@ internal class DownloadWorker : IDisposable
             {
                 DownloadLinkModel asset = assets[index];
                 FileExtensionTypes type = asset.type.ToEnum(FileExtensionTypes.temp);
+                bool extractArchive = FileSystemService.CompressedFileTypes.Contains(type);
+                bool removeAfterAction = asset.actions == "remove";
                 bool applied = await DownloadAndApplyAsync(asset.link!, destinationPath,
-                    FileSystemService.CompressedFileTypes.Contains(type), extractSkipFiletypes: [],
+                    extractArchive, extractSkipFiletypes: [],
                     asset.archive_root_folder, asset.target_executable_file, type.ToString(),
-                    removeAfterAction: asset.actions == "remove", filename: "", expectedSha256: null, prepared[index]);
+                    removeAfterAction, filename: "", expectedSha256: null, prepared[index]);
                 if (!applied)
                     return ComponentAssetFailure();
 
+                if (assets.Count == 1 && !extractArchive && !removeAfterAction && !IsInstallerFiletype(type.ToString()))
+                    PreparedPublication = PreparedAssetPublication.SingleFileCommitted;
                 restartNeeded |= IsRestartNeeded;
             }
 
@@ -223,6 +236,7 @@ internal class DownloadWorker : IDisposable
         LastError = null;
         IsRestartNeeded = false;
         bool success = false;
+        bool installer = IsInstallerFiletype(filetype);
         List<string> _extractedFiles = [];
         string? tempDestination = null;
         if (prepared == null)
@@ -244,7 +258,10 @@ internal class DownloadWorker : IDisposable
                 if (prepared == null)
                     await ZipService.ExtractZip(tempDestination!, extractRootFolder, destinationPath, extractSkipFiletypes, checkCatalog);
                 else
+                {
+                    PreparedPublication = PreparedAssetPublication.FilesMayHaveChanged;
                     await ZipService.ExtractZip(prepared, extractRootFolder, destinationPath, extractSkipFiletypes, checkCatalog);
+                }
             }
             else if (prepared == null)
             {
@@ -254,19 +271,23 @@ internal class DownloadWorker : IDisposable
             {
                 string copiedPath = GetDownloadDestination(destinationPath, url, executableFileName, filetype, filename);
                 await CopyPreparedFileAsync(prepared, copiedPath, _extractedFiles, _cancellationToken);
+                PreparedPublication = PreparedAssetPublication.FilesMayHaveChanged;
             }
 
-            if (IsInstallerFiletype(filetype))
+            if (installer)
             {
                 // The installer is the file copied above, whose name can come from
                 // target_executable_file and not from the URL.
                 StageChanged?.Invoke(Tuple.Create(OperationId, "ConnectingToService"));
                 if (_extractedFiles.Count == 0)
                     throw new IOException("The installer was not copied.");
+                _cancellationToken.ThrowIfCancellationRequested();
                 await InstallMsiAsync(_extractedFiles[^1], removeAfterAction);
             }
 
-            _cancellationToken.ThrowIfCancellationRequested();
+            // A retained prepared file has already committed. Cancellation can still stop the next asset.
+            if (prepared == null || extractArchive || installer || removeAfterAction)
+                _cancellationToken.ThrowIfCancellationRequested();
             StageChanged?.Invoke(Tuple.Create(OperationId, "Completed"));
             success = true;
         }
@@ -280,7 +301,7 @@ internal class DownloadWorker : IDisposable
         }
         finally
         {
-            CleanUp(tempDestination, _extractedFiles, removeOutputs: removeAfterAction || (!success && IsInstallerFiletype(filetype)));
+            CleanUp(tempDestination, _extractedFiles, removeOutputs: removeAfterAction || (!success && installer));
         }
         return success;
     }
@@ -289,14 +310,35 @@ internal class DownloadWorker : IDisposable
         Stream prepared, string destination, List<string> copiedFiles, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using (var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        string directory = Path.GetDirectoryName(destination)!;
+        string temporary = Path.Combine(directory, $".store-asset-{Guid.NewGuid():N}.tmp");
+        bool ownsTemporary = false;
+        try
         {
-            copiedFiles.Add(destination);
-            // Finish writing the destination once it has been opened.
-            await prepared.CopyToAsync(output, CancellationToken.None);
-        }
+            ArchivePaths.EnsureNoReparsePoints(directory, temporary);
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                ownsTemporary = true;
+                await prepared.CopyToAsync(output, cancellationToken);
+            }
 
-        cancellationToken.ThrowIfCancellationRequested();
+            ArchivePaths.EnsureNoReparsePoints(directory, destination);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, destination, overwrite: true);
+            ownsTemporary = false;
+            copiedFiles.Add(destination);
+        }
+        finally
+        {
+            if (ownsTemporary)
+            {
+                try { File.Delete(temporary); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(DownloadWorker), $"Cannot remove a prepared file stage: {ex.Message}");
+                }
+            }
+        }
     }
 
     /// <summary>

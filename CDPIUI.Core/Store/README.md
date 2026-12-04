@@ -246,6 +246,7 @@ For online updates of installed items of type `component` or `addon`, the Store 
 For components, the Store also completes preparation before requesting stop confirmation. First installations and local packs keep their existing workflows.
 The preparation limits are provisional. One update can prepare up to 32 assets, 512 MiB in total, and take up to 60 minutes for transfers and digest checks.
 The files are applied in their existing order after preparation. Install action downloads retain their existing place in the sequence.
+For a prepared non-archive file, the Store writes a temporary sibling and replaces the installed file only after the write succeeds and cancellation is checked. If the update stops before changing the installed files, the Store resumes the component when it had confirmed that the component was running before the stop and the folder was kept. When a single file has already committed, an update without installers, directory cleanup, or install actions completes registration and resumes the previously running component. A cancellation or failure after an earlier asset commits can still leave a multi-asset update partly applied.
 
 ### SHA-256 of a download
 
