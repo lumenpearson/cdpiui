@@ -231,7 +231,7 @@ signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.Ha
 6. For an archive, write a one-use SHA-256 seal beside the exact staged copy that passed catalog verification. Keep the same read handle open from catalog verification until process launch.
 7. Start `msiexec.exe` for the MSI or start `Update.exe --directory-to-zip "<staged file>" --destination-directory "<install>" --language <language>` for the archive. If the launch call returns no process, attempt to remove the staged copy and report the failure. For MSI, request the GUI to close and exit the tray after the launch call returns a process.
 
-[Update/README.md](../Update/README.md) describes `Update.exe`. At startup, the tray attempts to delete the `.staging` folder and logs a warning if cleanup fails. [Issue #87](https://github.com/lumenpearson/cdpiui/issues/87) tracks the remaining consumer-lifetime and cleanup acceptance.
+[Update/README.md](../Update/README.md) describes `Update.exe`. At startup, the tray reclaims protected package folders under `.staging`. It keeps a portable package while its verification seal is pending or the updater holds its archive open. An abandoned pending seal can require manual recovery. [Issue #87](https://github.com/lumenpearson/cdpiui/issues/87) tracks the remaining consumer-lifetime and cleanup acceptance.
 
 `Update.exe` checks that the installation and staged files are protected. It consumes the seal and
 checks its package hash before it opens the update window. It checks the archive limits again and

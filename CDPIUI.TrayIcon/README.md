@@ -30,7 +30,7 @@ The pipe protocol is in [CDPIUI.Shared/Pipe/README.md](../CDPIUI.Shared/Pipe/REA
 
 1. If the arguments contain `--uninstall-cleanup`, it runs `UninstallHelper.Cleanup` and exits.
 2. It gets the mutex `Global\CDPIUI_TrayInstance`. It waits up to 10 seconds. If another tray has the mutex, it exits. An abandoned mutex is accepted.
-3. It deletes the `.staging` directory (`PackageStaging.CleanUp`).
+3. It reclaims unused protected package stages under `.staging` (`PackageStaging.CleanUp`). A portable stage with a pending seal is retained, and an archive held by an installer remains open without delete sharing.
 4. It restores a proxy backup that a previous tray left (`RegeditHelper.RestoreLeftoverSnapshot`).
 5. It deletes the session file `.session\pipe.key` of an earlier start (`PipeSessionWriter`). Then it starts the pipe server. The pipe server makes a random pipe name, creates the pipe, and then writes the name and the new pipe key to `.session\pipe.key` (see [Pipe](../CDPIUI.Shared/Pipe/README.md#session-file)).
 6. If a toast notification started the process, it creates `TrayApplicationContext`, handles the toast and does not do steps 7–11.
@@ -195,7 +195,7 @@ The tray starts components (`ConPTYHelper`), the `--help` capture and GoodCheck 
 5. The tray saves the approved fingerprints in `<installation folder>\.trust\approved.txt`, one line per entry: the fingerprint, a tab and the path of the program or the folder, or `code:` and the hash of approved Lua code. Only administrators can change this folder.
 6. The tray keeps the handles until the process has exited. On a stop it ends the process and waits for it before it releases them. The process loads its DLLs after it starts and can load more later, so the files must stay locked for the whole run. An update of the item stops the component first, so the handles do not block it.
 
-GoodCheck starts the components itself: the program from the `ZapretFolder`, `GoodbyeDPIFolder` and `ByeDPIFolder` folders of its `config.ini`, with each line of the strategy list (`-s`) as the arguments. In an MSI installation `ExecutableTrust.AcquireGoodCheckChildrenAsync` locks `config.ini` and the strategy list, checks each component folder like a program (every value of these keys, in any section), and checks each strategy like the arguments of a component, without a folder for relative paths.
+GoodCheck starts the components itself: the program from the `ZapretFolder`, `GoodbyeDPIFolder` and `ByeDPIFolder` folders of its `config.ini`, with each line of the strategy list (`-s`) as the arguments. In each supported installation layout, `ExecutableTrust.AcquireGoodCheckChildrenAsync` holds `config.ini` and the strategy list open. It applies the component role check to each configured child program before accepting its folder. It checks each strategy like the arguments of a component, without a folder for relative paths.
 
 `ExecutableLease` (the locks, the fingerprint and the write targets) and `ExecutableApprovals` (the approval file and the Store item folder) are in `CDPIUI.Shared/Security`, so `CDPIUI.Tests` can test them. `ExecutableTrust` in the tray decides and asks the user.
 

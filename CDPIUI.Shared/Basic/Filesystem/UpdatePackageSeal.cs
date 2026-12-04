@@ -26,6 +26,19 @@ static class UpdatePackageSeal
 
     public static string GetPath(string packagePath) => Path.GetFullPath(packagePath) + SealSuffix;
 
+    public static bool HasPendingHandoff(string stagingDirectory)
+    {
+        foreach (string path in Directory.EnumerateFiles(stagingDirectory))
+        {
+            if (path.EndsWith(SealSuffix, StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(path.Substring(0, path.Length - SealSuffix.Length)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void Create(string packagePath, Stream archive)
     {
         byte[] digest = Encoding.ASCII.GetBytes(ComputeHash(archive));

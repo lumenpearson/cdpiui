@@ -172,7 +172,14 @@ public static class ExecutableTrust
     /// the component folders like a program it starts, and checks every strategy like the
     /// arguments of a component. Returns the leases to keep until GoodCheck exits, or null.
     /// </summary>
-    public static async Task<List<ExecutableLease>?> AcquireGoodCheckChildrenAsync(ExecutableLease goodCheckLease, string goodCheckExecutable, string arguments)
+    public static Task<List<ExecutableLease>?> AcquireGoodCheckChildrenAsync(
+        ExecutableLease goodCheckLease, string goodCheckExecutable, string arguments) =>
+        AcquireGoodCheckChildrenAsync(goodCheckLease, goodCheckExecutable, arguments,
+            Utils.GetDataDirectory(), AcquireFolderAsync);
+
+    internal static async Task<List<ExecutableLease>?> AcquireGoodCheckChildrenAsync(
+        ExecutableLease goodCheckLease, string goodCheckExecutable, string arguments,
+        string applicationDirectory, Func<string, string, Task<ExecutableLease?>> acquireFolder)
     {
         const string operation = "GoodCheck component start";
         string goodCheckDirectory = Path.GetDirectoryName(Path.GetFullPath(goodCheckExecutable))!;
@@ -188,9 +195,14 @@ public static class ExecutableTrust
             List<(string Key, string Value)> entries = ParseIniEntries(config);
             foreach (var (section, folderKey, executableKey) in GoodCheckComponents)
             {
-                foreach (var (_, executableName) in entries.Where(entry => entry.Key.Equals(executableKey, StringComparison.OrdinalIgnoreCase)))
+                string[] executableNames = entries
+                    .Where(entry => entry.Key.Equals(executableKey, StringComparison.OrdinalIgnoreCase))
+                    .Select(entry => Unquote(entry.Value))
+                    .Where(name => name.Length > 0)
+                    .ToArray();
+                foreach (string executableName in executableNames)
                 {
-                    if (Unquote(executableName).IndexOfAny(['\\', '/', ':']) >= 0)
+                    if (executableName.IndexOfAny(['\\', '/', ':']) >= 0)
                         return RejectAll(leases, $"the program name of {section} in config.ini is a path: {executableName}");
                 }
                 foreach (var (_, value) in entries.Where(entry => entry.Key.Equals(folderKey, StringComparison.OrdinalIgnoreCase)))
@@ -202,7 +214,19 @@ public static class ExecutableTrust
                         return RejectAll(leases, $"the folder of {section} in config.ini is not a full path: {folder}");
                     if (!Directory.Exists(folder))
                         continue;
-                    ExecutableLease? componentLease = await AcquireFolderAsync(folder, operation);
+
+                    foreach (string executableName in executableNames)
+                    {
+                        string programName = executableName.TrimEnd(' ', '.');
+                        // Windows can append .exe when a process start names a program without an extension.
+                        if (!Path.HasExtension(programName))
+                            programName += ".exe";
+                        string childPath = Path.Combine(folder, programName);
+                        if (!IsGenericComponentExecutableAllowed(childPath, applicationDirectory))
+                            return RejectAll(leases, $"the program of {section} uses an application maintenance role: {childPath}");
+                    }
+
+                    ExecutableLease? componentLease = await acquireFolder(folder, operation);
                     if (componentLease == null)
                         return RejectAll(leases, $"the folder of {section} in config.ini was rejected: {folder}");
                     leases.Add(componentLease);

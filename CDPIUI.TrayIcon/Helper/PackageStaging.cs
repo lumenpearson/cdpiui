@@ -99,19 +99,41 @@ public static class PackageStaging
     }
 
     /// <summary>
-    /// Removes packages left from earlier runs, for example by an installer that was started without waiting.
+    /// Reclaims stages with no pending portable handoff. An active consumer can hold its archive open.
     /// </summary>
     public static void CleanUp()
     {
+        string root = Root;
+        if (PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
+            CleanUp(root, PrivilegedPathTrust.IsProtectedDirectoryTree);
+    }
+
+    internal static void CleanUp(string root, Func<string, bool> isProtectedTree)
+    {
         try
         {
-            if (PrivilegedPathTrust.IsProtectedDirectoryTree(Root))
-                Directory.Delete(Root, true);
+            foreach (string directory in Directory.EnumerateDirectories(root))
+            {
+                if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out _) || !isProtectedTree(directory))
+                    continue;
+
+                try
+                {
+                    // Before the updater opens the archive, the seal marks the pending handoff.
+                    // It consumes the seal only after opening the archive without delete sharing.
+                    if (!UpdatePackageSeal.HasPendingHandoff(directory))
+                        Directory.Delete(directory, recursive: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                        $"Cannot remove old package stage {directory}: {exception.Message}");
+                }
+            }
         }
-        catch (Exception ex)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // An installer from an earlier run can still use the files; the next start tries again.
-            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot remove old packages: {ex.Message}");
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot list old package stages: {exception.Message}");
         }
     }
 
