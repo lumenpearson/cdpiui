@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.MSI;
+using CDPIUI.Core.Store.Repository;
 using CDPIUI.Core.System;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Exceptions;
@@ -23,7 +24,9 @@ namespace CDPIUI.Core.Store.Network;
 
 internal class DownloadWorker : IDisposable
 {
+    private const long MaxVerifiedArchiveBytes = 64 * 1024 * 1024;
     private readonly RequestWorker _requestWorker;
+    private readonly HttpClient? _verifiedArchiveClient;
     private readonly string _tempDirectory;
     private readonly LoggerBase? _logger;
     private LoggerBase DownloadLogger => _logger ?? Logger.Instance;
@@ -36,18 +39,21 @@ internal class DownloadWorker : IDisposable
     public ErrorModel? LastError { get; private set; }
 
     public DownloadWorker(string operationId, CancellationToken cancellationToken, HttpClient? client = null)
-        : this(operationId, cancellationToken, Directories.DownloadManagerDirectory, new RequestWorker(client), logger: null)
+        : this(operationId, cancellationToken, Directories.DownloadManagerDirectory, new RequestWorker(client),
+            logger: null, verifiedArchiveClient: client)
     {
     }
 
     internal DownloadWorker(
-        string operationId, CancellationToken cancellationToken, string tempDirectory, RequestWorker requestWorker, LoggerBase? logger)
+        string operationId, CancellationToken cancellationToken, string tempDirectory, RequestWorker requestWorker,
+        LoggerBase? logger, HttpClient? verifiedArchiveClient = null)
     {
         OperationId = operationId;
         _cancellationToken = cancellationToken;
         _tempDirectory = tempDirectory;
         _requestWorker = requestWorker;
         _logger = logger;
+        _verifiedArchiveClient = verifiedArchiveClient;
     }
 
     public event Action<Tuple<string, double>>? DownloadSpeedChanged;
@@ -57,6 +63,60 @@ internal class DownloadWorker : IDisposable
     public event Action<Tuple<string, string, string>>? ErrorHappens;
 
     public bool IsRestartNeeded = false;
+
+    /// <summary>Verifies and extracts a single pinned Store v2 archive into an empty, caller-owned stage.</summary>
+    internal async Task<bool> DownloadVerifiedArchiveAsync(
+        StoreV2AssetVerification.AssetPin pin, string stagingDirectory, string? archiveRoot = null)
+    {
+        LastError = null;
+        IsRestartNeeded = false;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        try
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            if (pin.Slot != "primary" || pin.Size is <= 0 or > MaxVerifiedArchiveBytes || !pin.Url.IsAbsoluteUri ||
+                !pin.Url.AbsolutePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Expected one pinned Store v2 ZIP archive up to 64 MiB.");
+            }
+
+            ArchivePaths.EnsureNoReparsePoints(stagingDirectory, stagingDirectory);
+            if (Directory.EnumerateFileSystemEntries(stagingDirectory).Any())
+                throw new InvalidDataException("The Store v2 installation stage must be empty.");
+
+            StageChanged?.Invoke(Tuple.Create(OperationId, "Downloading"));
+            Directory.CreateDirectory(_tempDirectory);
+            using var archive = new FileStream(Path.Combine(_tempDirectory, Path.GetRandomFileName()),
+                FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+            using HttpClient? ownedClient = _verifiedArchiveClient is null ? StoreV2AssetVerification.CreateHttpClient() : null;
+            await StoreV2AssetVerification.DownloadVerifiedAsync(_verifiedArchiveClient ?? ownedClient!, pin,
+                archive, deadline.Token).ConfigureAwait(false);
+            deadline.Token.ThrowIfCancellationRequested();
+
+            archive.Position = 0;
+            StageChanged?.Invoke(Tuple.Create(OperationId, "Extracting"));
+            await ZipService.ExtractVerifiedZipAsync(archive, archiveRoot, stagingDirectory, deadline.Token).ConfigureAwait(false);
+            deadline.Token.ThrowIfCancellationRequested();
+            StageChanged?.Invoke(Tuple.Create(OperationId, "Completed"));
+            return true;
+        }
+        catch (OperationCanceledException) when (_cancellationToken.IsCancellationRequested)
+        {
+            // User cancellation is not a download failure.
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            ReportFailure("ERR_DOWNLOAD_TIMEOUT", "The Store v2 download and extraction exceeded two minutes.");
+        }
+        catch (Exception exception)
+        {
+            ReportFailure(Convertor.GetPrettyErrorCodeWithoutLogging("ERR_NET_DOWNLOAD", exception),
+                exception.Message);
+        }
+        return false;
+    }
 
     public async Task<bool> DownloadAndExtractAsync(
         string url,

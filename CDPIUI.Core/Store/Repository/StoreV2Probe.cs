@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -10,11 +11,16 @@ namespace CDPIUI.Core.Store.Repository;
 public static class StoreV2Probe
 {
     public const string Switch = "--verify-store-v2";
+    public const string StageSwitch = "--stage-store-v2";
     private const int MaxToolOutputLength = 4 * 1024;
+    internal sealed record Receipt(Uri Origin, DateTimeOffset ExpiresUtc);
+
+    public static bool IsCommand(string command) => command is Switch or StageSwitch;
 
     public static async Task<int> RunAsync(string[] args)
     {
-        if (args.Length != 5 || args[0] != Switch ||
+        bool stageArchive = args.Length > 0 && args[0] == StageSwitch;
+        if (args.Length != (stageArchive ? 6 : 5) || !IsCommand(args[0]) ||
             !TryGetOrigin(args[3], out Uri? primary) ||
             !TryGetOrigin(args[4], out Uri? mirror) ||
             primary!.Host.Equals(mirror!.Host, StringComparison.OrdinalIgnoreCase) ||
@@ -40,7 +46,22 @@ public static class StoreV2Probe
                 Path.Combine(profile, "tuf"), stagedCatalog, deadline.Token).ConfigureAwait(false);
             byte[] catalog = await ReadCatalogAsync(stagedCatalog, deadline.Token).ConfigureAwait(false);
             string catalogPin = Convert.ToHexString(SHA256.HashData(catalog)).ToLowerInvariant();
-            Uri source = ReadReceipt(response, primary, mirror, catalogPin);
+            Receipt receipt = ReadReceipt(response, primary, mirror, catalogPin);
+            StoreV2ArchiveInstall.RequireFresh(receipt.ExpiresUtc, TimeProvider.System);
+
+            if (stageArchive)
+            {
+                var selection = StoreV2ArchiveInstall.ReadSelection(catalog, args[5]);
+                string destination = await StoreV2ArchiveInstall.StageAsync(profile, catalogPin, catalog,
+                    selection, receipt.ExpiresUtc, TimeProvider.System, deadline.Token,
+                    StoreV2ArchiveInstall.DownloadAsync).ConfigureAwait(false);
+                promoted = true;
+                WriteReceipt(profile, new { status = "staged", origin = receipt.Origin.AbsoluteUri,
+                    bootstrapSha256 = pin, catalogSha256 = catalogPin, package = selection.Pin.StoreId,
+                    version = selection.Version, assetSha256 = selection.Pin.Sha256, destination,
+                    expiresUtc = receipt.ExpiresUtc, observedUtc = DateTimeOffset.UtcNow });
+                return 0;
+            }
 
             var pins = StoreV2AssetVerification.ReadPins(catalog);
             using HttpClient assetClient = StoreV2AssetVerification.CreateHttpClient();
@@ -54,11 +75,12 @@ public static class StoreV2Probe
             // tracked independently, including authenticated newer metadata from failed attempts.
             deadline.Token.ThrowIfCancellationRequested();
             await File.WriteAllBytesAsync(stagedCatalog, catalog, deadline.Token).ConfigureAwait(false);
+            StoreV2ArchiveInstall.RequireFresh(receipt.ExpiresUtc, TimeProvider.System);
             File.Move(stagedCatalog, Path.Combine(profile, "verified-catalog.json"), overwrite: true);
             promoted = true;
-            WriteReceipt(profile, new { status = "verified", origin = source.AbsoluteUri,
+            WriteReceipt(profile, new { status = "verified", origin = receipt.Origin.AbsoluteUri,
                 bootstrapSha256 = pin, catalogSha256 = catalogPin, assetsVerified = pins.Length,
-                observedUtc = DateTimeOffset.UtcNow });
+                expiresUtc = receipt.ExpiresUtc, observedUtc = DateTimeOffset.UtcNow });
             return 0;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
@@ -121,7 +143,7 @@ public static class StoreV2Probe
         return false;
     }
 
-    internal static Uri ReadReceipt(string output, Uri primary, Uri mirror, string expectedHash)
+    internal static Receipt ReadReceipt(string output, Uri primary, Uri mirror, string expectedHash)
     {
         using JsonDocument document = JsonDocument.Parse(output);
         if (document.RootElement.ValueKind != JsonValueKind.Object)
@@ -130,6 +152,7 @@ public static class StoreV2Probe
         }
         string? origin = null;
         string? hash = null;
+        string? expiry = null;
         foreach (JsonProperty property in document.RootElement.EnumerateObject())
         {
             if (property.Value.ValueKind != JsonValueKind.String)
@@ -144,19 +167,22 @@ public static class StoreV2Probe
             {
                 hash = property.Value.GetString();
             }
+            else if (property.NameEquals("expiresUtc") && expiry is null)
+            {
+                expiry = property.Value.GetString();
+            }
             else
             {
                 throw new InvalidDataException("Unexpected field in the Store verification receipt.");
             }
         }
 
-        if (hash == expectedHash && origin == primary.AbsoluteUri)
+        Uri? source = origin == primary.AbsoluteUri ? primary : origin == mirror.AbsoluteUri ? mirror : null;
+        if (source is not null && hash == expectedHash &&
+            DateTimeOffset.TryParseExact(expiry, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out DateTimeOffset expiresUtc))
         {
-            return primary;
-        }
-        if (hash == expectedHash && origin == mirror.AbsoluteUri)
-        {
-            return mirror;
+            return new Receipt(source, expiresUtc);
         }
         throw new InvalidDataException("The Store verification receipt does not match the catalog or source.");
     }
