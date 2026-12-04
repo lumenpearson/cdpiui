@@ -6255,6 +6255,9 @@ https://discord.com/app</value>
   <data name="ConfigImportIssue_IMPORT_FAILED" xml:space="preserve">
     <value>Не удалось импортировать пресет: {0}</value>
   </data>
+  <data name="ConfigImportIssue_INPUT_LIMIT_EXCEEDED" xml:space="preserve">
+    <value>Выбранные файлы превышают лимит предварительного просмотра. Выберите меньше файлов или используйте пресет и связанные файлы меньшего размера.</value>
+  </data>
   <data name="ConfigImportIssue_EXECUTABLE_LAUNCH_NOT_FOUND" xml:space="preserve">
     <value>Командный файл не содержит поддерживаемого запуска исполняемого файла компонента.</value>
   </data>
