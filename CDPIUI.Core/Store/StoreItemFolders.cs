@@ -143,7 +143,7 @@ internal static class StoreItemFolders
         string itemFolder,
         VerifiedArchiveSnapshot verifiedPack)
     {
-        string incoming = $"{itemFolder}.incoming-{Guid.NewGuid():N}";
+        string? incoming = $"{itemFolder}.incoming-{Guid.NewGuid():N}";
         try
         {
             if (itemId == SharedConstants.ApplicationStoreId)
@@ -154,8 +154,27 @@ internal static class StoreItemFolders
                 return OperationResultModel<EmptyResult>
                     .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
 
-            Directory.CreateDirectory(Path.GetDirectoryName(itemFolder)!);
-            ReplaceItemFolder(itemFolder, incoming);
+            // Confirm the candidate before changing the canonical item, then check it again after promotion.
+            using (verifiedPack.HoldMatchingTree(incoming))
+            {
+                // Windows requires closing descendant handles before renaming their parent directory.
+            }
+            string? previous = MoveItemFolderIntoPlace(itemFolder, incoming);
+            incoming = null;
+
+            VerifiedArchiveSource published;
+            try
+            {
+                published = verifiedPack.HoldMatchingTree(itemFolder);
+            }
+            catch
+            {
+                RetainRejectedPublication(itemFolder, previous);
+                throw;
+            }
+
+            using (published)
+                DeletePreviousItemFolder(previous);
         }
         catch (Exception ex)
         {
@@ -164,7 +183,7 @@ internal static class StoreItemFolders
         }
         finally
         {
-            if (Directory.Exists(incoming))
+            if (incoming != null && Directory.Exists(incoming))
             {
                 try
                 {
@@ -181,8 +200,11 @@ internal static class StoreItemFolders
             .SuccessResult();
     }
 
+    private static void ReplaceItemFolder(string itemFolder, string packFilePath) =>
+        DeletePreviousItemFolder(MoveItemFolderIntoPlace(itemFolder, packFilePath));
+
     // The previous version is restored when the new folder cannot be moved in.
-    private static void ReplaceItemFolder(string itemFolder, string packFilePath)
+    private static string? MoveItemFolderIntoPlace(string itemFolder, string packFilePath)
     {
         string? previous = null;
         if (Directory.Exists(itemFolder))
@@ -200,6 +222,12 @@ internal static class StoreItemFolders
                 Directory.Move(previous, itemFolder);
             throw;
         }
+
+        return previous;
+    }
+
+    private static void DeletePreviousItemFolder(string? previous)
+    {
         if (previous != null)
         {
             try
@@ -208,6 +236,24 @@ internal static class StoreItemFolders
             {
                 Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot delete the previous version \"{previous}\": {ex.Message}");
             }
+        }
+    }
+
+    private static void RetainRejectedPublication(string itemFolder, string? previous)
+    {
+        string rejected = $"{itemFolder}.unverified-{Guid.NewGuid():N}";
+        try
+        {
+            // Preserve the rejected tree for diagnosis. Its contents no longer have verified provenance.
+            Directory.Move(itemFolder, rejected);
+            Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Retained an unverified Store item at '{rejected}'.");
+            if (previous != null)
+                Directory.Move(previous, itemFolder);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Logger.Instance.CreateWarningLog(nameof(StoreHelper),
+                $"Cannot restore Store item '{itemFolder}'. Previous folder: '{previous}'. {exception.Message}");
         }
     }
 }

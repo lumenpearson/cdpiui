@@ -2,6 +2,7 @@ using CDPIUI.Core.Store;
 using CDPIUI.Core.Store.Queue;
 using VerifiedArchiveSnapshot = CDPIUI.Core.System.VerifiedArchiveSnapshot;
 using VerifiedArchiveSource = CDPIUI.Core.System.VerifiedArchiveSource;
+using VerifiedArchiveFilePublication = CDPIUI.Core.System.VerifiedArchiveFilePublication;
 
 namespace CDPIUI.Tests.Core.Store;
 
@@ -143,6 +144,9 @@ public sealed class LocalPackItemReaderTests : IDisposable
         using VerifiedArchiveSource source = VerifiedArchiveSource.Open(incoming);
         using VerifiedArchiveSnapshot snapshot = source.Seal(Path.Combine(_directory, "ordinary.snapshot"));
         string itemsDirectory = Path.Combine(_directory, "Items");
+        string installed = Path.Combine(itemsDirectory, "ITEM01");
+        Directory.CreateDirectory(installed);
+        File.WriteAllText(Path.Combine(installed, "previous.txt"), "previous settings");
         var request = new QueueItemModel("ITEM01", "test") { VerifiedPack = snapshot };
 
         var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
@@ -150,7 +154,9 @@ public sealed class LocalPackItemReaderTests : IDisposable
         Assert.True(result.Success);
         Assert.Equal("Ordinary settings", result.Result.Item3.name);
         Assert.Equal("1.0", result.Result.Item1);
-        Assert.Equal("ordinary text", File.ReadAllText(Path.Combine(itemsDirectory, "ITEM01", "settings.txt")));
+        Assert.Equal("ordinary text", File.ReadAllText(Path.Combine(installed, "settings.txt")));
+        Assert.False(File.Exists(Path.Combine(installed, "previous.txt")));
+        Assert.Equal(installed, Assert.Single(Directory.EnumerateDirectories(itemsDirectory)));
     }
 
     [Fact]
@@ -170,6 +176,49 @@ public sealed class LocalPackItemReaderTests : IDisposable
 
         Assert.Equal("verified settings", File.ReadAllText(settings));
         Assert.Equal(settings, Assert.Single(Directory.EnumerateFiles(destination)));
+    }
+
+    [Fact]
+    public void FailedVerifiedFileWriteRetainsThePreviousFile()
+    {
+        string destination = Path.Combine(_directory, "ordinary-output");
+        Directory.CreateDirectory(destination);
+        string settings = Path.Combine(destination, "settings.txt");
+        File.WriteAllText(settings, "previous settings");
+
+        Assert.Throws<IOException>(() => VerifiedArchiveFilePublication.Write(destination, settings, stream =>
+        {
+            stream.Write("ordinary settings"u8);
+            throw new IOException("Fixture output failure.");
+        }));
+
+        Assert.Equal("previous settings", File.ReadAllText(settings));
+        Assert.Equal(settings, Assert.Single(Directory.EnumerateFiles(destination)));
+    }
+
+    [Theory]
+    [InlineData("ordinary settings", true)]
+    [InlineData("separate settings", false)]
+    public void PublishedTreeMustMatchTheSealedBytes(string publishedSettings, bool matches)
+    {
+        string source = Path.Combine(_directory, "ordinary-source");
+        string output = Path.Combine(_directory, "ordinary-output");
+        Directory.CreateDirectory(source);
+        Directory.CreateDirectory(output);
+        File.WriteAllText(Path.Combine(source, "settings.txt"), "ordinary settings");
+        File.WriteAllText(Path.Combine(output, "settings.txt"), publishedSettings);
+        using VerifiedArchiveSource files = VerifiedArchiveSource.Open(source);
+        using VerifiedArchiveSnapshot snapshot = files.Seal(Path.Combine(_directory, "ordinary.snapshot"));
+
+        if (matches)
+        {
+            using var held = snapshot.HoldMatchingTree(output);
+            Assert.NotNull(held);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => snapshot.HoldMatchingTree(output));
+        }
     }
 
     [Fact]

@@ -63,41 +63,30 @@ internal sealed class VerifiedArchiveSnapshot : IDisposable
                 }
 
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                PublishFile(entry, destinationDirectory, destination);
+                VerifiedArchiveFilePublication.Write(destinationDirectory, destination,
+                    output => ArchivePaths.ExtractToStreamBounded(entry, output));
             }
         }
     }
 
-    private static void PublishFile(ZipArchiveEntry entry, string destinationDirectory, string destination)
+    public VerifiedArchiveSource HoldMatchingTree(string directory)
     {
-        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".verified-{Guid.NewGuid():N}.tmp");
-        bool ownsTemporary = false;
-        try
+        lock (_sync)
         {
-            ArchivePaths.EnsureNoReparsePoints(destinationDirectory, temporary);
-            using (var staged = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            FileStream stream = GetStream();
+            stream.Position = 0;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            ArchivePaths.EnsureWithinLimits(archive.Entries);
+            VerifiedArchiveSource files = VerifiedArchiveSource.Open(directory);
+            try
             {
-                ownsTemporary = true;
-                ArchivePaths.ExtractToStreamBounded(entry, staged);
+                files.RequireMatch(archive);
+                return files;
             }
-
-            ArchivePaths.EnsureNoReparsePoints(destinationDirectory, destination);
-            File.Move(temporary, destination, overwrite: true);
-            ownsTemporary = false;
-        }
-        finally
-        {
-            if (ownsTemporary)
+            catch
             {
-                try
-                {
-                    File.Delete(temporary);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
-                    Basic.Logger.Instance.CreateWarningLog(nameof(VerifiedArchiveSnapshot),
-                        $"Cannot remove a temporary verified archive member: {exception.Message}");
-                }
+                files.Dispose();
+                throw;
             }
         }
     }
@@ -150,6 +139,45 @@ internal sealed class VerifiedArchiveSource : IDisposable
 
     public Task<CatalogCheckResult> VerifyCatalogAsync() => CertificateCheck.CheckHeldCatalog(_root, _files);
 
+    internal void RequireMatch(ZipArchive archive)
+    {
+        var archiveDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new Dictionary<string, ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (ZipArchiveEntry entry in archive.Entries)
+        {
+            if (entry.FullName.EndsWith('/'))
+                archiveDirectories.Add(entry.FullName.TrimEnd('/'));
+            else
+                entries.Add(entry.FullName, entry);
+        }
+
+        if (entries.Count != _files.Count || !archiveDirectories.SetEquals(_directories))
+            throw new InvalidDataException("The publication folder does not match the verified archive members.");
+
+        var expectedBytes = new byte[65536];
+        var publishedBytes = new byte[expectedBytes.Length];
+        foreach (var (relativePath, stream) in _files)
+        {
+            if (!entries.TryGetValue(relativePath, out var entry) || entry.Length != stream.Length)
+                throw new InvalidDataException("The publication file does not match the verified archive member.");
+
+            stream.Position = 0;
+            using Stream expected = entry.Open();
+            long remaining = entry.Length;
+            while (remaining > 0)
+            {
+                int count = (int)Math.Min(expectedBytes.Length, remaining);
+                expected.ReadExactly(expectedBytes.AsSpan(0, count));
+                stream.ReadExactly(publishedBytes.AsSpan(0, count));
+                if (!expectedBytes.AsSpan(0, count).SequenceEqual(publishedBytes.AsSpan(0, count)))
+                    throw new InvalidDataException("The publication file does not match the verified archive member.");
+                remaining -= count;
+            }
+        }
+
+        EnsureMembershipUnchanged();
+    }
+
     public VerifiedArchiveSnapshot Seal(string snapshotPath)
     {
         EnsureMembershipUnchanged();
@@ -195,9 +223,6 @@ internal sealed class VerifiedArchiveSource : IDisposable
     private void OpenMembers()
     {
         List<Member> members = EnumerateMembers();
-        if (members.Count(member => !member.IsDirectory) > ArchivePaths.MaxEntries)
-            throw new InvalidDataException($"The archive has more than {ArchivePaths.MaxEntries} extracted files.");
-
         long totalBytes = 0;
         foreach (Member member in members)
         {
@@ -239,20 +264,30 @@ internal sealed class VerifiedArchiveSource : IDisposable
     {
         var options = new EnumerationOptions
         {
-            RecurseSubdirectories = true,
             IgnoreInaccessible = false,
             AttributesToSkip = 0,
         };
         var members = new List<Member>();
-        foreach (string path in Directory.EnumerateFileSystemEntries(_root, "*", options))
+        var directories = new Stack<string>();
+        directories.Push(_root);
+        while (directories.TryPop(out string? directory))
         {
-            FileAttributes attributes = File.GetAttributes(path);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException($"The signed archive contains a link: {path}");
+            if (OperatingSystem.IsWindows())
+                _parents.HoldDirectoryPath(directory);
+            foreach (string path in Directory.EnumerateFileSystemEntries(directory, "*", options))
+            {
+                FileAttributes attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException($"The signed archive contains a link: {path}");
+                if (members.Count >= ArchivePaths.MaxEntries)
+                    throw new InvalidDataException("The signed archive exceeds its member limit.");
 
-            bool isDirectory = (attributes & FileAttributes.Directory) != 0;
-            string relativePath = Path.GetRelativePath(_root, path).Replace('\\', '/');
-            members.Add(new Member(path, relativePath, isDirectory));
+                bool isDirectory = (attributes & FileAttributes.Directory) != 0;
+                if (isDirectory)
+                    directories.Push(path);
+                string relativePath = Path.GetRelativePath(_root, path).Replace('\\', '/');
+                members.Add(new Member(path, relativePath, isDirectory));
+            }
         }
         return members
             .OrderBy(member => member.RelativePath, StringComparer.OrdinalIgnoreCase)

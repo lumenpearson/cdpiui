@@ -314,7 +314,7 @@ The signed ZIP catalog check (`ZipService.VerifyCatalog`, `CatalogVerifier.Verif
 3. Windows PowerShell reads the catalog member list within two minutes. The Store computes Windows catalog hashes from the open member handles and requires the complete signed file set. The root `catalog.cat` is excluded from that comparison.
 
 If one step fails, the extraction folder is deleted and the installation fails. No file reaches the item folder.
-`catalog.cat` is published with the other files. The Store finishes each temporary file before replacing its destination. `ExecutableTrust` uses the catalog later for its separate launch decision.
+`catalog.cat` is published with the other files. On Windows, the Store finishes each temporary file and moves that same open file into place while its parent directories are held. `ExecutableTrust` uses the catalog later for its separate launch decision.
 
 ### Archive limits
 
@@ -360,6 +360,8 @@ The GUI accepts local packs from a file activation (`App.ProcessFiles`) and from
 | `.cdpiconfigpack` and all other extensions | No | No | See below | Ignored |
 
 `LocalItemsInstallerHelper` recognizes `.cdpisignedpack` without regard to case. Installation verifies the selected archive again and queues the sealed snapshot. The final pack reader parses `init.json` and publishes files from that same snapshot. The queued operation releases the snapshot on completion or removal.
+
+For a signed local pack, the Store checks the replacement tree against the snapshot before promotion. It opens and checks the published files again before discarding the previous item or carrying on with registration. If the second check fails, the Store reports failure, retains the rejected tree, and tries to restore the previous item. The log gives the recovery paths if restoration fails.
 
 A pack that is not signed cannot bring files with these extensions (`UnsignedPackSkippedFiles`):
 `.exe`, `.dll`, `.sys`, `.msi`, `.com`, `.scr`, `.cpl`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.vbe`, `.js`, `.jse`, `.wsf`, `.hta`, `.lnk`, `.url`.

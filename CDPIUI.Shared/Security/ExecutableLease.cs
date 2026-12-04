@@ -203,9 +203,15 @@ public sealed class ExecutableLease : IDisposable
     // The caller owns the stream. The lease keeps its path's directories open until disposal.
     public FileStream OpenReadWithHeldParents(string fullPath)
     {
-        string root = Path.GetPathRoot(fullPath)!.TrimEnd('\\');
-        HoldDirectories(Path.GetDirectoryName(fullPath)!, root);
+        HoldDirectoryPath(Path.GetDirectoryName(fullPath)!);
         return NativeMethods.OpenReadOnlyFile(fullPath);
+    }
+
+    /// <summary>Keeps the selected directory and its parents open until the lease is disposed.</summary>
+    public void HoldDirectoryPath(string fullPath)
+    {
+        string root = Path.GetPathRoot(fullPath)!.TrimEnd('\\');
+        HoldDirectories(fullPath, root);
     }
 
     private void HoldDirectories(string parent, string root)
