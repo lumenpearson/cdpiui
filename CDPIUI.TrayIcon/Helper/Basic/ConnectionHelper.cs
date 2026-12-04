@@ -14,7 +14,7 @@ public class PipeServer : PipeServiceBase
     private Task? _listenerTask;
     private Task? _stopTask;
 
-    private bool _isAuthorized = false;
+    private volatile PipeAuthorizationDeadline? _connectionAuthorization;
 
     // New at each start. The GUI finds the pipe only through the session file.
     private string _pipeName = PipeSession.CreatePipeName();
@@ -60,7 +60,6 @@ public class PipeServer : PipeServiceBase
     {
         while (!stopToken.IsCancellationRequested)
         {
-            _isAuthorized = false;
             try
             {
                 var ps = PipeAccessPolicy.CreatePipeSecurity();
@@ -114,25 +113,11 @@ public class PipeServer : PipeServiceBase
                 }
 
                 Logger?.CreateDebugLog(nameof(PipeServer), $"Client connected on thread[{threadId}].");
-                // The pipe takes one client at a time: a client that never authorizes would
-                // keep the real GUI out.
                 var connectedStream = (NamedPipeServerStream)PipeStream;
-                _ = Task.Run(async () =>
-                {
-                    await Task.Delay(AuthorizationTimeout);
-                    if (!_isAuthorized && ReferenceEquals(PipeStream, connectedStream) && connectedStream.IsConnected)
-                    {
-                        Logger?.CreateWarningLog(nameof(PipeServer), "The client did not authorize in time; disconnecting.");
-                        try
-                        { connectedStream.Disconnect(); }
-                        catch (Exception ex)
-                        {
-                            // The client can leave at the same time; the pipe is then already closed.
-                            Logger?.CreateDebugLog(nameof(PipeServer), $"Cannot disconnect the client: {ex.Message}");
-                        }
-                    }
-                });
-                await HandleConnectionAsync();
+                var authorization = new PipeAuthorizationDeadline();
+                _connectionAuthorization = authorization;
+                await authorization.RunAsync(HandleConnectionAsync, () => DisconnectExpiredClient(connectedStream),
+                    AuthorizationTimeout, TimeProvider.System);
             }
             catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
             {
@@ -148,6 +133,7 @@ public class PipeServer : PipeServiceBase
             }
             finally
             {
+                _connectionAuthorization = null;
                 PipeStream? finishedStream = PipeStream;
                 PipeStream = null;
                 StreamString = null;
@@ -165,11 +151,26 @@ public class PipeServer : PipeServiceBase
 
     private static readonly TimeSpan AuthorizationTimeout = TimeSpan.FromSeconds(15);
 
+    private void DisconnectExpiredClient(NamedPipeServerStream connection)
+    {
+        if (!connection.IsConnected)
+            return;
+
+        Logger?.CreateWarningLog(nameof(PipeServer), "The client did not authorize in time; disconnecting.");
+        try
+        { connection.Disconnect(); }
+        catch (Exception ex)
+        {
+            // The client can leave at the same time; the pipe is then already closed.
+            Logger?.CreateDebugLog(nameof(PipeServer), $"Cannot disconnect the client: {ex.Message}");
+        }
+    }
+
     // Before authorization only service messages (connection, authorization result) go out:
     // component output and paths are for the authorized GUI only.
     protected override bool CanSend(string message)
     {
-        if (_isAuthorized)
+        if (_connectionAuthorization?.IsAuthorized == true)
             return true;
         try
         {
@@ -188,6 +189,7 @@ public class PipeServer : PipeServiceBase
 
     protected override async Task RunMessageActions(IPipeMessage message)
     {
+        PipeAuthorizationDeadline? authorization = _connectionAuthorization;
         if (message is ServiceMessageModel messageModel)
         {
             if (messageModel.MessageType == ServiceMessageIds.RequestAuth)
@@ -197,13 +199,14 @@ public class PipeServer : PipeServiceBase
                 if (!string.IsNullOrEmpty(key) &&
                     messageModel.MessageData != null && SecretEquals(messageModel.MessageData["GUID"], key))
                 {
-                    _isAuthorized = true;
+                    if (authorization?.TryAuthorize() != true)
+                        return;
+
                     _ = SendMessageAsync(ServiceMessageModel.AuthSuccessful().ToString());
                 }
                 else
                 {
-                    // A client with a wrong GUID could retry until the authorization timeout.
-                    _isAuthorized = false;
+                    authorization?.RevokeAuthorization();
                     await SendMessageAsync(ServiceMessageModel.AuthFailure().ToString());
                     Logger?.CreateWarningLog(nameof(PipeServer), "Authorization failed; disconnecting the client.");
                     try
@@ -218,7 +221,7 @@ public class PipeServer : PipeServiceBase
             }
         }
 
-        if (!_isAuthorized)
+        if (authorization?.IsAuthorized != true)
         {
             Logger?.CreateWarningLog(nameof(PipeServer), "Authorization failed.");
             return;
@@ -228,7 +231,7 @@ public class PipeServer : PipeServiceBase
             PipeStream is PipeStream connection)
         {
             await CommandsHandler.ConfirmStopForFileChangeAsync(request,
-                () => ReferenceEquals(PipeStream, connection) && _isAuthorized && connection.IsConnected,
+                () => ReferenceEquals(PipeStream, connection) && authorization.IsAuthorized && connection.IsConnected,
                 response => SendMessageOnConnectionAsync(response.ToString(), connection));
             return;
         }
