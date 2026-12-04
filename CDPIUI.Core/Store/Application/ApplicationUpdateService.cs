@@ -1,11 +1,11 @@
 using System.IO.Compression;
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.Data;
-using CDPIUI.Core.JSON;
 using CDPIUI.Core.Security;
 using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.System;
 using CDPIUI.Shared;
+using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Exceptions;
 using CDPIUI.Shared.Exceptions.Catalog;
 using CDPIUI.Shared.Models;
@@ -31,24 +31,22 @@ internal class ApplicationUpdateService
         {
             await UnpackPatch(filePath, patchDirectory);
 
-            var requirementsResult = LoadPatchRequirements(patchDirectory);
-            if (!requirementsResult.Success)
-                return OperationResultModel<EmptyResult>.FailureResult(requirementsResult.Error);
-            PatchRequirementsModel requirements = requirementsResult.Result!;
-
-            Version currentVersion = new(ApplicationInfo.Version);
-            Version patchVersion = new(requirements.version!);
-
-            var versionResult = ValidatePatchVersion(currentVersion, patchVersion);
-            if (!versionResult.Success)
-                return versionResult;
-
             var catalogResult = await ValidateMainCatalog(patchDirectory);
             if (!catalogResult.Success)
                 return catalogResult;
 
+            var manifestResult = LoadPatchManifest(Path.Combine(patchDirectory, "CDPIUI"));
+            if (!manifestResult.Success)
+                return OperationResultModel<EmptyResult>.FailureResult(manifestResult.Error);
+            UpdatePackageManifest manifest = manifestResult.Result!;
+
+            Version currentVersion = new(ApplicationInfo.Version);
+            var versionResult = ValidatePatchVersion(currentVersion, manifest.Version);
+            if (!versionResult.Success)
+                return versionResult;
+
             var patchesResult = await DownloadRequiredPatches(
-                requirements,
+                manifest,
                 currentVersion,
                 patchDirectory,
                 downloadWorker);
@@ -87,20 +85,16 @@ internal class ApplicationUpdateService
     private async Task UnpackPatch(string archivePath, string patchDirectory) =>
         await ZipService.ExtractZip(archivePath, "/", patchDirectory);
 
-    private OperationResultModel<PatchRequirementsModel> LoadPatchRequirements(string patchDirectory)
+    private OperationResultModel<UpdatePackageManifest> LoadPatchManifest(string layerDirectory)
     {
         try
         {
-            string requirementsFile = Path.Combine(patchDirectory, "requirements.json");
-            PatchRequirementsModel? requirements = JSONConvertor.LoadJson<PatchRequirementsModel>(requirementsFile);
-            // An empty file or "null" gives no model.
-            if (requirements == null || string.IsNullOrEmpty(requirements.version))
-                throw new UnknownFileFormatException();
-            return OperationResultModel<PatchRequirementsModel>.SuccessResult(requirements);
+            return OperationResultModel<UpdatePackageManifest>.SuccessResult(
+                UpdatePackageManifest.Load(layerDirectory));
         }
         catch (Exception ex)
         {
-            return OperationResultModel<PatchRequirementsModel>.FailureResult(HandleException(ex));
+            return OperationResultModel<UpdatePackageManifest>.FailureResult(HandleException(ex));
         }
     }
 
@@ -116,8 +110,6 @@ internal class ApplicationUpdateService
     {
         try
         {
-            string mainCatalogPath = Path.Combine(patchDirectory, "CDPIUI", "catalog.cat");
-
             await ValidateCatalog(Path.Combine(patchDirectory, "CDPIUI"));
 
             return OperationResultModel<EmptyResult>.SuccessResult();
@@ -129,7 +121,7 @@ internal class ApplicationUpdateService
     }
 
     private async Task<OperationResultModel<List<string>>> DownloadRequiredPatches(
-        PatchRequirementsModel requirements,
+        UpdatePackageManifest manifest,
         Version currentVersion,
         string patchDirectory,
         DownloadWorker? downloadWorker)
@@ -138,20 +130,21 @@ internal class ApplicationUpdateService
             return OperationResultModel<List<string>>
                 .FailureResult(HandleException(PrettyErrorCode.SERVER_UNREACHABLE));
 
-        // The version of a required patch comes from its own requirements.json, not from the
-        // shape of its URL (GitLab links were skipped), and the layers are applied by version,
-        // oldest first, whatever the order of patch_urls. Every folder has its own index: a
-        // name from the current second was shared by patches downloaded in the same second.
-        var patches = new List<(Version Version, string Layer)>();
+        // Validate every signed URL before the first download. The manifest already orders and
+        // identifies the dependency catalogs, so no downloaded metadata can reorder the layers.
+        PreflightDependencyUrls(manifest.Dependencies.Select(dependency => dependency.Url));
+        IReadOnlyList<UpdatePackageDependency> dependencies =
+            manifest.GetRequiredDependencies(currentVersion);
+        var patches = new List<string>();
         try
         {
             int index = 0;
-            foreach (string requirement in PreflightDependencyUrls(requirements.patch_urls))
+            foreach (UpdatePackageDependency dependency in dependencies)
             {
                 string downloadDir = Path.Combine(patchDirectory, "required", (index++).ToString());
 
                 bool ok = await downloadWorker.DownloadAndExtractAsync(
-                    requirement,
+                    dependency.Url,
                     downloadDir,
                     extractArchive: true,
                     extractSkipFiletypes: [],
@@ -162,21 +155,18 @@ internal class ApplicationUpdateService
                 if (!ok)
                     return OperationResultModel<List<string>>.UnSuccessResult();
 
-                var requiredResult = LoadPatchRequirements(downloadDir);
-                if (!requiredResult.Success || !Version.TryParse(requiredResult.Result!.version, out Version? requiredVersion))
-                    throw new UnknownFileFormatException();
-
-                Logger.Instance.CreateInfoLog(nameof(ApplicationUpdateService), $"Required patch {requiredVersion}");
-                if (currentVersion >= requiredVersion)
-                    continue;
-                // The main patch is always the last layer; a required patch that is not older
-                // than it would be applied first and then partly overwritten.
-                if (Version.TryParse(requirements.version, out Version? mainVersion) && requiredVersion >= mainVersion)
-                    continue;
-
                 string layer = Path.Combine(downloadDir, "CDPIUI");
+                UpdatePackageManifest.VerifyCatalogIdentity(layer, dependency);
                 await ValidateCatalog(layer);
-                patches.Add((requiredVersion, layer));
+
+                UpdatePackageManifest requiredManifest = UpdatePackageManifest.Load(layer);
+                if (requiredManifest.Version != dependency.Version)
+                    throw new InvalidDataException(
+                        "A required patch version does not match the signed main manifest.");
+
+                Logger.Instance.CreateInfoLog(
+                    nameof(ApplicationUpdateService), $"Required patch {dependency.Version}");
+                patches.Add(layer);
             }
         }
         catch (Exception ex)
@@ -184,8 +174,7 @@ internal class ApplicationUpdateService
             return OperationResultModel<List<string>>.FailureResult(HandleException(ex));
         }
 
-        return OperationResultModel<List<string>>.SuccessResult(
-            patches.OrderBy(patch => patch.Version).Select(patch => patch.Layer).ToList());
+        return OperationResultModel<List<string>>.SuccessResult(patches);
     }
 
     internal static List<string> PreflightDependencyUrls(IEnumerable<string?>? urls)
@@ -215,9 +204,9 @@ internal class ApplicationUpdateService
     }
 
     /// <summary>
-    /// Packs the required patches, oldest first, and the main patch as separate layers
-    /// (layers/0/, layers/1/, ...). Each layer keeps its own signed catalog, so the elevated
-    /// tray can check every signature again before Update.exe applies the layers in order.
+    /// Packs the required patches in signed manifest order, then the main patch, as separate
+    /// layers (layers/0/, layers/1/, ...). Each layer keeps its signed manifest and catalog, so
+    /// the elevated tray can authenticate the complete composition before Update.exe applies it.
     /// </summary>
     private void FinalizePatch(List<string> patches, string patchDirectory, string appItemDirectory)
     {

@@ -85,7 +85,7 @@ public class UpdateInstallHelperTests : IDisposable
             ("layers/10/CDPIUI.exe", "c"),
             ("layers/2/CDPIUI.exe", "b"),
             ("layers/0/CDPIUI.exe", "a"),
-            ("requirements.json", "{}"));
+            ("ignored.json", "{}"));
 
         using var zip = ZipFile.OpenRead(_archive);
         Assert.Equal(new[] { "layers/0/", "layers/2/", "layers/10/" }, InstallHelper.GetLayerPrefixes(zip));
@@ -110,7 +110,7 @@ public class UpdateInstallHelperTests : IDisposable
     [Fact]
     public void PublishedPatchWithoutLayersUsesTheApplicationFolder()
     {
-        WriteArchive(("CDPIUI/CDPIUI.exe", "a"), ("requirements.json", "{}"));
+        WriteArchive(("CDPIUI/CDPIUI.exe", "a"), ("ignored.json", "{}"));
 
         using var zip = ZipFile.OpenRead(_archive);
         Assert.Equal(new[] { "CDPIUI/" }, InstallHelper.GetLayerPrefixes(zip));
@@ -134,17 +134,19 @@ public class UpdateInstallHelperTests : IDisposable
     }
 
     [Fact]
-    public async Task CatalogIsNeverStaged()
+    public async Task SignedControlFilesAreNeverStaged()
     {
         WriteArchive(
             ("CDPIUI/catalog.cat", "catalog"),
             ("CDPIUI/Sub/catalog.cat", "catalog"),
+            ("CDPIUI/update-manifest.json", "manifest"),
             ("CDPIUI/CDPIUI.exe", "exe"));
 
         List<string> staged = await CreateHelper().StageAsync();
 
         Assert.Equal(new[] { "CDPIUI.exe" }, staged);
         Assert.False(File.Exists(Staged("catalog.cat")));
+        Assert.False(File.Exists(Staged("update-manifest.json")));
     }
 
     [Fact]
@@ -196,7 +198,7 @@ public class UpdateInstallHelperTests : IDisposable
     [Fact]
     public async Task ArchiveWithoutFilesStopsTheUpdate()
     {
-        WriteArchive(("requirements.json", "{}"));
+        WriteArchive(("ignored.json", "{}"));
 
         var helper = CreateHelper();
         Assert.Null(await helper.StageAsync());

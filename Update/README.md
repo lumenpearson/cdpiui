@@ -63,6 +63,7 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
    - The tool reads the archive folders `layers/0/`, `layers/1/`, ... in sequence. The application makes packages with these folders.
    - If the archive has no `layers/` folders, the tool reads the `CDPIUI/` folder. A published patch has this folder.
    - A file in a later layer replaces the same file from an earlier layer.
+   - The tool does not stage `update-manifest.json` or `catalog.cat`; the elevated tray has already authenticated these control files.
    - The tool stops the update if an entry has a rooted path, a `:`, or a path outside the target folder.
    - The tool stops the update if the archive contains no files.
 3. **Apply the files.**

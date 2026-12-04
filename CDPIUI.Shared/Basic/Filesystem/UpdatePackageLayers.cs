@@ -26,6 +26,7 @@ static class UpdatePackageLayers
 {
     public const string LayersPrefix = "layers/";
     public const string UiRootPrefix = "CDPIUI/";
+    public const string ManifestFileName = "update-manifest.json";
 
     /// <summary>
     /// Returns layers/0/, layers/1/, ... of a package made by the application, or CDPIUI/ of a

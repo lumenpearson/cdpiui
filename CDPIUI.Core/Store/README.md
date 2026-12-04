@@ -266,7 +266,7 @@ The extension column gives the extension that the release asset must have and th
 | `WIN32application` | `.exe` | Copied into the item folder | None in the GUI. The tray checks the program when it starts it (see [Elevated start](#elevated-start)). |
 | `msi` | `.msi` | Copied into the item folder. Then the tray installs it with `msiexec.exe /i "<file>" /passive /norestart`. | Authenticode in the tray |
 | `elmsi` | `.exe` | Copied into the item folder. Then the tray starts it with `/install /passive /norestart`. | Authenticode in the tray |
-| `CDPIUIUpdateItem` | `.cdpipatch` | Application item only. Copied as `patch.cdpipatch`. Then `ApplicationUpdateService` prepares the patch. | Catalog signature of each layer, in the GUI and in the tray |
+| `CDPIUIUpdateItem` | `.cdpipatch` | Application item only. Copied as `patch.cdpipatch`. Then `ApplicationUpdateService` prepares the patch. | Each layer catalog plus the signed composition manifest, in the GUI and tray |
 | `UPDmsi` | `.msi` | Application item only. Copied as `patch.msi`. The GUI does not install it. The tray starts it for the application update. | Pinned Authenticode signature in the tray |
 | `lst` | `.lst` | Copied into the item folder | None |
 | `raw` | `.txt` | Copied into the item folder | None |
