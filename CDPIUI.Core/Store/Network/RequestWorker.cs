@@ -13,6 +13,7 @@ internal sealed class RequestWorker : IDisposable
     private readonly Lazy<HttpClient> _directClient;
     private readonly Lazy<HttpClient> _proxyClient;
     private readonly bool? _useStoreProxy;
+    private readonly (string Url, string Key)? _proxyConfiguration;
     private int _disposed;
 
     // A client per request leaves a connection pool and sockets behind every time; the workers
@@ -25,6 +26,12 @@ internal sealed class RequestWorker : IDisposable
         _useStoreProxy = useStoreProxy;
         _directClient = client != null ? new(() => client) : SharedDirectClient;
         _proxyClient = client != null ? new(() => client) : SharedProxyClient;
+    }
+
+    internal RequestWorker(HttpClient client, string proxyUrl, string proxyKey)
+        : this(client ?? throw new ArgumentNullException(nameof(client)), useStoreProxy: true)
+    {
+        _proxyConfiguration = (proxyUrl, proxyKey);
     }
 
     private static HttpClientHandler CreateHandler(bool proxyEnable)
@@ -169,6 +176,27 @@ internal sealed class RequestWorker : IDisposable
         DownloadAsync(url, destinationPath, openDestination: null, progress, token, authenticationScheme,
             useStoreUserAgent, completionOption, cancellationToken);
 
+    internal async Task DownloadComponentAssetAsync(
+        string url,
+        string destinationPath,
+        ResponseBudget budget,
+        Action<long, long, TimeSpan>? progress,
+        CancellationToken cancellationToken,
+        Func<Stream>? openDestination = null)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(budget.Timeout);
+        try
+        {
+            await DownloadAsync(url, destinationPath, openDestination, progress, token: null, "Bearer",
+                useStoreUserAgent: false, HttpCompletionOption.ResponseHeadersRead, deadline.Token, budget.MaxBytes);
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The Store component asset exceeded its download deadline.", ex);
+        }
+    }
+
     // The caller owns the stream returned by the factory.
     internal async Task DownloadRepositoryArchiveAsync(
         string url,
@@ -291,17 +319,18 @@ internal sealed class RequestWorker : IDisposable
         }
     }
 
-    private static HttpRequestMessage CreateRequest(
+    private HttpRequestMessage CreateRequest(
         string url, string? token, string authenticationScheme, bool useStoreUserAgent, bool proxyEnable)
     {
         Uri sourceUri = RequireHttpsSource(url);
+        (string proxyUrl, string proxyKey) = _proxyConfiguration ?? (Secret.ProxyURL, Secret.ProxyKey);
 
-        var request = new HttpRequestMessage(HttpMethod.Get, proxyEnable ? CreateProxyUri(url) : sourceUri);
+        var request = new HttpRequestMessage(HttpMethod.Get, proxyEnable ? CreateProxyUri(url, proxyUrl, proxyKey) : sourceUri);
         try
         {
             if (useStoreUserAgent)
                 request.Headers.UserAgent.Add(new ProductInfoHeaderValue("CDPIUI_Components_Store", ApplicationInfo.Version));
-            AddCredentials(request.Headers, sourceUri, proxyEnable, token, authenticationScheme, Secret.ProxyKey);
+            AddCredentials(request.Headers, sourceUri, proxyEnable, token, authenticationScheme, proxyKey);
 
             return request;
         }
@@ -345,11 +374,11 @@ internal sealed class RequestWorker : IDisposable
         "objects.githubusercontent.com", "gitlab.com",
     };
 
-    private static Uri CreateProxyUri(string url)
+    private static Uri CreateProxyUri(string url, string proxyUrl, string proxyKey)
     {
-        if (string.IsNullOrWhiteSpace(Secret.ProxyKey))
+        if (string.IsNullOrWhiteSpace(proxyKey))
             throw new InvalidOperationException("Secret.ProxyKey is not configured.");
-        if (!Uri.TryCreate(Secret.ProxyURL, UriKind.Absolute, out var proxyUri) ||
+        if (!Uri.TryCreate(proxyUrl, UriKind.Absolute, out var proxyUri) ||
             proxyUri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(proxyUri.UserInfo) ||
             !string.IsNullOrEmpty(proxyUri.Fragment))
             throw new InvalidOperationException("Secret.ProxyURL must be an absolute HTTPS fetch endpoint or server URL.");
