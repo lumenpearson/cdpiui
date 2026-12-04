@@ -70,45 +70,83 @@ internal class ZipService
         bool mergeTextFiles
     )
     {
-        filesToSkip = filesToSkip ?? Enumerable.Empty<string>();
-
         if (!Directory.Exists(extractTo))
             Directory.CreateDirectory(extractTo);
 
-        using (var archive = ZipFile.OpenRead(zipFilePath))
+        using var archive = ZipFile.OpenRead(zipFilePath);
+        await ExtractEntries(archive, zipFolderToUnpack, extractTo, filesToSkip, mergeTextFiles);
+    }
+
+    internal static async Task ExtractVerifiedZipAsync(
+        Stream verifiedArchive, string? zipFolderToUnpack, string extractTo, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var archive = new ZipArchive(verifiedArchive, ZipArchiveMode.Read, leaveOpen: true);
+        await ExtractEntries(archive, zipFolderToUnpack, extractTo, filesToSkip: null, mergeTextFiles: false,
+            createNewFiles: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ExtractEntries(
+        ZipArchive archive, string? zipFolderToUnpack, string extractTo, IEnumerable<string>? filesToSkip,
+        bool mergeTextFiles, bool createNewFiles = false, CancellationToken cancellationToken = default)
+    {
+        filesToSkip ??= Enumerable.Empty<string>();
+        var entries = archive.Entries;
+        ArchivePaths.EnsureWithinLimits(entries);
+
+        var patternSegments = GetPatternSegments(zipFolderToUnpack);
+        foreach (var entry in entries)
         {
-            var entries = archive.Entries;
-            ArchivePaths.EnsureWithinLimits(entries);
+            cancellationToken.ThrowIfCancellationRequested();
+            var relativePath = GetRelativePathOrNull(entry, patternSegments);
+            if (relativePath == null || ShouldSkip(relativePath, filesToSkip))
+                continue;
 
-            var patternSegments = GetPatternSegments(zipFolderToUnpack);
-
-            foreach (var entry in entries)
+            var destinationPath = PrepareDestination(extractTo, relativePath);
+            if (mergeTextFiles
+                && relativePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
+                && File.Exists(destinationPath))
             {
-                var relativePath = GetRelativePathOrNull(entry, patternSegments);
-                if (relativePath == null || ShouldSkip(relativePath, filesToSkip))
-                    continue;
+                await MergeTextFileAsync(entry, extractTo, destinationPath);
+                continue;
+            }
 
-                var destinationPath = PrepareDestination(extractTo, relativePath);
-
-                if (mergeTextFiles
-                    && relativePath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
-                    && File.Exists(destinationPath))
-                {
-                    await MergeTextFileAsync(entry, extractTo, destinationPath);
-                    continue;
-                }
-
-                if (entry.FullName.EndsWith("/"))
-                {
-                    if (!Directory.Exists(destinationPath))
-                        Directory.CreateDirectory(destinationPath);
-                }
-                else
-                {
-                    ArchivePaths.ExtractToFileBounded(entry, destinationPath);
-                }
+            if (entry.FullName.EndsWith("/"))
+            {
+                if (!Directory.Exists(destinationPath))
+                    Directory.CreateDirectory(destinationPath);
+            }
+            else if (createNewFiles)
+            {
+                await ExtractVerifiedEntryAsync(entry, destinationPath, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                ArchivePaths.ExtractToFileBounded(entry, destinationPath);
             }
         }
+    }
+
+    private static async Task ExtractVerifiedEntryAsync(ZipArchiveEntry entry, string destination, CancellationToken cancellationToken)
+    {
+        using Stream source = entry.Open();
+        await using var target = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            64 * 1024, FileOptions.Asynchronous);
+        var buffer = new byte[64 * 1024];
+        long remaining = entry.Length;
+        while (remaining > 0)
+        {
+            int count = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length)), cancellationToken)
+                .ConfigureAwait(false);
+            if (count == 0)
+                throw new InvalidDataException("The Store v2 ZIP entry ended before its declared length.");
+
+            await target.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
+            remaining -= count;
+        }
+
+        if (await source.ReadAsync(buffer.AsMemory(0, 1), cancellationToken).ConfigureAwait(false) != 0)
+            throw new InvalidDataException("The Store v2 ZIP entry exceeded its declared length.");
     }
 
     private static string[] GetPatternSegments(string? zipFolderToUnpack)

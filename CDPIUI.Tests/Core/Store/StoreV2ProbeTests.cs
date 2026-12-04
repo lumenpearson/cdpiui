@@ -7,6 +7,7 @@ public class StoreV2ProbeTests
     private static readonly Uri Primary = new("https://primary.example/store/");
     private static readonly Uri Mirror = new("https://mirror.example/store/");
     private static readonly string Digest = new('a', 64);
+    private const string Expires = "2099-01-01T04:05:06Z";
 
     [Theory]
     [InlineData("http://primary.example/store/")]
@@ -23,12 +24,14 @@ public class StoreV2ProbeTests
     public void ReceiptMatchesOnlyTheTwoConfiguredSourcesAndExpectedDigest()
     {
         string Output(string origin, string hash) =>
-            $$"""{"origin":"{{origin}}","catalogSha256":"{{hash}}"}""";
+            $$"""{"origin":"{{origin}}","catalogSha256":"{{hash}}","expiresUtc":"{{Expires}}"}""";
 
-        Assert.Equal(Primary, StoreV2Probe.ReadReceipt(Output(Primary.AbsoluteUri, Digest),
-            Primary, Mirror, Digest));
+        var primaryReceipt = StoreV2Probe.ReadReceipt(Output(Primary.AbsoluteUri, Digest),
+            Primary, Mirror, Digest);
+        Assert.Equal(Primary, primaryReceipt.Origin);
+        Assert.Equal(new DateTimeOffset(2099, 1, 1, 4, 5, 6, TimeSpan.Zero), primaryReceipt.ExpiresUtc);
         Assert.Equal(Mirror, StoreV2Probe.ReadReceipt(Output(Mirror.AbsoluteUri, Digest),
-            Primary, Mirror, Digest));
+            Primary, Mirror, Digest).Origin);
         Assert.Throws<InvalidDataException>(() =>
             StoreV2Probe.ReadReceipt(Output("https://other.example/store/", Digest), Primary, Mirror, Digest));
         Assert.Throws<InvalidDataException>(() =>
@@ -39,9 +42,30 @@ public class StoreV2ProbeTests
     public void ReceiptRejectsDuplicateFields()
     {
         string output = $$"""
-            {"origin":"{{Primary}}","origin":"{{Mirror}}","catalogSha256":"{{Digest}}"}
+            {"origin":"{{Primary}}","origin":"{{Mirror}}","catalogSha256":"{{Digest}}","expiresUtc":"{{Expires}}"}
             """;
         Assert.Throws<InvalidDataException>(() => StoreV2Probe.ReadReceipt(output, Primary, Mirror, Digest));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("2099-01-01T04:05:06+01:00")]
+    [InlineData("2099-01-01T04:05:06.99Z")]
+    public void ReceiptRequiresAnExplicitUtcExpiry(string expiry)
+    {
+        string output = $$"""
+            {"origin":"{{Primary}}","catalogSha256":"{{Digest}}","expiresUtc":"{{expiry}}"}
+            """;
+        Assert.Throws<InvalidDataException>(() => StoreV2Probe.ReadReceipt(output, Primary, Mirror, Digest));
+    }
+
+    [Fact]
+    public void RecognizesOnlyTheTwoExplicitTestCommands()
+    {
+        Assert.True(StoreV2Probe.IsCommand("--verify-store-v2"));
+        Assert.True(StoreV2Probe.IsCommand("--stage-store-v2"));
+        Assert.False(StoreV2Probe.IsCommand("--stage-store-v2-now"));
+        Assert.False(StoreV2Probe.IsCommand("opened-from-store"));
     }
 
     [Fact]

@@ -38,9 +38,17 @@ type options struct {
 }
 
 type resultReceipt struct {
-	Origin        string `json:"origin"`
-	CatalogSHA256 string `json:"catalogSha256"`
+	Origin        string    `json:"origin"`
+	CatalogSHA256 string    `json:"catalogSha256"`
+	ExpiresUTC    time.Time `json:"expiresUtc"`
 }
+
+type verifiedCatalog struct {
+	data       []byte
+	expiresUTC time.Time
+}
+
+var errCatalogExpired = errors.New("catalog metadata expired before output")
 
 func main() {
 	var opt options
@@ -168,18 +176,21 @@ func run(ctx context.Context, opt options, client *http.Client, stdout io.Writer
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		receipt := resultReceipt{
+			Origin: origin.String(), CatalogSHA256: hashHex(catalog.data), ExpiresUTC: catalog.expiresUTC,
+		}
 		if err := writeFreshOutput(opt.output, catalog); err != nil {
 			return err
 		}
-		return json.NewEncoder(stdout).Encode(resultReceipt{origin.String(), hashHex(catalog)})
+		return json.NewEncoder(stdout).Encode(receipt)
 	}
 	return errors.Join(failures...)
 }
 
-func acquireCatalog(ctx context.Context, client *http.Client, origin *url.URL, store *checkpointStore) ([]byte, error) {
+func acquireCatalog(ctx context.Context, client *http.Client, origin *url.URL, store *checkpointStore) (verifiedCatalog, error) {
 	config, err := config.New(origin.JoinPath("metadata").String(), store.bootstrap)
 	if err != nil {
-		return nil, err
+		return verifiedCatalog{}, err
 	}
 	transport := &boundedFetcher{client: client, origin: origin, observed: make(map[string][]byte)}
 	config.Fetcher = transport
@@ -188,35 +199,49 @@ func acquireCatalog(ctx context.Context, client *http.Client, origin *url.URL, s
 	config.MaxRootRotations = maxRotations + 1
 	up, err := updater.NewContext(ctx, config)
 	if err != nil {
-		return nil, err
+		return verifiedCatalog{}, err
 	}
 	if err := up.RefreshContext(ctx); err != nil {
 		if store.terminal != nil {
-			return nil, err
+			return verifiedCatalog{}, err
 		}
 		// go-tuf can authenticate an intermediate checkpoint before final expiry checks.
 		// Retain those authenticated bytes as the rollback floor across this failed attempt.
 		known := up.GetTrustedMetadataSet()
 		persist := retainIntermediates(context.WithoutCancel(ctx), store, transport, known)
-		return nil, errors.Join(err, persist)
+		return verifiedCatalog{}, errors.Join(err, persist)
 	}
-	if err := store.verifyCatalogLinks(ctx, up.GetTrustedMetadataSet()); err != nil {
-		return nil, err
+	trusted := up.GetTrustedMetadataSet()
+	if err := store.verifyCatalogLinks(ctx, trusted); err != nil {
+		return verifiedCatalog{}, err
 	}
 	target := up.GetTopLevelTargets()[catalogName]
 	if target == nil || target.Length <= 0 || target.Length > maxCatalog || len(target.Hashes["sha256"]) != sha256.Size {
-		return nil, errors.New("catalog requires a bounded top-level target and SHA-256")
+		return verifiedCatalog{}, errors.New("catalog requires a bounded top-level target and SHA-256")
 	}
 	// The updater verifies and returns these bytes. Discard its separate target
 	// cache write so only the caller's fresh output path can receive the catalog.
 	_, data, err := up.DownloadTargetContext(ctx, target, os.DevNull, "")
 	if err != nil {
-		return nil, err
+		return verifiedCatalog{}, err
 	}
 	if err := checkCatalog(data); err != nil {
-		return nil, err
+		return verifiedCatalog{}, err
 	}
-	return data, nil
+	// Round the signed deadline down to the whole-second precision of the receipt.
+	expires := trusted.Root.Signed.Expires
+	for _, candidate := range []time.Time{
+		trusted.Timestamp.Signed.Expires, trusted.Snapshot.Signed.Expires, trusted.Targets[metadata.TARGETS].Signed.Expires,
+	} {
+		if candidate.Before(expires) {
+			expires = candidate
+		}
+	}
+	expires = expires.UTC().Truncate(time.Second)
+	if !expires.After(time.Now()) {
+		return verifiedCatalog{}, errCatalogExpired
+	}
+	return verifiedCatalog{data: data, expiresUTC: expires}, nil
 }
 
 func checkCatalog(data []byte) error {
@@ -277,19 +302,25 @@ func readRegularFile(name string, limit int64) ([]byte, error) {
 	return readBounded(file, limit)
 }
 
-func writeFreshOutput(name string, data []byte) error {
+func writeFreshOutput(name string, catalog verifiedCatalog) error {
 	parent, err := os.OpenRoot(filepath.Dir(name))
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
 	name = filepath.Base(name)
+	if !catalog.expiresUTC.After(time.Now()) {
+		return errCatalogExpired
+	}
 	output, err := parent.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	_, writeErr := output.Write(data)
+	_, writeErr := output.Write(catalog.data)
 	err = errors.Join(writeErr, output.Sync(), output.Close())
+	if err == nil && !catalog.expiresUTC.After(time.Now()) {
+		err = errCatalogExpired
+	}
 	if err != nil {
 		return errors.Join(err, parent.Remove(name))
 	}
