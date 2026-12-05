@@ -42,10 +42,13 @@ public static class ExecutableTrust
 
         string fullPath = Path.GetFullPath(executable);
 
-        // In a portable copy the user can change the tray itself, so the checks would protect
-        // nothing; only the arguments are checked, as before.
+        // A portable copy keeps the role and argument checks. The user can change the tray
+        // itself, so it does not hold files or ask for approval in that mode.
         if (!Utils.IsInstalledByMsi())
         {
+            if (!AllowsComponentExecutable(fullPath, operation))
+                return null;
+
             string? unsafeOption = FileWritingOptions.FindOutsideWrite(arguments, TrustedPaths.AllowedRoots, baseDirectory, followArgumentFiles: true);
             if (unsafeOption == null)
                 return ExecutableLease.CreateEmpty();
@@ -69,6 +72,12 @@ public static class ExecutableTrust
 
         try
         {
+            if (!AllowsComponentExecutable(fullPath, operation))
+            {
+                lease.Dispose();
+                return null;
+            }
+
             string? rejection = CheckArguments(lease, arguments, baseDirectory, out List<CodeReference> code);
             if (rejection != null)
             {
@@ -154,9 +163,14 @@ public static class ExecutableTrust
             List<(string Key, string Value)> entries = ParseIniEntries(config);
             foreach (var (section, folderKey, executableKey) in GoodCheckComponents)
             {
-                foreach (var (_, executableName) in entries.Where(entry => entry.Key.Equals(executableKey, StringComparison.OrdinalIgnoreCase)))
+                string[] executableNames = entries
+                    .Where(entry => entry.Key.Equals(executableKey, StringComparison.OrdinalIgnoreCase))
+                    .Select(entry => Unquote(entry.Value))
+                    .Where(name => name.Length > 0)
+                    .ToArray();
+                foreach (string executableName in executableNames)
                 {
-                    if (Unquote(executableName).IndexOfAny(['\\', '/', ':']) >= 0)
+                    if (executableName.IndexOfAny(['\\', '/', ':']) >= 0)
                         return RejectAll(leases, $"the program name of {section} in config.ini is a path: {executableName}");
                 }
                 foreach (var (_, value) in entries.Where(entry => entry.Key.Equals(folderKey, StringComparison.OrdinalIgnoreCase)))
@@ -168,7 +182,7 @@ public static class ExecutableTrust
                         return RejectAll(leases, $"the folder of {section} in config.ini is not a full path: {folder}");
                     if (!Directory.Exists(folder))
                         continue;
-                    ExecutableLease? componentLease = await AcquireFolderAsync(folder, operation);
+                    ExecutableLease? componentLease = await AcquireFolderAsync(folder, executableNames, operation);
                     if (componentLease == null)
                         return RejectAll(leases, $"the folder of {section} in config.ini was rejected: {folder}");
                     leases.Add(componentLease);
@@ -221,18 +235,19 @@ public static class ExecutableTrust
     /// Locks the code files of a component folder and checks them like a program: the same
     /// fingerprint, catalog check and question, with the folder as the approved path.
     /// </summary>
-    private static async Task<ExecutableLease?> AcquireFolderAsync(string folder, string operation)
+    private static async Task<ExecutableLease?> AcquireFolderAsync(
+        string folder, IReadOnlyList<string> executableNames, string operation)
     {
         string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
         if (!TrustedPaths.IsAllowed(fullFolder + Path.DirectorySeparatorChar, operation))
             return null;
-        if (TrustedPathValidator.IsInside(fullFolder + Path.DirectorySeparatorChar, [Utils.GetDataDirectory()]))
-            return ExecutableLease.CreateEmpty();
+        bool insideInstallation = TrustedPathValidator.IsInside(
+            fullFolder + Path.DirectorySeparatorChar, [Utils.GetDataDirectory()]);
 
         ExecutableLease lease;
         try
         {
-            lease = ExecutableLease.OpenFolder(fullFolder);
+            lease = insideInstallation ? ExecutableLease.CreateEmpty() : ExecutableLease.OpenFolder(fullFolder);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -242,6 +257,18 @@ public static class ExecutableTrust
 
         try
         {
+            foreach (string executableName in executableNames)
+            {
+                if (!AllowsComponentExecutable(Path.Combine(fullFolder, executableName), operation))
+                {
+                    lease.Dispose();
+                    return null;
+                }
+            }
+
+            if (insideInstallation)
+                return lease;
+
             string fingerprint = lease.ComputeFingerprint();
             await StoreLock.WaitAsync();
             try
@@ -341,6 +368,26 @@ public static class ExecutableTrust
     }
 
     private static string Unquote(string value) => value.Trim().Trim('"', '\'').Trim();
+
+    private static bool AllowsComponentExecutable(string path, string operation)
+    {
+        try
+        {
+            if (!ApplicationUpdateLaunchPolicy.IsApplicationUpdater(
+                path, Utils.GetDataDirectory(), ExecutableLease.ReadFileIdentity))
+                return true;
+
+            Logger.Instance.CreateWarningLog(nameof(ExecutableTrust),
+                $"Rejected {operation} for \"{path}\": application updates use the verified update workflow.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Logger.Instance.CreateWarningLog(nameof(ExecutableTrust),
+                $"Cannot determine the executable role for {operation} of \"{path}\": {exception.Message}");
+        }
+
+        return false;
+    }
 
     private static ExecutableLease? Reject(ExecutableLease lease, string operation, string fullPath, string reason)
     {
