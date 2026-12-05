@@ -12,9 +12,20 @@ namespace CDPIUI.TrayIcon.Helper;
 
 public static class AutoStartManager
 {
+    internal enum RepairAction
+    {
+        Preserve,
+        Disable,
+        Migrate,
+    }
+
     internal const string TaskName = "CDPIUI_Autostart";
 
+    private const string TaskAuthor = "CDPI UI Tray Icon";
+    private const string TrayFileName = "CDPIUI_TrayIcon.exe";
     private const string AutorunArgument = "--autorun";
+    private static readonly string LauncherArguments =
+        ElevatedLauncherCommand.GetArguments(ElevatedLauncherCommand.TrayTarget, AutorunArgument);
 
     // The task change at startup runs on a pool thread; a pipe request must not interleave with it.
     private static readonly object SyncRoot = new object();
@@ -35,6 +46,14 @@ public static class AutoStartManager
                 Logger.Instance.CreateErrorLog(nameof(AutoStartManager), $"Autorun error: {launcherPath} does not exist.");
                 return false;
             }
+            string applicationDirectory = Path.GetDirectoryName(executablePath)!;
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                applicationDirectory, launcherPath, executablePath))
+            {
+                Logger.Instance.CreateErrorLog(nameof(AutoStartManager),
+                    "Autorun error: the desktop user can change the elevated application path.");
+                return false;
+            }
 
             lock (SyncRoot)
             using (TaskService taskService = new TaskService())
@@ -47,7 +66,7 @@ public static class AutoStartManager
 
                 TaskDefinition taskDefinition = taskService.NewTask();
                 taskDefinition.RegistrationInfo.Description = LocaleHelper.GetLocaleString("AutorunTaskDescription");
-                taskDefinition.RegistrationInfo.Author = "CDPI UI Tray Icon";
+                taskDefinition.RegistrationInfo.Author = TaskAuthor;
 
                 LogonTrigger trigger = new LogonTrigger
                 {
@@ -55,8 +74,7 @@ public static class AutoStartManager
                 };
                 taskDefinition.Triggers.Add(trigger);
 
-                taskDefinition.Actions.Add(new ExecAction(launcherPath,
-                    ElevatedLauncherCommand.GetArguments(ElevatedLauncherCommand.TrayTarget, AutorunArgument), null));
+                taskDefinition.Actions.Add(new ExecAction(launcherPath, LauncherArguments, applicationDirectory));
 
                 taskDefinition.Principal.RunLevel = TaskRunLevel.Highest;
 
@@ -80,67 +98,102 @@ public static class AutoStartManager
     }
 
     /// <summary>
-    /// Changes a task that an earlier version made to start the tray directly: it then starts
-    /// the tray through the launcher. Other settings of the task do not change.
+    /// Disables unsafe targets left by an earlier release and moves the current protected
+    /// installation's legacy tray action to the launcher.
     /// </summary>
-    public static void MoveTaskToLauncher()
+    public static void RepairRegisteredTask()
     {
         try
         {
-            string? executablePath = Environment.ProcessPath;
-            if (executablePath == null)
+            string? trayPath = Environment.ProcessPath;
+            string? directory = Path.GetDirectoryName(trayPath);
+            if (string.IsNullOrEmpty(trayPath) || string.IsNullOrEmpty(directory))
                 return;
-            string launcherPath = GetLauncherPath(executablePath);
-            if (!File.Exists(launcherPath))
+
+            string launcherPath = GetLauncherPath(trayPath);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, launcherPath, trayPath))
                 return;
 
             lock (SyncRoot)
+            using (TaskService taskService = new TaskService())
+            using (Microsoft.Win32.TaskScheduler.Task? task = taskService.GetTask(TaskName))
             {
-                MoveTaskActions(executablePath, launcherPath);
+                if (task == null || !task.Enabled)
+                    return;
+
+                TaskDefinition definition = task.Definition;
+                ActionCollection actions = definition.Actions;
+                if (actions.Count != 1 || actions[0] is not ExecAction action)
+                    return;
+
+                RepairAction repair = GetRepairAction(definition.RegistrationInfo.Author,
+                    action.Path, action.Arguments, trayPath,
+                    static path => PrivilegedPathTrust.IsProtectedApplicationDirectory(Path.GetDirectoryName(path), path));
+                if (repair == RepairAction.Disable)
+                {
+                    task.Enabled = false;
+                    Logger.Instance.CreateWarningLog(nameof(AutoStartManager),
+                        "Disabled an existing autorun task with an unsafe application path.");
+                    return;
+                }
+
+                if (repair == RepairAction.Migrate)
+                {
+                    action.Path = launcherPath;
+                    action.Arguments = LauncherArguments;
+                    action.WorkingDirectory = directory;
+                    task.RegisterChanges();
+                    Logger.Instance.CreateInfoLog(nameof(AutoStartManager),
+                        "The autorun task now starts the tray through the launcher.");
+                }
             }
         }
         catch (Exception ex)
         {
-            Logger.Instance.CreateErrorLog(nameof(AutoStartManager), $"Cannot change the autorun task: {ex.Message}");
+            Logger.Instance.CreateErrorLog(nameof(AutoStartManager), $"Cannot repair the autorun task: {ex.Message}");
         }
     }
 
-    private static void MoveTaskActions(string executablePath, string launcherPath)
+    internal static RepairAction GetRepairAction(string? author, string? actionPath, string? arguments,
+        string currentTray, Func<string, bool> isProtected)
     {
-        using TaskService taskService = new TaskService();
-        using Microsoft.Win32.TaskScheduler.Task? task = taskService.GetTask(TaskName);
-        if (task == null)
-            return;
+        if (!string.Equals(author, TaskAuthor, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(actionPath))
+            return RepairAction.Preserve;
 
-        bool changed = false;
-        foreach (Microsoft.Win32.TaskScheduler.Action action in task.Definition.Actions)
+        string path = actionPath.Trim().Trim('"');
+        string fileName = Path.GetFileName(path);
+        string? command = arguments?.Trim();
+        bool isDirectTray = string.Equals(fileName, TrayFileName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(command, AutorunArgument, StringComparison.Ordinal);
+        bool isLauncher = string.Equals(fileName, ElevatedLauncherCommand.FileName, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(command, LauncherArguments, StringComparison.Ordinal);
+        if (!isDirectTray && !isLauncher)
+            return RepairAction.Preserve;
+
+        try
         {
-            // Only an action of this tray: a task of a copy in another folder stays as it is.
-            if (action is ExecAction execAction && IsSamePath(execAction.Path, executablePath))
+            if (!Path.IsPathFullyQualified(path))
+                return RepairAction.Disable;
+
+            string target = Path.GetFullPath(path);
+            if (!isProtected(target) ||
+                (isLauncher && !isProtected(Path.Combine(Path.GetDirectoryName(target)!, TrayFileName))))
             {
-                execAction.Path = launcherPath;
-                execAction.Arguments = ElevatedLauncherCommand.GetArguments(
-                    ElevatedLauncherCommand.TrayTarget, execAction.Arguments ?? string.Empty);
-                changed = true;
+                return RepairAction.Disable;
             }
+
+            return isDirectTray && string.Equals(target, currentTray, StringComparison.OrdinalIgnoreCase)
+                ? RepairAction.Migrate : RepairAction.Preserve;
         }
-        if (changed)
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            task.RegisterChanges();
-            Logger.Instance.CreateInfoLog(nameof(AutoStartManager), "The autorun task now starts the tray through the launcher.");
+            return RepairAction.Disable;
         }
     }
 
     private static string GetLauncherPath(string trayPath)
     {
         return ElevatedLauncherCommand.GetPath(Path.GetDirectoryName(trayPath) ?? string.Empty);
-    }
-
-    private static bool IsSamePath(string? taskPath, string path)
-    {
-        if (string.IsNullOrWhiteSpace(taskPath))
-            return false;
-        return string.Equals(Path.GetFullPath(taskPath.Trim().Trim('"')), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool RemoveFromAutorun()

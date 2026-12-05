@@ -37,7 +37,7 @@ public sealed class ExecutableLease : IDisposable
         _files = files;
     }
 
-    /// <summary>A lease that locks nothing, for a portable copy. Dispose it like any other.</summary>
+    /// <summary>A lease that locks nothing because its caller already trusts the protected files.</summary>
     public static ExecutableLease CreateEmpty() => new ExecutableLease(string.Empty, new List<(string, FileStream)>());
 
     /// <summary>The folder whose code files the lease holds: the Store item folder, or the folder of the program.</summary>

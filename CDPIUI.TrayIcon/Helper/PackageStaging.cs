@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CDPIUI.Shared.Basic.Filesystem;
@@ -15,16 +16,69 @@ namespace CDPIUI.TrayIcon.Helper;
 /// </summary>
 public static class PackageStaging
 {
-    // Under the installation directory, which only administrators can change in a per-machine installation.
     private static string Root => Path.Combine(Utils.GetDataDirectory(), ".staging");
 
-    public static string Stage(string sourcePath)
+    public static string Stage(string sourcePath) =>
+        Stage(sourcePath, PrepareStagingRoot(Utils.GetDataDirectory()), restrictInheritance: false);
+
+    internal static string StageApplicationPatch(string sourcePath, string applicationDirectory, string updaterPath) =>
+        Stage(sourcePath, PrepareStagingRoot(applicationDirectory, Environment.ProcessPath, updaterPath),
+            restrictInheritance: true);
+
+    private static string PrepareStagingRoot(string applicationDirectory, params string?[] privilegedFiles)
     {
-        string directory = Path.Combine(Root, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(applicationDirectory, privilegedFiles))
+            throw new UnauthorizedAccessException("The update installation path is not protected.");
+
+        string root = Path.Combine(applicationDirectory, ".staging");
+        // Check an existing root before creating its children. Earlier installs may have
+        // left a writable staging directory in an otherwise protected installation.
+        try
+        {
+            _ = File.GetAttributes(root);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Directory.CreateDirectory(root);
+        }
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
+            throw new UnauthorizedAccessException("The update staging root is not protected.");
+
+        return root;
+    }
+
+    private static string Stage(string sourcePath, string root, bool restrictInheritance)
+    {
+        string directory = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        if (restrictInheritance)
+        {
+            // Install permissions can include inherit-only ACEs. A patch and its extracted
+            // verification tree must never inherit new desktop-user write access from them.
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+            new DirectoryInfo(directory).Create(security);
+        }
+        else
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         string stagedPath = Path.Combine(directory, Path.GetFileName(sourcePath));
-        File.Copy(sourcePath, stagedPath);
-        return stagedPath;
+        try
+        {
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
+                throw new UnauthorizedAccessException("The update staging directory is not protected.");
+
+            File.Copy(sourcePath, stagedPath);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, stagedPath))
+                throw new UnauthorizedAccessException("The staged update package is not protected.");
+            return stagedPath;
+        }
+        catch
+        {
+            Release(stagedPath);
+            throw;
+        }
     }
 
     internal static FileStream OpenForInstallerRead(string stagedPath) =>
@@ -35,7 +89,7 @@ public static class PackageStaging
         try
         {
             string? directory = Path.GetDirectoryName(stagedPath);
-            if (directory != null && Directory.Exists(directory))
+            if (directory != null && PrivilegedPathTrust.IsProtectedDirectoryTree(directory))
                 Directory.Delete(directory, true);
         }
         catch (Exception ex)
@@ -45,34 +99,56 @@ public static class PackageStaging
     }
 
     /// <summary>
-    /// Removes packages left from earlier runs, for example by an installer that was started without waiting.
+    /// Reclaims stages with no pending portable handoff. An active consumer can hold its archive open.
     /// </summary>
     public static void CleanUp()
     {
+        string root = Root;
+        if (PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
+            CleanUp(root, PrivilegedPathTrust.IsProtectedDirectoryTree);
+    }
+
+    internal static void CleanUp(string root, Func<string, bool> isProtectedTree)
+    {
         try
         {
-            if (Directory.Exists(Root))
-                Directory.Delete(Root, true);
+            foreach (string directory in Directory.EnumerateDirectories(root))
+            {
+                if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out _) || !isProtectedTree(directory))
+                    continue;
+
+                try
+                {
+                    // Before the updater opens the archive, the seal marks the pending handoff.
+                    // It consumes the seal only after opening the archive without delete sharing.
+                    if (!UpdatePackageSeal.HasPendingHandoff(directory))
+                        Directory.Delete(directory, recursive: true);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                        $"Cannot remove old package stage {directory}: {exception.Message}");
+                }
+            }
         }
-        catch (Exception ex)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // An installer from an earlier run can still use the files; the next start tries again.
-            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot remove old packages: {ex.Message}");
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot list old package stages: {exception.Message}");
         }
     }
 
     /// <summary>
     /// Checks the signed catalog of every layer of an application update package
     /// </summary>
-    public static async Task<bool> VerifyUpdatePackageAsync(string stagedPackage)
+    internal static async Task<bool> VerifyUpdatePackageAsync(FileStream stagedPackage)
     {
-        string verifyDirectory = Path.Combine(Path.GetDirectoryName(stagedPackage)!, "verify");
+        string verifyDirectory = Path.Combine(Path.GetDirectoryName(stagedPackage.Name)!, "verify");
         try
         {
             // The catalog can only be checked on extracted files, so the archive is limited first:
             // an unverified package must not fill the disk of the installation volume.
             List<string> layerPrefixes;
-            using (ZipArchive archive = ZipFile.OpenRead(stagedPackage))
+            using (var archive = new ZipArchive(stagedPackage, ZipArchiveMode.Read, leaveOpen: true))
             {
                 ArchivePaths.EnsureWithinLimits(archive.Entries);
                 // Update.exe installs exactly these folders (the same rule is compiled into it),
@@ -91,6 +167,13 @@ public static class PackageStaging
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     ArchivePaths.ExtractToFileBounded(entry, destination);
                 }
+            }
+
+            if (!PrivilegedPathTrust.IsProtectedDirectoryTree(verifyDirectory))
+            {
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                    "The desktop user can change the extracted update verification files.");
+                return false;
             }
 
             List<string> layers = layerPrefixes
@@ -125,6 +208,31 @@ public static class PackageStaging
             {
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot delete the verification folder: {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>
+    /// Records the hash of the exact staged package after its catalogs pass verification. The
+    /// updater consumes this protected seal before it accepts the package.
+    /// </summary>
+    internal static bool SealVerifiedUpdatePackage(FileStream stagedPackage)
+    {
+        try
+        {
+            UpdatePackageSeal.Create(stagedPackage.Name, stagedPackage);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                Path.GetDirectoryName(stagedPackage.Name), stagedPackage.Name, UpdatePackageSeal.GetPath(stagedPackage.Name)))
+            {
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                    "The desktop user can change the sealed update package or its staging directory.");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot seal the update package: {ex.Message}");
+            return false;
         }
     }
 

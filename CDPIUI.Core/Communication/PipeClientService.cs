@@ -204,9 +204,20 @@ public class PipeClientService : PipeServiceBase
     {
         try
         {
+            string directory = Data.Directories.CurrentDirectory;
+            string launcherPath = ElevatedLauncherCommand.GetPath(directory);
+            string trayPath = Path.Combine(directory, "CDPIUI_TrayIcon.exe");
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                directory, Environment.ProcessPath, launcherPath, trayPath))
+            {
+                Logger?.CreateErrorLog(nameof(PipeClientService),
+                    "Cannot start the elevated tray because the desktop user can change its application path.");
+                return;
+            }
+
             // The launcher removes the .NET variables of the user profile before it starts the tray.
             var psi = new ProcessStartInfo(
-                ElevatedLauncherCommand.GetPath(Data.Directories.CurrentDirectory),
+                launcherPath,
                 ElevatedLauncherCommand.GetArguments(ElevatedLauncherCommand.TrayTarget, GetTrayStartupArguments()))
             {
                 UseShellExecute = true,

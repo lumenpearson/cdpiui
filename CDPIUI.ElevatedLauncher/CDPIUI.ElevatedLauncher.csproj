@@ -37,6 +37,11 @@
     <FileVersion>1.0.0.0</FileVersion>
     <InformationalVersion>1.0.0.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DefineConstants>$(DefineConstants);ELEVATED_LAUNCHER</DefineConstants>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\CDPIUI.Shared\Security\PrivilegedPathTrust.cs" Link="Security\PrivilegedPathTrust.cs" />
+  </ItemGroup>
 
 </Project>
