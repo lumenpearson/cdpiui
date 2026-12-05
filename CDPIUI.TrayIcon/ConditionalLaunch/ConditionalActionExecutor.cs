@@ -91,7 +91,7 @@ internal static class ConditionalActionExecutor
                 return ConditionalActionResult.Ok();
 
             case ConditionalActionType.StopNetworkService:
-                await TasksHelper.Instance.StopService();
+                await TasksHelper.Instance.StopNetworkService();
                 return ConditionalActionResult.Ok();
 
             case ConditionalActionType.RunCompatibilityCheck:

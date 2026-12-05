@@ -20,6 +20,8 @@ Select an action. Then complete the fields that show. The application hides the 
 
 The actions run from top to bottom. To change their sequence, use the arrow buttons.
 
+[Stop network service] stops the components that use WinDivert and stops the WinDivert service. The service stays registered.
+
 Example:
 
 1. Add a [Hot key] trigger.
