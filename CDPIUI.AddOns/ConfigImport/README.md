@@ -272,6 +272,12 @@ An unknown `%VARIABLE%` in the startup string or in the values goes to `commaVar
 
 The general analyzer does not make conditional `jparams`. The `jparams` and `variables` of such a config are empty.
 
+## Preview input limits
+
+The wizard uses one budget for the BAT, CMD, TXT and JSON files in a selection and the text or script files that they include. A file can use up to 1 MiB. The selection can use up to 8 MiB, 128 input file reads and 4,194,304 UTF-16 code units. Target detection and parsing reuse the same validated text for each source.
+
+If a limit is exceeded, the wizard returns to file selection. Select fewer files or choose a smaller configuration and related files. ConfigShare archives use their own limits.
+
 ## Zapret import
 
 `ZapretConfigImportService` does the static import for `winws` and `winws2`. In the code, the generations are `Winws1` and `Winws2`.

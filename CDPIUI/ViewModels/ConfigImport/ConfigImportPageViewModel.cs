@@ -28,7 +28,6 @@ public sealed partial class ConfigImportPageViewModel : ObservableObject
     private readonly IConfigImportPageView _view;
     private readonly DispatcherQueue _dispatcherQueue;
     private readonly ConfigImportService _importService = new();
-    private readonly ConfigImportFileAnalyzer _fileAnalyzer;
     private readonly ConfigImportInstaller _installer = new();
     private readonly ConfigImportAutoCorrector _autoCorrector = new();
     private readonly ILocalizer _localizer = Localizer.Get();
@@ -56,7 +55,6 @@ public sealed partial class ConfigImportPageViewModel : ObservableObject
     {
         _view = view;
         _dispatcherQueue = dispatcherQueue;
-        _fileAnalyzer = new ConfigImportFileAnalyzer(_importService);
         // The texts the button and the loading panel show before the first change. The button
         // has no localization uid: the uid would reset the text of the later steps.
         _nextButtonText = _localizer.GetLocalizedString("ConfigImportNextButton");

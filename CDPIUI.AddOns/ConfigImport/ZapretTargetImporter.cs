@@ -12,7 +12,8 @@ internal static class ZapretTargetImporter
     public static ConfigImportResult Import(
         string filePath,
         ConfigImportTarget target,
-        string executable)
+        string executable,
+        ConfigImportInputReader input)
     {
         ZapretConfigGeneration expectedGeneration = executable.Equals("winws2", StringComparison.OrdinalIgnoreCase)
             ? ZapretConfigGeneration.Winws2
@@ -26,7 +27,8 @@ internal static class ZapretTargetImporter
                     ? ConfigImportTargets.ResolveVersion(target)
                     : null,
                 DefaultTextConfigGeneration = expectedGeneration,
-            });
+            },
+            input);
 
         var issues = result.Issues.Select(issue => new ConfigImportIssue(
             issue.Severity == ZapretConfigImportIssueSeverity.Error

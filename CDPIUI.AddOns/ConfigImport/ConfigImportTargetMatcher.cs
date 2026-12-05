@@ -12,7 +12,8 @@ internal static partial class ConfigImportTargetMatcher
 {
     public static IReadOnlyList<ConfigImportTarget> FindMatchingTargets(
         string filePath,
-        IEnumerable<ConfigImportTarget> targets)
+        IEnumerable<ConfigImportTarget> targets,
+        ConfigImportInputReader input)
     {
         if (!File.Exists(filePath))
             return [];
@@ -35,12 +36,13 @@ internal static partial class ConfigImportTargetMatcher
         {
             try
             {
-                string? componentId = JSONConvertor.LoadJson<ConfigItem>(filePath)?.target?.FirstOrDefault();
+                string? componentId = JSONConvertor.DeserializeObject<ConfigItem>(input.ReadText(filePath))
+                    ?.target?.FirstOrDefault();
                 return availableTargets
                     .Where(target => string.Equals(target.ComponentId, componentId, StringComparison.OrdinalIgnoreCase))
                     .ToList();
             }
-            catch
+            catch (Exception exception) when (exception is not ConfigImportInputLimitException)
             {
                 return [];
             }
@@ -51,21 +53,21 @@ internal static partial class ConfigImportTargetMatcher
             !extension.Equals(".txt", StringComparison.OrdinalIgnoreCase))
             return [];
 
-        return FindCommandFileTargets(filePath, extension, availableTargets);
+        return FindCommandFileTargets(filePath, extension, availableTargets, input);
     }
 
     private static IReadOnlyList<ConfigImportTarget> FindCommandFileTargets(
         string filePath,
         string extension,
-        List<ConfigImportTarget> availableTargets)
+        List<ConfigImportTarget> availableTargets,
+        ConfigImportInputReader input)
     {
         string text;
         try
         {
-            // The same encoding detection as the Zapret importer: a .bat in cp866 or cp1251 lost its Cyrillic text.
-            text = CDPIUI.Core.System.BatchFileEncoding.ReadAllText(filePath);
+            text = input.ReadText(filePath);
         }
-        catch
+        catch (Exception exception) when (exception is not ConfigImportInputLimitException)
         {
             return [];
         }

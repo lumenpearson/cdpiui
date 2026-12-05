@@ -68,10 +68,10 @@ internal sealed class ZapretCalledScriptInspector(ZapretImportContext context)
         IReadOnlyList<BatchLogicalLine> lines;
         try
         {
-            lines = BatchLogicalLineReader.Read(call.Path);
+            lines = BatchLogicalLineReader.Read(context.Input.ReadText(call.Path));
             context.AddSourceFile(call.Path);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not ConfigImportInputLimitException)
         {
             context.AddWarning("CALLED_SCRIPT_READ_FAILED", exception.Message, call.Path);
             return;
