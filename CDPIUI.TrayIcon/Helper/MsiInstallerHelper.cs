@@ -161,15 +161,27 @@ public class MsiInstallerHelper
         string? stagedPath = null;
         try
         {
-            if (!TrustedPaths.IsAllowed(filePath, "package installation"))
+            string sourcePath = Path.GetFullPath(filePath);
+            if (!TrustedPaths.IsAllowed(sourcePath, "package installation"))
                 throw new UnauthorizedAccessException("The package is outside the application directories.");
 
-            // Installers from the store (driver and runtime packages) are signed by their vendors.
-            // The copy is checked and run, so the user's copy cannot be swapped after the check.
-            stagedPath = PackageStaging.Stage(filePath);
+            StoreInstallerPublisherPolicy? policy = StoreInstallerPublisherPolicy.FindPolicy(sourcePath, TrustedPaths.AllowedRoots);
+            if (policy == null)
+            {
+                RejectPackage(operationId, StoreInstallerVerification.NoPolicy);
+                return;
+            }
+
+            // Check the held copy that the installer process will read.
+            stagedPath = PackageStaging.Stage(sourcePath);
             using FileStream stagedPackage = PackageStaging.OpenForInstallerRead(stagedPath);
-            if (!PackageStaging.HasValidSignature(stagedPath))
-                throw new UnauthorizedAccessException("The package does not have a valid signature.");
+            StoreInstallerVerification verification = policy.Verify(stagedPackage,
+                () => PackageStaging.GetVerifiedInstallerSignerSha256(stagedPackage));
+            if (verification != StoreInstallerVerification.Approved)
+            {
+                RejectPackage(operationId, verification);
+                return;
+            }
 
             _ = PipeHelper
                 .SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.Installing);
@@ -241,5 +253,20 @@ public class MsiInstallerHelper
 
             TryStartNext();
         }
+    }
+
+    private static void RejectPackage(string operationId, StoreInstallerVerification verification)
+    {
+        _ = PipeHelper.SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.ExceptionHappens);
+        Logger.Instance.CreateWarningLog(nameof(MsiInstallerHelper), $"Store installer rejected: {verification}.");
+        string message = verification switch
+        {
+            StoreInstallerVerification.NoPolicy => "StoreInstallerNoPublisherPolicy",
+            StoreInstallerVerification.FileMismatch => "StoreInstallerUnexpectedFile",
+            StoreInstallerVerification.PublisherMismatch => "StoreInstallerUnexpectedPublisher",
+            _ => "StoreInstallerSignatureUnavailable",
+        };
+        NotifyHelper.ShowMessage(LocaleHelper.GetLocaleString("MsiInstallerHelper"),
+            LocaleHelper.GetLocaleString(message), "LOGGER:OPEN_MSI_LOG");
     }
 }

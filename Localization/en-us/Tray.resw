@@ -59,6 +59,18 @@ Click or tap here to open download page</value>
   <data name="MsiInstallerHelperErr" xml:space="preserve">
     <value>Cannot install application package {0}. Error code is: {1}</value>
   </data>
+  <data name="StoreInstallerNoPublisherPolicy" xml:space="preserve">
+    <value>This Store installer has no approved publisher policy. Check for an app or Store update, or report the affected Store item.</value>
+  </data>
+  <data name="StoreInstallerUnexpectedFile" xml:space="preserve">
+    <value>The Store installer file differs from the approved version. Refresh the Store and try again. If the error continues, report the affected Store item.</value>
+  </data>
+  <data name="StoreInstallerSignatureUnavailable" xml:space="preserve">
+    <value>Windows could not verify the Store installer signature. Report the affected Store item and include the installer log.</value>
+  </data>
+  <data name="StoreInstallerUnexpectedPublisher" xml:space="preserve">
+    <value>The Store installer signature does not match the approved publisher certificate. Report the affected Store item and include the installer log.</value>
+  </data>
   <data name="ProxySetupAsk" xml:space="preserve">
     <value>Component {0} requires additional configuration before it can be used.
 Click or tap here to configure it.</value>

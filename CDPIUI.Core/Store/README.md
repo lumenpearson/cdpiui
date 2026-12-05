@@ -412,13 +412,15 @@ All Store items go to `<DataDirectory>\Store\Items\<store_id>`. `DataDirectory` 
 
 `MsiInstallerService` sends the installer path to the tray. `MsiInstallerHelper.ProcessMsi` in the tray does these steps:
 
-1. The path must be in an application folder (`TrustedPaths.IsAllowed`). The allowed folders are the tray folder, `%LOCALAPPDATA%\CDPIUI` of the tray user and `%LOCALAPPDATA%\CDPIUI` of the desktop user.
-2. `PackageStaging.Stage` copies the file to `<tray folder>\.staging\<GUID>\`. The tray checks and runs this copy.
-3. `PackageStaging.HasValidSignature` calls `WinVerifyTrust`. The signature must be valid and chain to a trusted root. The revocation is not checked.
-4. A `.msi` file starts with `msiexec.exe /i "<file>" /passive /norestart`. Other files start with `/install /passive /norestart`.
+1. The path must be under `Store\Items\<store_id>` in an application folder accepted by `TrustedPaths.IsAllowed`. These folders are the tray folder and `%LOCALAPPDATA%\CDPIUI` for the tray user and the desktop user.
+2. The Store ID and the `.msi` or `.exe` extension select a policy compiled into the tray. Direct Store downloads and the `install_msi` action use the same policy.
+3. `PackageStaging.Stage` copies the file to `<tray folder>\.staging\<GUID>\`. The tray holds this copy open for reading through the installer's exit. The SHA-256 of the copy and the SHA-256 of the signer certificate from the successful Windows Authenticode verification must match an approved pair in the policy.
+4. A `.msi` file starts with `msiexec.exe /i "<file>" /passive /norestart`. An `.exe` file starts with `/install /passive /norestart`.
 5. The exit codes `0` and `1638` give `Complete`. `3010` and `1641` give `CompleteRestartRequest`. Other codes give `ExceptionHappens`.
 
 The GUI waits 30 minutes at most for the result.
+
+For publisher rotation, verify the replacement artifact and its signer on Windows and add the reviewed pair to `StoreInstallerPublisherPolicy` alongside the previous pair for the same Store ID and format. Keep the approved pairs in a tray release before changing the catalog to select the replacement. Remove a superseded pair in a later tray release after the supported catalog and recovery routes use an approved replacement. [Initial publisher and artifact evidence](https://github.com/lumenpearson/cdpiui/issues/326#issuecomment-7360608400)
 
 ## Elevated start
 
