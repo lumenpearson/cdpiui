@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using CDPIUI.Shared.Basic.Filesystem;
@@ -18,13 +19,59 @@ public static class PackageStaging
     // Under the installation directory, which only administrators can change in a per-machine installation.
     private static string Root => Path.Combine(Utils.GetDataDirectory(), ".staging");
 
-    public static string Stage(string sourcePath)
+    public static string Stage(string sourcePath) => Stage(sourcePath, Root, requireProtection: false);
+
+    internal static string StageApplicationPatch(string sourcePath, string applicationDirectory, string updaterPath)
     {
-        string directory = Path.Combine(Root, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(applicationDirectory, Environment.ProcessPath, updaterPath))
+            throw new UnauthorizedAccessException("The desktop user can change the application update path.");
+
+        string root = Path.Combine(applicationDirectory, ".staging");
+        try
+        {
+            _ = File.GetAttributes(root);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Directory.CreateDirectory(root);
+        }
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(root))
+            throw new UnauthorizedAccessException("The desktop user can change the update staging root.");
+
+        return Stage(sourcePath, root, requireProtection: true);
+    }
+
+    private static string Stage(string sourcePath, string root, bool requireProtection)
+    {
+        string directory = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        if (requireProtection)
+        {
+            // Install permissions can include inherit-only ACEs. A patch and its extracted
+            // verification tree must never inherit new desktop-user write access from them.
+            var security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+            new DirectoryInfo(directory).Create(security);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
+                throw new UnauthorizedAccessException("The desktop user can change the update staging directory.");
+        }
+        else
+        {
+            Directory.CreateDirectory(directory);
+        }
+
         string stagedPath = Path.Combine(directory, Path.GetFileName(sourcePath));
-        File.Copy(sourcePath, stagedPath);
-        return stagedPath;
+        try
+        {
+            File.Copy(sourcePath, stagedPath);
+            if (requireProtection && !PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, stagedPath))
+                throw new UnauthorizedAccessException("The desktop user can change the staged update package.");
+            return stagedPath;
+        }
+        catch when (requireProtection)
+        {
+            Release(stagedPath);
+            throw;
+        }
     }
 
     internal static FileStream OpenForInstallerRead(string stagedPath) =>
@@ -64,15 +111,15 @@ public static class PackageStaging
     /// <summary>
     /// Checks the signed catalog of every layer of an application update package
     /// </summary>
-    public static async Task<bool> VerifyUpdatePackageAsync(string stagedPackage)
+    internal static async Task<bool> VerifyUpdatePackageAsync(FileStream stagedPackage)
     {
-        string verifyDirectory = Path.Combine(Path.GetDirectoryName(stagedPackage)!, "verify");
+        string verifyDirectory = Path.Combine(Path.GetDirectoryName(stagedPackage.Name)!, "verify");
         try
         {
             // The catalog can only be checked on extracted files, so the archive is limited first:
             // an unverified package must not fill the disk of the installation volume.
             List<string> layerPrefixes;
-            using (ZipArchive archive = ZipFile.OpenRead(stagedPackage))
+            using (var archive = new ZipArchive(stagedPackage, ZipArchiveMode.Read, leaveOpen: true))
             {
                 ArchivePaths.EnsureWithinLimits(archive.Entries);
                 // Update.exe installs exactly these folders (the same rule is compiled into it),
@@ -91,6 +138,13 @@ public static class PackageStaging
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     ArchivePaths.ExtractToFileBounded(entry, destination);
                 }
+            }
+
+            if (!PrivilegedPathTrust.IsProtectedDirectoryTree(verifyDirectory))
+            {
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                    "The desktop user can change the extracted update verification files.");
+                return false;
             }
 
             List<string> layers = layerPrefixes
@@ -125,6 +179,31 @@ public static class PackageStaging
             {
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot delete the verification folder: {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>
+    /// Records the hash of the exact staged package after its catalogs pass verification. The
+    /// updater consumes this protected seal before it accepts the package.
+    /// </summary>
+    internal static bool SealVerifiedUpdatePackage(FileStream stagedPackage)
+    {
+        try
+        {
+            UpdatePackageSeal.Create(stagedPackage.Name, stagedPackage);
+            if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(
+                Path.GetDirectoryName(stagedPackage.Name), stagedPackage.Name, UpdatePackageSeal.GetPath(stagedPackage.Name)))
+            {
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                    "The desktop user can change the sealed update package or its staging directory.");
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot seal the update package: {ex.Message}");
+            return false;
         }
     }
 
