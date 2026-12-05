@@ -71,16 +71,26 @@ public class LocalItemsInstallerHelper
 
         bool isCatalogCheckRequired = string.Equals(Path.GetExtension(itemPackFile), ".cdpisignedpack", StringComparison.OrdinalIgnoreCase);
         List<string> filesToSkip = isCatalogCheckRequired ? [] : UnsignedPackSkippedFiles;
+        VerifiedArchiveSnapshot? verifiedPack = null;
 
         try
         {
-            await ZipService.ExtractZip(itemPackFile, "/", tempDestination, filesToSkip: filesToSkip, isCatalogCheckRequired: isCatalogCheckRequired);
-            string initFilePath = Path.Combine(tempDestination, "init.json");
+            LocalItemInitModel? localItemInitModel;
+            if (isCatalogCheckRequired)
+            {
+                verifiedPack = await ZipService.ExtractVerifiedZip(itemPackFile, "/", tempDestination);
+                localItemInitModel = ReadInitFile(verifiedPack);
+            }
+            else
+            {
+                await ZipService.ExtractZip(itemPackFile, "/", tempDestination, filesToSkip: filesToSkip);
+                string initFilePath = Path.Combine(tempDestination, "init.json");
+                localItemInitModel = File.Exists(initFilePath)
+                    ? JSONConvertor.LoadJson<LocalItemInitModel>(initFilePath)
+                    : null;
+            }
 
             // An empty init.json or "null" is not a pack either.
-            LocalItemInitModel? localItemInitModel = File.Exists(initFilePath)
-                ? JSONConvertor.LoadJson<LocalItemInitModel>(initFilePath)
-                : null;
             if (localItemInitModel == null)
             {
                 TryDeleteDirectory(tempDestination);
@@ -89,6 +99,7 @@ public class LocalItemsInstallerHelper
                 return null;
             }
 
+            verifiedPack?.ExtractTo(tempDestination);
             localItemInitModel.ReadyToUseIcon = LocalPackPreviewIcon.GetBundledImageUri(localItemInitModel.Icon);
             string? iconPath = LocalPackPreviewIcon.GetPackImagePath(tempDestination, localItemInitModel.Icon);
             if (iconPath != null)
@@ -127,6 +138,10 @@ public class LocalItemsInstallerHelper
             (onError ?? ErrorHappens)?.Invoke(error);
             return null;
         }
+        finally
+        {
+            verifiedPack?.Dispose();
+        }
     }
 
     public async Task BeginLocalItemInstalling(string itemPackFile, Action<string>? onError = null, CancellationToken cancellationToken = default)
@@ -136,16 +151,26 @@ public class LocalItemsInstallerHelper
 
         bool isCatalogCheckRequired = string.Equals(Path.GetExtension(itemPackFile), ".cdpisignedpack", StringComparison.OrdinalIgnoreCase);
         List<string> filesToSkip = isCatalogCheckRequired ? [] : UnsignedPackSkippedFiles;
+        VerifiedArchiveSnapshot? verifiedPack = null;
 
         try
         {
-            await ZipService.ExtractZip(itemPackFile, "/", tempDestination, filesToSkip: filesToSkip, isCatalogCheckRequired: isCatalogCheckRequired);
-            string initFilePath = Path.Combine(tempDestination, "init.json");
+            LocalItemInitModel? localItemInitModel;
+            if (isCatalogCheckRequired)
+            {
+                verifiedPack = await ZipService.ExtractVerifiedZip(itemPackFile, "/", tempDestination);
+                localItemInitModel = ReadInitFile(verifiedPack);
+            }
+            else
+            {
+                await ZipService.ExtractZip(itemPackFile, "/", tempDestination, filesToSkip: filesToSkip);
+                string initFilePath = Path.Combine(tempDestination, "init.json");
+                localItemInitModel = File.Exists(initFilePath)
+                    ? JSONConvertor.LoadJson<LocalItemInitModel>(initFilePath)
+                    : null;
+            }
 
             // An empty init.json or "null" is not a pack either.
-            LocalItemInitModel? localItemInitModel = File.Exists(initFilePath)
-                ? JSONConvertor.LoadJson<LocalItemInitModel>(initFilePath)
-                : null;
             if (localItemInitModel == null)
             {
                 TryDeleteDirectory(tempDestination);
@@ -162,7 +187,16 @@ public class LocalItemsInstallerHelper
 
             if (cancellationToken.IsCancellationRequested)
                 return;
-            StoreHelper.Instance.AddItemToQueue(localItemInitModel.StoreId!, packFile: tempDestination, isSignedPack: isCatalogCheckRequired);
+            if (verifiedPack != null)
+            {
+                VerifiedArchiveSnapshot ownedPack = verifiedPack;
+                verifiedPack = null;
+                StoreHelper.Instance.AddVerifiedPackToQueue(localItemInitModel.StoreId!, ownedPack);
+            }
+            else
+            {
+                StoreHelper.Instance.AddItemToQueue(localItemInitModel.StoreId!, packFile: tempDestination);
+            }
             return;
         }
         catch (Exception ex)
@@ -171,7 +205,14 @@ public class LocalItemsInstallerHelper
             (onError ?? ErrorHappens)?.Invoke(error);
             return;
         }
+        finally
+        {
+            verifiedPack?.Dispose();
+        }
     }
+
+    private static LocalItemInitModel? ReadInitFile(VerifiedArchiveSnapshot snapshot) =>
+        JSONConvertor.DeserializeObject<LocalItemInitModel>(snapshot.ReadText("init.json"));
 
     private static void TryDeleteDirectory(string path)
     {

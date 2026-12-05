@@ -43,6 +43,7 @@ public partial class StoreHelper
         }
         finally
         {
+            qi.VerifiedPack?.Dispose();
             _onlineItemsInstallationService.CompleteWork();
             _cancellationTokenSource = null;
             _cancellationToken = null;
@@ -91,13 +92,13 @@ public partial class StoreHelper
             }
 
             ItemInstallingErrorHappens?.Invoke(Tuple.Create(qi.OperationId, errorModel));
-            if (string.IsNullOrEmpty(qi.PackFilePath))
+            if (!qi.HasLocalPack)
                 AddItemToDownloadFailureList(qi.ItemId, qi.OperationId, qi.Version, errorModel.ErrorCode);
 
             try
             {
                 // A rejected local pack never acquired the final folder for failure cleanup.
-                bool canClean = string.IsNullOrEmpty(qi.PackFilePath) || localPackPublished;
+                bool canClean = !qi.HasLocalPack || localPackPublished;
                 if (!wasInstalled && canClean && firstInstall?.CanUseExistingFailureCleanup != false)
                 {
                     if (await TryRemoveItemWhileOwnedAsync(qi.ItemId))
@@ -115,7 +116,7 @@ public partial class StoreHelper
 
     private static StoreFirstInstallStage? CreateFirstInstallStage(QueueItemModel qi, bool wasInstalled)
     {
-        if (wasInstalled || !string.IsNullOrEmpty(qi.PackFilePath) || !StoreItemIds.IsValid(qi.ItemId) ||
+        if (wasInstalled || qi.HasLocalPack || !StoreItemIds.IsValid(qi.ItemId) ||
             qi.ItemId == SharedConstants.ApplicationStoreId || qi.ItemId == SharedConstants.LocalUserItemsId)
             return null;
 
@@ -133,8 +134,7 @@ public partial class StoreHelper
         QueueItemModel qi, StoreFirstInstallStage? firstInstall, Action onLocalPackPublished)
     {
         string id = qi.ItemId;
-        string packFilePath = qi.PackFilePath;
-        bool isLocalPack = !string.IsNullOrEmpty(packFilePath);
+        bool isLocalPack = qi.HasLocalPack;
         NowProcessItemActions?.Invoke(id);
 
         if (!StoreItemIds.IsValid(id))

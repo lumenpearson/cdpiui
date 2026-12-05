@@ -14,12 +14,18 @@ public enum CatalogCheckResult
 
 public class CertificateCheck
 {
-    public static async Task<CatalogCheckResult> CheckCatalog(string catalogFile, string compareDirectory)
+    public static Task<CatalogCheckResult> CheckCatalog(string catalogFile, string compareDirectory) =>
+        CheckAsync(() => CatalogVerifier.VerifyAsync(catalogFile, compareDirectory, Secret.TrustedCertificates));
+
+    internal static Task<CatalogCheckResult> CheckHeldCatalog(
+        string directory, IReadOnlyCollection<(string RelativePath, FileStream Stream)> files) =>
+        CheckAsync(() => CatalogVerifier.VerifyHeldFilesAsync(directory, files, Secret.TrustedCertificates));
+
+    private static async Task<CatalogCheckResult> CheckAsync(Func<Task<CatalogVerification>> verify)
     {
         try
         {
-            CatalogVerification verification = await CatalogVerifier.VerifyAsync(
-                catalogFile, compareDirectory, Secret.TrustedCertificates);
+            CatalogVerification verification = await verify();
 
             return verification switch
             {
