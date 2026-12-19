@@ -110,23 +110,49 @@ public sealed class StoreComponentAssetBudgetTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task InterruptedTransferKeepsInstalledFileAndRemovesOwnedStage(bool callerCancels)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task InterruptedTransferKeepsInstalledFileAndRemovesOwnedStage(bool callerCancels, bool viaProxy)
     {
         using var cancellation = new CancellationTokenSource();
         var bodyWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var budget = callerCancels ? Budget : new RequestWorker.ResponseBudget(4, TimeSpan.FromSeconds(1));
-        using var fixture = new AssetFixture("ab", declaredLength: null, budget, cancellation.Token, bodyWaiting);
+        using var fixture = new AssetFixture("ab", declaredLength: null, budget, cancellation.Token, bodyWaiting, viaProxy);
 
         Task<bool> transfer = fixture.DownloadAsync();
         try
         {
             await bodyWaiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, fixture.Body.BytesRead);
+            Assert.Single(Directory.GetFiles(fixture.StagingDirectory, "store-asset-*.tmp"));
+            Assert.Equal("installed version", File.ReadAllText(fixture.InstalledFile));
+            Assert.False(transfer.IsCompleted);
+            Assert.Equal(HttpMethod.Get, fixture.Handler.Method);
+            Assert.False(fixture.Handler.HasAuthorization);
+            Uri uri = Assert.IsType<Uri>(fixture.Handler.RequestUri);
+            if (viaProxy)
+            {
+                Assert.Equal("https://proxy.example.invalid/v1/fetch", uri.GetLeftPart(UriPartial.Path));
+                Assert.StartsWith("?u=", uri.Query);
+                string encoded = Uri.UnescapeDataString(uri.Query[3..]);
+                string padded = encoded.PadRight((encoded.Length + 3) / 4 * 4, '=');
+                Assert.Equal(SourceUrl, Encoding.UTF8.GetString(Convert.FromBase64String(padded)));
+                Assert.Equal("fixture-proxy-key", fixture.Handler.ProxyKey);
+            }
+            else
+            {
+                Assert.Equal(SourceUrl, uri.AbsoluteUri);
+                Assert.Null(fixture.Handler.ProxyKey);
+            }
             if (callerCancels)
                 cancellation.Cancel();
 
             Assert.False(await transfer.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(callerCancels, cancellation.IsCancellationRequested);
+            Assert.Equal(2, fixture.Body.BytesRead);
+            Assert.Empty(fixture.Progress);
             if (callerCancels)
             {
                 Assert.Null(fixture.Worker.LastError);
@@ -256,6 +282,7 @@ public sealed class StoreComponentAssetBudgetTests
 
     private sealed class AssetHandler(HttpContent content) : HttpMessageHandler
     {
+        internal HttpMethod? Method { get; private set; }
         internal Uri? RequestUri { get; private set; }
         internal string? ProxyKey { get; private set; }
         internal bool HasAuthorization { get; private set; }
@@ -263,6 +290,7 @@ public sealed class StoreComponentAssetBudgetTests
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Method = request.Method;
             RequestUri = request.RequestUri;
             ProxyKey = request.Headers.TryGetValues("X-Key", out var keys) ? keys.Single() : null;
             HasAuthorization = request.Headers.Authorization is not null;
