@@ -53,6 +53,7 @@ The repository has no signature. The client does not check a catalog for it.
 
 The client removes the first path segment of each entry. This segment is the root folder of the zipball. An entry with only one segment is skipped.
 The client extracts the archive into `Repo.new-<GUID>`. It replaces `Store\Cache\Repo` only after a full extraction.
+After a successful move, the client leaves the former staging path alone. A new directory at that path can belong to another operation.
 
 Before it publishes the extracted cache, the client moves the previous cache to `Repo.previous-<GUID>`. If publication fails, it moves the previous cache back. It removes the previous cache only after publication succeeds. A cleanup error leaves the backup in place and writes a warning.
 

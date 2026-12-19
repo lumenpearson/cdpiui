@@ -61,34 +61,31 @@ internal static class StoreRepositoryDownloader
             archiveStream => ReplaceCacheFromArchive(archiveStream, targetFolder));
     }
 
-    internal static void ReplaceCacheFromArchive(Stream archiveStream, string targetFolder)
+    internal static void ReplaceCacheFromArchive(
+        Stream archiveStream, string targetFolder, Action<string, string>? moveDirectory = null)
     {
         string newFolder = $"{targetFolder.TrimEnd(Path.DirectorySeparatorChar)}.new-{Guid.NewGuid():N}";
-        bool retainStagedCache = false;
+        Directory.CreateDirectory(newFolder);
+        string? previousFolder;
         try
         {
-            Directory.CreateDirectory(newFolder);
             ExtractWithoutRootFolder(archiveStream, newFolder);
-
-            string? previousFolder;
-            try
-            {
-                previousFolder = StoreRepositoryCachePromotion.Promote(newFolder, targetFolder);
-            }
-            catch (RepositoryCacheRecoveryException)
-            {
-                retainStagedCache = true;
-                throw;
-            }
-
-            if (previousFolder is not null)
-                DeleteTemporaryFolder(previousFolder);
+            previousFolder = StoreRepositoryCachePromotion.Promote(newFolder, targetFolder, moveDirectory);
         }
-        finally
+        catch (RepositoryCacheRecoveryException)
         {
-            if (!retainStagedCache)
-                DeleteTemporaryFolder(newFolder);
+            // Both the previous cache and the extracted files are needed for recovery.
+            throw;
         }
+        catch
+        {
+            DeleteTemporaryFolder(newFolder);
+            throw;
+        }
+
+        // Publication moved the stage. Another owner can now use its former name.
+        if (previousFolder is not null)
+            DeleteTemporaryFolder(previousFolder);
     }
 
     private static Task DownloadTemporaryArchiveAsync(
