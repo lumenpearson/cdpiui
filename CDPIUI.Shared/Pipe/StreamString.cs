@@ -9,6 +9,8 @@ namespace CDPIUI.Shared.Pipe;
 
 public class StreamString(Stream ioStream)
 {
+    private static readonly Encoding ReceiveEncoding = new UnicodeEncoding(
+        bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
     private readonly Stream _ioStream =
         ioStream ?? throw new ArgumentNullException(nameof(ioStream));
     private readonly Encoding _streamEncoding = Encoding.Unicode;
@@ -38,7 +40,14 @@ public class StreamString(Stream ioStream)
         byte[] inBuffer = new byte[len];
         await ReadExactlyAsync(inBuffer, token).ConfigureAwait(false);
 
-        return _streamEncoding.GetString(inBuffer);
+        try
+        {
+            return ReceiveEncoding.GetString(inBuffer);
+        }
+        catch (DecoderFallbackException)
+        {
+            throw new InvalidDataException("The pipe message has invalid text encoding.");
+        }
     }
 
     private async Task ReadExactlyAsync(byte[] buffer, CancellationToken token)

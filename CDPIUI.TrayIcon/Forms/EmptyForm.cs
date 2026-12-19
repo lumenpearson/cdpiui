@@ -12,7 +12,9 @@ namespace CDPIUI.TrayIcon.Forms;
 public partial class EmptyForm : Form
 {
     private static readonly Guid IconDisplayGuid = GetGuid();
+    private static readonly TimeSpan ExitPipeTimeout = TimeSpan.FromSeconds(2);
     private readonly TrayNotifyIcon _notifyIcon;
+    private readonly TrayPipeExit _trayExit = new();
 
     private TrayMenuForm? _trayMenuForm;
 
@@ -146,6 +148,7 @@ public partial class EmptyForm : Form
         // subscriptions, was never closed.
         HideContextMenu();
         _trayMenuForm = new();
+        _trayMenuForm.ExitRequested += Menu_ExitRequested;
         _trayMenuForm.ShowWindow(location, vertOffset, horOffset);
         _trayMenuForm.Hidden += HideContextMenu;
     }
@@ -154,6 +157,7 @@ public partial class EmptyForm : Form
     {
         if (_trayMenuForm != null)
         {
+            _trayMenuForm.ExitRequested -= Menu_ExitRequested;
             _trayMenuForm.Hidden -= HideContextMenu;
             _trayMenuForm.Close();
             _trayMenuForm.Dispose();
@@ -162,9 +166,27 @@ public partial class EmptyForm : Form
         }
     }
 
+    private async void Menu_ExitRequested(object? sender, EventArgs e)
+    {
+        if (!_trayExit.TryRequest())
+            return;
+
+        try
+        {
+            HideContextMenu();
+            var server = PipeServer.Instance;
+            await TrayPipeExit.DrainAsync(server.SendGuiCloseAndWaitAsync, server.StopAsync, ExitPipeTimeout,
+                warning => Logger.Instance.CreateWarningLog(nameof(EmptyForm), warning));
+        }
+        finally
+        {
+            Application.Exit();
+        }
+    }
+
     public void AddIcon(bool notify = false, string? iconName = null, string? toolTip = null)
     {
-        if (IsDisposed || Disposing || _notifyIcon.IsAdded)
+        if (_trayExit.IsRequested || IsDisposed || Disposing || _notifyIcon.IsAdded)
             return;
         if (string.IsNullOrEmpty(iconName))
             iconName = TrayStatusText.GetCurrentIcon();
@@ -229,6 +251,9 @@ public partial class EmptyForm : Form
 
     private void HandleIconMessage(Message m)
     {
+        if (_trayExit.IsRequested)
+            return;
+
         //(Int32)m.LParam & 0x0000FFFF get the low 2 bytes of LParam, we dont need the high ones.
         //(Int32)m.WParam & 0x0000FFFF is the X coordinate and
         //((Int32)m.WParam & 0xFFFF0000) >> 16 the Y

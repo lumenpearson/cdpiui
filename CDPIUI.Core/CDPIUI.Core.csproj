@@ -14,7 +14,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Newtonsoft.Json" />
     <PackageReference Include="Semver" />
-    <!-- Microsoft.Data.Sqlite brings 2.1.11, which has a known SQLite vulnerability (GHSA-2m69-gcr7-jv3q). -->
+    <!-- Keep the native SQLite member qualified in #96 independently of the managed provider version. -->
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" />
   </ItemGroup>
 

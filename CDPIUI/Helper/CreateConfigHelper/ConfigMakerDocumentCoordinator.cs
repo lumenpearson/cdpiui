@@ -145,6 +145,8 @@ internal sealed class ConfigMakerDocumentCoordinator
         _document.Resources.Clear();
         _host.ClearPresetStructure();
         _host.ClearEditorUndoHistory();
+        _document.PackId = null;
+        _document.FileName = null;
     }
 
     public async Task SaveTextAsync()
@@ -163,6 +165,10 @@ internal sealed class ConfigMakerDocumentCoordinator
             _host.ShowDocumentMessage(
                 _host.Text("ConfigMakerTextSavedMessage"),
                 isError: false);
+        }
+        catch (OperationCanceledException)
+        {
+            // The user declined to include external resources.
         }
         catch (Exception exception)
         {

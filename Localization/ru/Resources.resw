@@ -5764,6 +5764,18 @@ https://discord.com/app</value>
   <data name="ConfigShareClose" xml:space="preserve">
     <value>Закрыть</value>
   </data>
+  <data name="ConfigShareExternalResourcesTitle" xml:space="preserve">
+    <value>Включить внешние файлы?</value>
+  </data>
+  <data name="ConfigShareExternalResourcesMessage" xml:space="preserve">
+    <value>Пресет использует файлы вне своей папки и папки компонента. Просмотрите список перед их включением.</value>
+  </data>
+  <data name="ConfigShareIncludeExternalResources" xml:space="preserve">
+    <value>Включить эти файлы</value>
+  </data>
+  <data name="ConfigShareError_SHARE_EXTERNAL_RESOURCE_CONSENT_REQUIRED" xml:space="preserve">
+    <value>Просмотрите и подтвердите внешние файлы перед экспортом пресета.</value>
+  </data>
   <data name="ConfigShareCollecting" xml:space="preserve">
     <value>Сбор файлов пресета…</value>
   </data>
