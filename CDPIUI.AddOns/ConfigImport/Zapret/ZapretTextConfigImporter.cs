@@ -36,9 +36,9 @@ internal static class ZapretTextConfigImporter
             ZapretTextConfig textConfig;
             try
             {
-                textConfig = ParseTextConfig(fullPath);
+                textConfig = ParseTextConfig(context.Input.ReadText(fullPath));
             }
-            catch (Exception exception)
+            catch (Exception exception) when (exception is not ConfigImportInputLimitException)
             {
                 context.AddError("TEXT_CONFIG_READ_FAILED", exception.Message, fullPath);
                 return null;
@@ -221,17 +221,17 @@ internal static class ZapretTextConfigImporter
             return null;
         }
 
-        return LooksLikeTextConfig(fullCandidatePath) ? fullCandidatePath : null;
+        return LooksLikeTextConfig(fullCandidatePath, context.Input) ? fullCandidatePath : null;
     }
 
-    private static ZapretTextConfig ParseTextConfig(string filePath)
+    private static ZapretTextConfig ParseTextConfig(string text)
     {
-        string[] lines = CDPIUI.Core.System.BatchFileEncoding.ReadAllLines(filePath);
+        using var reader = new StringReader(text);
         var command = new StringBuilder();
         string? name = null;
         string? builtinVersion = null;
 
-        foreach (string rawLine in lines)
+        while (reader.ReadLine() is { } rawLine)
         {
             string line = rawLine.Trim();
             if (line.Length == 0)
@@ -258,14 +258,15 @@ internal static class ZapretTextConfigImporter
         return new ZapretTextConfig(command.ToString(), name, builtinVersion);
     }
 
-    private static bool LooksLikeTextConfig(string filePath)
+    private static bool LooksLikeTextConfig(string filePath, ConfigImportInputReader input)
     {
         if (!Path.GetExtension(filePath).Equals(".txt", StringComparison.OrdinalIgnoreCase))
             return false;
 
         try
         {
-            foreach (string rawLine in CDPIUI.Core.System.BatchFileEncoding.ReadAllLines(filePath).Take(64))
+            using var reader = new StringReader(input.ReadText(filePath));
+            for (int lineNumber = 0; lineNumber < 64 && reader.ReadLine() is { } rawLine; lineNumber++)
             {
                 string line = rawLine.Trim();
                 if (line.Length == 0)
@@ -274,7 +275,7 @@ internal static class ZapretTextConfigImporter
                     return true;
             }
         }
-        catch
+        catch (Exception exception) when (exception is not ConfigImportInputLimitException)
         {
             return false;
         }

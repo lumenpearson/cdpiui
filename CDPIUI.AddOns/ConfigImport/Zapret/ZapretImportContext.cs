@@ -5,7 +5,7 @@ namespace CDPIUI.AddOns.ConfigImport.Zapret;
 /// <summary>
 /// Collects the issues and the files of one zapret import and builds its result.
 /// </summary>
-internal sealed class ZapretImportContext(ZapretConfigImportOptions options)
+internal sealed class ZapretImportContext(ZapretConfigImportOptions options, ConfigImportInputReader input)
 {
     private readonly List<ZapretConfigImportIssue> _issues = [];
     private readonly List<string> _sourceFiles = [];
@@ -18,6 +18,7 @@ internal sealed class ZapretImportContext(ZapretConfigImportOptions options)
     private readonly HashSet<string> _activeIncludes = new(StringComparer.OrdinalIgnoreCase);
 
     public ZapretConfigImportOptions Options { get; } = options;
+    public ConfigImportInputReader Input { get; } = input;
 
     public void AddError(string code, string message, string? path, int? line = null) =>
         _issues.Add(new ZapretConfigImportIssue(
