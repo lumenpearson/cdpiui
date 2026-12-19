@@ -770,7 +770,13 @@ After a successful save, the UI calls `ReInitConfigs()` for the selected compone
 
 ### Step 1. Selection
 
-The file dialog permits a selection of several `.txt`, `.bat`, `.cmd`, `.json` and `.cdpiconfig` files. The user can also drop files on the component settings page (`ViewComponentSettingsPage`). The page then opens the import window with these files and the component ID. A single dropped `.cdpiconfig` file can go to the ConfigShare dialog instead. The default config name is the file name without the extension. For a `.cdpiconfig` package, the default name is the name from the manifest.
+The file picker accepts one or more `.txt`, `.bat`, `.cmd`, `.json` and `.cdpiconfig` files.
+You can also drop files on the component settings page (`ViewComponentSettingsPage`).
+
+- Drop one `.cdpiconfig` file to open the ConfigShare confirmation dialog. Review the preset and its arguments. Select **Add** to install the prepared package or **Cancel** to leave the preset unchanged. The old preference cannot skip confirmation.
+- Drop an ordinary configuration or several files to open the import wizard with the selected files and component ID. This includes mixed selections.
+
+The default preset name is the file name without the extension. A `.cdpiconfig` package uses the name in its manifest.
 
 ### Step 2. Analysis
 
