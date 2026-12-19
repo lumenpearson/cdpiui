@@ -1,8 +1,17 @@
 name: Build release files (manual)
+run-name: ${{ inputs.operation == 'verify-previous' && 'Verify previous portable archive' || 'Build release files' }}
 
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: 'Build release files or only verify the previous archive'
+        type: choice
+        required: true
+        default: build
+        options:
+          - build
+          - verify-previous
       version:
         description: 'Version for requirements.json (empty: FileVersion of CDPIUI.csproj)'
         required: false
@@ -28,10 +37,57 @@ permissions:
   contents: read
 
 jobs:
+  previous:
+    runs-on: windows-latest
+    outputs:
+      selection: ${{ steps.baseline.outputs.selection }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the previous portable release before setup
+        id: baseline
+        shell: pwsh
+        env:
+          OPERATION: ${{ inputs.operation }}
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_REPOSITORY: ${{ inputs.previous_repository }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+          PREVIOUS_SHA256: ${{ inputs.previous_sha256 }}
+        run: |
+          if ($env:OPERATION -cnotin 'build', 'verify-previous') { throw 'Select build or verify-previous.' }
+          if ($env:OPERATION -eq 'verify-previous' -and $env:PREVIOUS_TAG -ceq 'none') {
+            throw 'Select an existing release to verify. Full patches do not use a previous archive.'
+          }
+          $selection = ./.github/scripts/download_previous_portable.ps1 -Repository $env:PREVIOUS_REPOSITORY `
+            -Tag $env:PREVIOUS_TAG -LegacySha256 $env:PREVIOUS_SHA256 -CheckOnly
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "selection=$selection"
+
+      - name: Verify the selected archive without building release files
+        if: inputs.operation == 'verify-previous'
+        shell: pwsh
+        env:
+          PREVIOUS_BASELINE: ${{ steps.baseline.outputs.selection }}
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_REPOSITORY: ${{ inputs.previous_repository }}
+          PREVIOUS_TAG: ${{ inputs.previous_tag }}
+          PREVIOUS_SHA256: ${{ inputs.previous_sha256 }}
+        run: |
+          $verified = ./.github/scripts/download_previous_portable.ps1 -Repository $env:PREVIOUS_REPOSITORY `
+            -Tag $env:PREVIOUS_TAG -LegacySha256 $env:PREVIOUS_SHA256 -OutputPath (Join-Path $env:RUNNER_TEMP 'previous.zip') `
+            -ExpectedBaseline $env:PREVIOUS_BASELINE
+          if (-not $verified) { throw 'No previous portable archive was verified.' }
+          Write-Output "Verified _portable.zip SHA-256 $((Get-FileHash -LiteralPath $verified -Algorithm SHA256).Hash)"
+
   build:
+    needs: previous
+    if: inputs.operation == 'build'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -83,13 +139,15 @@ jobs:
         id: previous_portable
         shell: pwsh
         env:
+          PREVIOUS_BASELINE: ${{ needs.previous.outputs.selection }}
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_REPOSITORY: ${{ inputs.previous_repository }}
           PREVIOUS_TAG: ${{ inputs.previous_tag }}
           PREVIOUS_SHA256: ${{ inputs.previous_sha256 }}
         run: |
           $verified = ./.github/scripts/download_previous_portable.ps1 -Repository $env:PREVIOUS_REPOSITORY `
-            -Tag $env:PREVIOUS_TAG -LegacySha256 $env:PREVIOUS_SHA256 -OutputPath prev_portable.zip
+            -Tag $env:PREVIOUS_TAG -LegacySha256 $env:PREVIOUS_SHA256 -OutputPath prev_portable.zip `
+            -ExpectedBaseline $env:PREVIOUS_BASELINE
           if ($verified) {
             Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'path=prev_portable.zip'
           }

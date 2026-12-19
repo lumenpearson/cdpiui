@@ -1,14 +1,23 @@
+[CmdletBinding(DefaultParameterSetName = 'Download')]
 param(
     [Parameter(Mandatory)] [string] $Repository,
     [string] $Tag = '',
     [string] $LegacySha256 = '',
-    [Parameter(Mandatory)] [string] $OutputPath
+    [Parameter(Mandatory, ParameterSetName = 'Preflight')] [switch] $CheckOnly,
+    [Parameter(Mandatory, ParameterSetName = 'Download')] [string] $OutputPath,
+    [Parameter(ParameterSetName = 'Download')] [ValidateNotNullOrEmpty()] [string] $ExpectedBaseline
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($Tag -eq 'none') { return }
+if ($Tag -ceq 'none') {
+    if ($ExpectedBaseline -and $ExpectedBaseline -cne 'none') {
+        throw 'The selection changed from a previous archive to a full patch. Start a new run.'
+    }
+    if ($CheckOnly) { Write-Output 'none' }
+    return
+}
 if ($Repository -notmatch '\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+\z' -or
     ($Repository -split '/')[-1] -in '.', '..') {
     throw 'The previous repository must use the GitHub OWNER/REPO format.'
@@ -17,16 +26,18 @@ if ($LegacySha256 -and $LegacySha256 -notmatch '\A[0-9a-f]{64}\z') {
     throw 'The previous SHA-256 must contain exactly 64 hexadecimal characters.'
 }
 
-$output = [IO.Path]::GetFullPath($OutputPath)
-if (Test-Path -LiteralPath $output) {
-    throw "The previous archive output already exists: $output"
+if (-not $CheckOnly) {
+    $output = [IO.Path]::GetFullPath($OutputPath)
+    if (Test-Path -LiteralPath $output) {
+        throw "The previous archive output already exists: $output"
+    }
 }
 
 $hasTag = -not [string]::IsNullOrWhiteSpace($Tag)
 $releasePath = if ($hasTag) { 'tags/' + [Uri]::EscapeDataString($Tag) } else { 'latest' }
 $metadata = gh api --hostname github.com "/repos/$Repository/releases/$releasePath"
 if ($LASTEXITCODE -ne 0) {
-    throw "Cannot read release metadata from $Repository."
+    throw 'Cannot read the previous release. Check previous_repository, previous_tag and read access. Use previous_tag=none only for an intentional full patch.'
 }
 $release = ConvertFrom-Json -InputObject ($metadata -join [Environment]::NewLine)
 $resolvedTag = [string] $release.tag_name
@@ -54,6 +65,15 @@ elseif ($hasTag -and $LegacySha256) {
 }
 else {
     throw 'The previous archive has no published SHA-256. Supply an exact tag and a trusted previous SHA-256, or select a full patch.'
+}
+
+# Pass only a fixed-size identifier between steps. Recheck the selection even
+# when the caller supplied an empty tag and GitHub resolved the latest release.
+$selection = ConvertTo-Json -Compress -InputObject @($Repository, $resolvedTag, $expected.ToLowerInvariant())
+$baseline = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($selection)))
+if ($CheckOnly) { return $baseline }
+if ($ExpectedBaseline -and $ExpectedBaseline -cne $baseline) {
+    throw 'The previous release or its archive digest changed during the build. Check the release and start a new run.'
 }
 
 # Stage beside the output so publishing the verified file is a same-volume move.
