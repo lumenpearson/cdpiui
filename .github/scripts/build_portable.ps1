@@ -84,6 +84,12 @@ $launcher = Join-Path $tools "launcher/CDPIUI_ElevatedLauncher.exe"
 if (-not (Test-Path -LiteralPath $launcher)) { throw "The launcher publish has no CDPIUI_ElevatedLauncher.exe." }
 if (Test-ManagedAssembly $launcher) { throw "CDPIUI_ElevatedLauncher.exe is a .NET assembly. It must be a Native AOT executable." }
 
+# WiX embeds this native custom action directly in the MSI.
+Invoke-Checked "Build the MSI Tray upgrade guard" {
+    msbuild (Join-Path $root "NewSetup/TrayUpgradeGuard/TrayUpgradeGuard.vcxproj") /t:Build /nologo /v:minimal `
+        "/p:Configuration=$Configuration" /p:Platform=x64
+}
+
 Copy-Item -LiteralPath (Join-Path $tools "tray/CDPIUI_TrayIcon.exe") -Destination $publish
 Copy-Item -LiteralPath (Join-Path $tools "update/Update.exe") -Destination $publish
 Copy-Item -LiteralPath (Join-Path $tools "edithostfile/EditHostFile.exe") -Destination $publish

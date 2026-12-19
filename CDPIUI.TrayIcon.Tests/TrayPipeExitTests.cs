@@ -56,6 +56,7 @@ public sealed class TrayPipeExitTests
         string packet = await new StreamString(client).ReadStringAsync(deadline.Token);
         var message = Assert.IsType<ApplicationMessageModel>(PipeModelConvertor.ConvertBack(packet));
         Assert.Equal(ApplicationMessageIds.CloseApplicationUI, message.MessageType);
+        Assert.DoesNotContain("?", packet);
         Assert.False(stopStarted.Task.IsCompleted);
 
         client.Dispose();
@@ -67,6 +68,31 @@ public sealed class TrayPipeExitTests
         cleanup.SetResult();
         await drain.WaitAsync(timeout);
         Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public async Task SetupCanOnlyAskAnIdleGuiToCloseAndMustRespectARefusal()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        string name = $"Cdpiui.Tray.Upgrade.{Guid.NewGuid():N}";
+        using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(server.WaitForConnectionAsync(deadline.Token), client.ConnectAsync(deadline.Token));
+        var fixture = new FixturePipeServer(server);
+
+        long start = Environment.TickCount64;
+        var upgrade = ApplicationMessageModel.CreateUpgradeClose(start);
+        Task<bool> request = fixture.AskIdleGuiToCloseAsync(upgrade, deadline.Token);
+        string packet = await new StreamString(client).ReadStringAsync(deadline.Token);
+        var message = Assert.IsType<ApplicationMessageModel>(PipeModelConvertor.ConvertBack(packet));
+        Assert.Equal(ApplicationMessageIds.CloseIdleGuiForUpgrade, message.MessageType);
+        Assert.True(message.IsCurrentUpgradeClose(start));
+        Assert.False(message.IsCurrentUpgradeClose(start + 8000));
+        Assert.False(request.IsCompleted);
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        Assert.True(server.IsConnected);
     }
 
     [Fact]

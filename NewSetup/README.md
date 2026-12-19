@@ -110,6 +110,7 @@ operates as a portable installation and downloads patch updates.
 
 | Action | Sequence and condition | Function |
 |--------|------------------------|----------|
+| `CheckPriorTray` | Before `InstallValidate` when `WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE`. | Requests Tray exit and stops the upgrade if it cannot confirm shutdown. |
 | `LaunchApp` | After `InstallFinalize`. Condition: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Runs `"[WindowsFolder]explorer.exe" "[INSTALLLOCATION]CDPIUI.exe"` with `asyncNoWait`. |
 | `UninstallCleanup` | Before `RemoveFiles`. Condition: `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`. | Runs `CDPIUI_TrayIcon.exe --uninstall-cleanup`. Deferred, not impersonated (runs as SYSTEM), `Return="ignore"`. |
 
@@ -131,7 +132,27 @@ Notes on `UninstallCleanup`:
 6. Run `EditHostFile.exe /remove`.
 7. Delete the runtime files that the MSI does not know: `Logs`, `.update-staging`, `.update-backup`, `.old`, `.staging`, `.trust`, `.session`, `update.log`, `.update-manifest`.
 
+## Upgrade with the Tray running
+
+Before file validation, `CheckPriorTray` verifies the previous GUI and Tray through the related
+machine product and its component registrations. Setup checks the image path, session, process ID,
+start time and pipe server before it sends a request. A compatible Tray asks the authenticated GUI
+to close its single idle home window. Editors, dialogs, popups, migration, Store activity and GoodCheck
+prevent this close. The request expires after 8 seconds.
+
+Setup allows 20 seconds for the Tray to exit after a request, or 5 seconds for a pending exit if
+the request cannot be sent. It also checks the registered GUI process independently and allows
+3 seconds for a pending GUI exit. It never forces termination or starts uninstall cleanup.
+
+For older builds, other sessions or a busy application, save your work and close all CDPI UI windows.
+If the Tray is still running, choose **Exit** in its original session. Then run Setup again.
+Repair missing or unverifiable installed files before retrying. For silent installations, see the MSI log.
+Wait until Setup finishes before you start the application. A new process can start after the scan.
+
 ## Build
+
+The `build_portable.ps1` script builds the guard DLL in `artifacts/tools/installer` with the x64
+C++ build tools. WiX embeds the DLL in the MSI. The portable ZIP does not contain it.
 
 Run these commands from the repository root:
 
@@ -139,6 +160,7 @@ Run these commands from the repository root:
 pwsh .github/scripts/build_portable.ps1
 pwsh .github/scripts/check_setup_files.ps1
 dotnet build NewSetup/NewSetup.wixproj -c Release -p:Platform=x64
+pwsh .github/scripts/tests/test_msi_tray_upgrade.ps1
 ```
 
 The MSI goes into `NewSetup/bin/`. Its output name is `NewSetup`. The release workflow copies it
