@@ -353,6 +353,8 @@ When the archive is not signed, the client merges `.txt` files:
 - If the target `.txt` file exists, the client adds the lines of the archive that are not empty and not yet in the file. It compares trimmed lines.
 - If `<file>.txt.bak` exists, the client adds the lines to the `.bak` file and not to the `.txt` file.
 
+On Windows, the client keeps the selected backup and its parent folders open from the drive or share root through the merge. It stops the merge if it cannot hold a folder, if the path contains a reparse point, or if the backup has more than one hard link. The active list stays unchanged.
+
 A signed archive replaces `.txt` files.
 
 ## Local packs
