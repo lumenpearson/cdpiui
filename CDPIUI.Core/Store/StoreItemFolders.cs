@@ -1,7 +1,9 @@
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.Database;
+using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
+using CDPIUI.Core.System;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Models;
 using CDPIUI.Shared.PrettyErrorConversionService;
@@ -108,7 +110,8 @@ internal static class StoreItemFolders
             .SuccessResult();
     }
 
-    public static OperationResultModel<EmptyResult> CopyLocalPack(string itemId, string itemFolder, string packFilePath)
+    public static OperationResultModel<EmptyResult> CopyLocalPack(string itemId, string itemFolder, string packFilePath,
+        LocalPackPublication publication, CancellationToken cancellationToken)
     {
         try
         {
@@ -120,7 +123,8 @@ internal static class StoreItemFolders
                         .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
 
                 Directory.CreateDirectory(Path.GetDirectoryName(itemFolder)!);
-                ReplaceItemFolder(itemFolder, packFilePath);
+                if (!publication.TryPromote(itemFolder, packFilePath, cancellationToken))
+                    return OperationResultModel<EmptyResult>.UnSuccessResult();
             }
             else
             {
@@ -137,8 +141,95 @@ internal static class StoreItemFolders
             .SuccessResult();
     }
 
+    public static OperationResultModel<EmptyResult> CopyVerifiedLocalPack(
+        string itemId,
+        string itemFolder,
+        VerifiedArchiveSnapshot verifiedPack,
+        LocalPackPublication publication,
+        CancellationToken cancellationToken)
+    {
+        string? incoming = $"{itemFolder}.incoming-{Guid.NewGuid():N}";
+        try
+        {
+            if (itemId == SharedConstants.ApplicationStoreId)
+                throw new InvalidDataException("An application update cannot use a local pack snapshot.");
+
+            verifiedPack.ExtractTo(incoming);
+            if (!File.Exists(Path.Combine(incoming, "init.json")))
+                return OperationResultModel<EmptyResult>
+                    .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
+
+            // Confirm the candidate before changing the canonical item, then check it again after promotion.
+            using (verifiedPack.HoldMatchingTree(incoming))
+            {
+                // Windows requires closing descendant handles before renaming their parent directory.
+            }
+            if (!publication.TryPromote(itemFolder, incoming, cancellationToken))
+                return OperationResultModel<EmptyResult>.UnSuccessResult();
+            incoming = null;
+
+            using var published = verifiedPack.HoldMatchingTree(itemFolder);
+        }
+        catch (Exception ex)
+        {
+            return OperationResultModel<EmptyResult>
+                .FailureResult(ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(ex)));
+        }
+        finally
+        {
+            if (incoming != null && Directory.Exists(incoming))
+            {
+                try
+                {
+                    Directory.Delete(incoming, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot delete verified pack staging folder \"{incoming}\": {ex.Message}");
+                }
+            }
+        }
+
+        return OperationResultModel<EmptyResult>
+            .SuccessResult();
+    }
+
+    // Keep the old folder until the database accepts the new item. A failed after-action
+    // must not restore stale files over a row that was already committed.
+    internal sealed class LocalPackPublication(QueueItemModel request) : IDisposable
+    {
+        private string? _itemFolder;
+        private string? _previous;
+
+        internal bool TryPromote(string itemFolder, string incoming, CancellationToken token)
+        {
+            if (!request.TryBeginLocalPublication(token))
+                return false;
+            _previous = MoveItemFolderIntoPlace(itemFolder, incoming);
+            _itemFolder = itemFolder;
+            // The old staging name is no longer ours, even if another directory appears there.
+            request.OwnsPreviewFolder = false;
+            return true;
+        }
+
+        internal void Commit()
+        {
+            _itemFolder = null;
+            DeletePreviousItemFolder(_previous);
+            _previous = null;
+        }
+
+        public void Dispose()
+        {
+            if (_itemFolder == null)
+                return;
+            RetainRejectedPublication(_itemFolder, _previous);
+            _itemFolder = null;
+        }
+    }
+
     // The previous version is restored when the new folder cannot be moved in.
-    private static void ReplaceItemFolder(string itemFolder, string packFilePath)
+    internal static string? MoveItemFolderIntoPlace(string itemFolder, string packFilePath)
     {
         string? previous = null;
         if (Directory.Exists(itemFolder))
@@ -152,10 +243,26 @@ internal static class StoreItemFolders
         }
         catch
         {
-            if (previous != null && !Directory.Exists(itemFolder))
-                Directory.Move(previous, itemFolder);
+            if (previous != null)
+            {
+                try
+                {
+                    Directory.Move(previous, itemFolder);
+                }
+                catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(StoreHelper),
+                        $"Cannot restore '{itemFolder}'. The previous item remains at '{previous}'. {restoreError.Message}");
+                }
+            }
             throw;
         }
+
+        return previous;
+    }
+
+    private static void DeletePreviousItemFolder(string? previous)
+    {
         if (previous != null)
         {
             try
@@ -164,6 +271,27 @@ internal static class StoreItemFolders
             {
                 Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Cannot delete the previous version \"{previous}\": {ex.Message}");
             }
+        }
+    }
+
+    private static void RetainRejectedPublication(string itemFolder, string? previous)
+    {
+        string rejected = $"{itemFolder}.unverified-{Guid.NewGuid():N}";
+        try
+        {
+            // Preserve the rejected tree for diagnosis. Its contents no longer have verified provenance.
+            if (Directory.Exists(itemFolder))
+            {
+                Directory.Move(itemFolder, rejected);
+                Logger.Instance.CreateWarningLog(nameof(StoreHelper), $"Retained an unregistered Store item at '{rejected}'.");
+            }
+            if (previous != null)
+                Directory.Move(previous, itemFolder);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Logger.Instance.CreateWarningLog(nameof(StoreHelper),
+                $"Cannot restore Store item '{itemFolder}'. Previous folder: '{previous}'. {exception.Message}");
         }
     }
 }

@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using CDPIUI.AddOns.ConfigShare;
-using CDPIUI.Core;
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.ComponentServices;
 using CDPIUI.Core.ComponentServices.Helpers;
@@ -29,7 +28,6 @@ public sealed partial class ConfigShareImportDialog : TemplateWindow
     private bool _closed;
     private bool _initialized;
     private bool _installed;
-    private bool _isDragDropImport;
     private Window _modalOwner;
 
     private readonly ILocalizer _localizer = Localizer.Get();
@@ -77,20 +75,7 @@ public sealed partial class ConfigShareImportDialog : TemplateWindow
             _package?.Dispose();
     }
 
-    public void ConfigureForDragDrop(Window owner)
-    {
-        _isDragDropImport = true;
-        _modalOwner = owner;
-        AlwaysAskCheckBox.Visibility = Visibility.Visible;
-        AlwaysAskCheckBox.IsChecked = SettingsManager.Instance.GetValueOrDefault<bool>(
-            "CONFIGSHARE", "AlwaysAskIfDragNDropConfigAdded", defaultValue: true);
-    }
-
-    private void AlwaysAskCheckBox_Click(object sender, RoutedEventArgs e)
-    {
-        if (_isDragDropImport)
-            SettingsManager.Instance.SetValue("CONFIGSHARE", "AlwaysAskIfDragNDropConfigAdded", AlwaysAskCheckBox.IsChecked == true);
-    }
+    public void ConfigureForDragDrop(Window owner) => _modalOwner = owner;
 
     private void OnFirstActivated(object sender, WindowActivatedEventArgs args)
     {
