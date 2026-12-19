@@ -276,6 +276,8 @@ The general analyzer does not make conditional `jparams`. The `jparams` and `var
 
 The wizard uses one budget for the BAT, CMD, TXT and JSON files in a selection and the text or script files that they include. A file can use up to 1 MiB. The selection can use up to 8 MiB, 128 input file reads and 4,194,304 UTF-16 code units. Target detection and parsing reuse the same validated text for each source.
 
+If a preview limit is exceeded, `FindMatchingTargets` and `ConfigImportPreview.Analyze` throw `ConfigImportInputLimitException`. Its `InputPath` identifies the file. The public `ConfigImportService.Import` method returns a failed result with the `INPUT_LIMIT_EXCEEDED` issue code.
+
 If a limit is exceeded, the wizard returns to file selection. Select fewer files or choose a smaller configuration and related files. ConfigShare archives use their own limits.
 
 ## Zapret import
@@ -826,6 +828,7 @@ Each issue has:
 | `TARGET_REQUIRED` | Error | No component ID is selected |
 | `EXECUTABLE_REQUIRED` | Error | The target record has no executable |
 | `UNSUPPORTED_FORMAT` | Error | The selected analyzer does not support the extension |
+| `INPUT_LIMIT_EXCEEDED` | Error | A source or included input exceeded a preview limit during `Import` |
 | `IMPORT_FAILED` | Error | An unhandled exception occurred during the analysis |
 | `EXECUTABLE_LAUNCH_NOT_FOUND` | Error | The general BAT or CMD file has no launch of the selected executable |
 | `MULTIPLE_EXECUTABLE_LAUNCHES` | Error | The file has more than one launch of the selected executable |
@@ -1024,6 +1027,7 @@ Keep these properties in all changes:
 
 `CDPIUI.Tests/AddOns` has tests for this add-on:
 
+- `ConfigImportInputBudgetTests.cs` checks byte, file-read and UTF-16 limits for selected and nested inputs. It also checks that the Zapret importer reads an included text file from disk only once to identify and parse it.
 - `ConfigImportServiceTests.cs` checks `ConfigImportService.TryParseSet`, the warning `REFERENCED_FILE_OUTSIDE_SOURCE` and that the installer does not copy a resource outside the source folder;
 - `ZapretConfigImportServiceTests.cs` checks `TrimShellTail`, `ExpandFileModifiers` and the warning `REFERENCED_FILE_OUTSIDE_SOURCE`;
 - `ConfigImportGoldenTests.cs` imports Flowseal BAT files from `TestData/ConfigImport` with the two analyzers. It compares the results with the expected files next to the BAT files.

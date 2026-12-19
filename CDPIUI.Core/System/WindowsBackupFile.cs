@@ -33,7 +33,11 @@ internal sealed class WindowsBackupFile : IDisposable
     {
         string rootPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         string relativePath = Path.GetRelativePath(rootPath, path);
-        string[] components = relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // Start at the drive or share. Opening the extraction root by its full name would
+        // follow links in its parents and leave those parents free to move during the merge.
+        string anchor = Path.GetPathRoot(rootPath)!;
+        string parents = rootPath[anchor.Length..].TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string[] components = Path.Join(parents, relativePath).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (Path.IsPathRooted(relativePath) || Array.Exists(components, name => name.Length == 0 || name is "." or ".." || name.Contains(':')))
             throw new InvalidDataException($"The backup \"{path}\" must be inside the extraction directory.");
 
@@ -44,12 +48,12 @@ internal sealed class WindowsBackupFile : IDisposable
             const uint openExisting = 3;
             const uint backupSemantics = 0x02000000;
             const uint openReparsePoint = 0x00200000;
-            SafeFileHandle directory = CreateFileW(GetNativeDirectoryPath(rootPath), FileListDirectory | FileReadAttributes,
+            SafeFileHandle directory = CreateFileW(GetNativeDirectoryPath(anchor), FileListDirectory | FileReadAttributes,
                 FileShareRead, IntPtr.Zero, openExisting, backupSemantics | openReparsePoint, IntPtr.Zero);
             directories.Add(directory);
             if (directory.IsInvalid)
-                throw OpenError(rootPath, Marshal.GetLastWin32Error());
-            RequireDirectory(directory, rootPath);
+                throw OpenError(anchor, Marshal.GetLastWin32Error());
+            RequireDirectory(directory, anchor);
 
             for (int index = 0; index < components.Length - 1; index++)
             {

@@ -285,8 +285,8 @@ The extension column gives the extension that the release asset must have and th
 | `archive` | `.zip` | Extracted directly into the item folder. `.txt` files are merged. | Archive limits |
 | `configPack` | `.cdpiconfigpack` | The same as `archive` | Archive limits |
 | `WIN32application` | `.exe` | Copied into the item folder | None in the GUI. The tray checks the program when it starts it (see [Elevated start](#elevated-start)). |
-| `msi` | `.msi` | Copied into the item folder. Then the tray installs it with `msiexec.exe /i "<file>" /passive /norestart`. | Authenticode in the tray |
-| `elmsi` | `.exe` | Copied into the item folder. Then the tray starts it with `/install /passive /norestart`. | Authenticode in the tray |
+| `msi` | `.msi` | Copied into the item folder. Then the tray installs it with `msiexec.exe /i "<file>" /passive /norestart`. | Authenticode and the approved pair of SHA-256 hashes for the file and signer certificate |
+| `elmsi` | `.exe` | Copied into the item folder. Then the tray starts it with `/install /passive /norestart`. | Authenticode and the approved pair of SHA-256 hashes for the file and signer certificate |
 | `CDPIUIUpdateItem` | `.cdpipatch` | Application item only. Copied as `patch.cdpipatch`. Then `ApplicationUpdateService` prepares the patch. | Each catalog signature and, when present, the signed layer plan |
 | `UPDmsi` | `.msi` | Application item only. Copied as `patch.msi`. The GUI does not install it. The tray starts it for the application update. | Pinned Authenticode signature in the tray |
 | `lst` | `.lst` | Copied into the item folder | None |
@@ -353,6 +353,8 @@ When the archive is not signed, the client merges `.txt` files:
 - If the target `.txt` file exists, the client adds the lines of the archive that are not empty and not yet in the file. It compares trimmed lines.
 - If `<file>.txt.bak` exists, the client adds the lines to the `.bak` file and not to the `.txt` file.
 
+On Windows, the client keeps the selected backup and its parent folders open from the drive or share root through the merge. It stops the merge if it cannot hold a folder, if the path contains a reparse point, or if the backup has more than one hard link. The active list stays unchanged.
+
 A signed archive replaces `.txt` files.
 
 ## Local packs
@@ -418,12 +420,12 @@ Refer to [CDPIUI.AddOns/ConfigShare/README.md](../../CDPIUI.AddOns/ConfigShare/R
 | Online `signedZip` | Yes | No | Yes | None | Yes | Yes |
 | Online `archive`, `configPack` | No | No | Yes | None | Yes | Yes |
 | Online `WIN32application`, `lst`, `raw` | No | No | Not applicable | Not applicable | Yes | Yes |
-| Online `msi`, `elmsi` | No | Yes, in the tray (chain to a trusted root) | Not applicable | Not applicable | Yes | Do not set |
+| Online `msi`, `elmsi` | No | Yes. The tray checks the approved pair of SHA-256 hashes for the file and signer certificate | Not applicable | Not applicable | Yes | Do not set |
 | `.cdpisignedpack` | Yes | No | Yes | None | Yes | Yes (`ExecutableFile`) |
 | `.cdpiconfigpack` and other local packs | No | No | Yes | `UnsignedPackSkippedFiles` | Ignored | Ignored |
 | `.cdpipatch` (online or local) | Yes, each layer, in the GUI and in the tray | No | Yes | None | No | Not applicable |
 | `patch.msi` (`UPDmsi`) | No | Yes, pinned certificate, in the tray | Not applicable | Not applicable | No | Not applicable |
-| `install_msi` action | No | Yes, in the tray | Not applicable | Not applicable | Not applicable | Not applicable |
+| `install_msi` action | No | Yes. The tray checks the approved pair of SHA-256 hashes for the file and signer certificate | Not applicable | Not applicable | Not applicable | Not applicable |
 
 ## Installation folder
 

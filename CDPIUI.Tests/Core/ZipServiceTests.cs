@@ -1,5 +1,8 @@
+using System.ComponentModel;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using CDPIUI.Core.System;
+using Microsoft.Win32.SafeHandles;
 
 namespace CDPIUI.Tests.Core;
 
@@ -44,6 +47,70 @@ public sealed class ZipServiceTests : IDisposable
         Assert.Equal(["linked"], File.ReadAllLines(Path.Combine(target, "list.txt")));
         Assert.Equal(["reddit.com", "t.co"], File.ReadAllLines(Path.Combine(target, "list.txt.bak")));
     }
+
+    [Fact]
+    public void BackupHoldsTheParentsAboveTheExtractionRootUntilDisposal()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string parent = Path.Combine(_directory, "store");
+        string target = Path.Combine(parent, "items", "item");
+        Directory.CreateDirectory(target);
+        string path = Path.Combine(target, "list.txt.bak");
+        File.WriteAllText(path, "existing.example");
+
+        Assert.Equal(0, OpenForRename(parent));
+        using (var backup = WindowsBackupFile.Open(target, path))
+        {
+            const int sharingViolation = 32;
+            Assert.Equal(sharingViolation, OpenForRename(parent));
+            Assert.Equal(sharingViolation, OpenForRename(path));
+            backup.ValidateForAppend();
+        }
+        Assert.Equal(0, OpenForRename(parent));
+        Assert.Equal(0, OpenForRename(path));
+    }
+
+    [Fact]
+    public async Task ASecondNameForTheBackupPreventsTheMergeAndReleasesTheParents()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string target = Path.Combine(_directory, "store", "item");
+        Directory.CreateDirectory(target);
+        string active = Path.Combine(target, "list.txt");
+        File.WriteAllText(active, "active");
+        string marker = Path.Combine(_directory, "marker.txt");
+        File.WriteAllText(marker, "unchanged");
+        if (!CreateHardLinkW(active + ".bak", marker, nint.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        string archivePath = CreateArchive(("list.txt", "added.example\n"));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => ZipService.ExtractZip(archivePath, null, target));
+
+        Assert.Equal("unchanged", File.ReadAllText(marker));
+        Assert.Equal("active", File.ReadAllText(active));
+        Assert.Equal(0, OpenForRename(_directory));
+    }
+
+    // Request the access needed for a rename without changing any names.
+    private static int OpenForRename(string path)
+    {
+        const uint deleteAccess = 0x10000;
+        const uint backupSemantics = 0x02000000;
+        using SafeFileHandle handle = CreateFileW(path, deleteAccess, FileShare.ReadWrite | FileShare.Delete,
+            nint.Zero, FileMode.Open, backupSemantics, nint.Zero);
+        return handle.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share,
+        nint security, FileMode disposition, uint flags, nint template);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string link, string target, nint security);
 
     [Fact]
     public async Task DomainListsMergeIntoABackupBelowALongWindowsRoot()
