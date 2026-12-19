@@ -127,7 +127,7 @@ public partial class App : Application
 
     private void HandleUpgradeClose(IPipeMessage message)
     {
-        if (message is not ApplicationMessageModel { MessageType: ApplicationMessageIds.CloseIdleGuiForUpgrade })
+        if (message is not ApplicationMessageModel request || !request.IsCurrentUpgradeClose(Environment.TickCount64))
             return;
 
         _uiDispatcher.TryEnqueue(() =>
@@ -140,6 +140,7 @@ public partial class App : Application
                 () => !Win32WindowApi.IsWindowEnabled(WindowNative.GetWindowHandle(main)) ||
                     main.Content?.XamlRoot is not { } root ||
                     VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count != 0,
+                () => request.IsCurrentUpgradeClose(Environment.TickCount64),
                 main.Close);
         });
     }

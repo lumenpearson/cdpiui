@@ -12,6 +12,8 @@
 namespace
 {
 constexpr auto TrayName = L"CDPIUI_TrayIcon.exe";
+constexpr auto GuiName = L"CDPIUI.exe";
+constexpr auto GuiComponent = L"{41978266-6791-54CF-9DF9-F59F40971A31}";
 constexpr auto UpgradeCode = L"{AB14590E-0D10-416F-9A0E-07E63074B603}";
 constexpr auto TrayComponent = L"{D7BDD049-C3FC-5C17-A81B-B74B79C276A8}";
 constexpr DWORD PathCapacity = 32768;
@@ -53,7 +55,7 @@ bool IsKnownRelatedProduct(const wchar_t* productCode)
     return false;
 }
 
-std::wstring PriorTrayPath(MSIHANDLE install)
+std::wstring PriorComponentPath(MSIHANDLE install, const wchar_t* component)
 {
     wchar_t product[39] = {};
     DWORD productLength = static_cast<DWORD>(std::size(product));
@@ -63,7 +65,7 @@ std::wstring PriorTrayPath(MSIHANDLE install)
 
     std::wstring path(PathCapacity, L'\0');
     DWORD pathLength = PathCapacity;
-    if (MsiGetComponentPathExW(product, TrayComponent, nullptr, MSIINSTALLCONTEXT_MACHINE,
+    if (MsiGetComponentPathExW(product, component, nullptr, MSIINSTALLCONTEXT_MACHINE,
         path.data(), &pathLength) != INSTALLSTATE_LOCAL || pathLength >= PathCapacity)
         return {};
 
@@ -105,7 +107,7 @@ std::wstring RegisteredImagePath(const std::wstring& path)
 }
 
 // Keep the handle open through the acknowledgement. A reused PID is not an exit signal.
-TrayState FindTray(const std::wstring& registeredImage, NativeHandle& found)
+TrayState FindProcess(const wchar_t* name, const std::wstring& registeredImage, NativeHandle& found)
 {
     NativeHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
     if (snapshot.get() == INVALID_HANDLE_VALUE)
@@ -119,7 +121,7 @@ TrayState FindTray(const std::wstring& registeredImage, NativeHandle& found)
     std::wstring image(PathCapacity, L'\0');
     do
     {
-        if (!SameText(entry.szExeFile, TrayName))
+        if (!SameText(entry.szExeFile, name))
             continue;
 
         NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, entry.th32ProcessID));
@@ -190,7 +192,7 @@ TrayState ClosePriorTray(const std::wstring& path)
         return TrayState::Unknown;
 
     NativeHandle prior;
-    const auto state = FindTray(image, prior);
+    const auto state = FindProcess(TrayName, image, prior);
     if (state != TrayState::Running)
         return state;
 
@@ -201,14 +203,46 @@ TrayState ClosePriorTray(const std::wstring& path)
         return result == WAIT_TIMEOUT ? TrayState::Running : TrayState::Unknown;
 
     NativeHandle replacement;
-    return FindTray(image, replacement);
+    return FindProcess(TrayName, image, replacement);
+}
+
+TrayState ClosePriorApplication(const std::wstring& trayPath, const std::wstring& guiPath)
+{
+    const auto separator = guiPath.find_last_of(L'\\');
+    if (separator == std::wstring::npos || !SameText(std::wstring_view(guiPath).substr(separator + 1), GuiName))
+        return TrayState::Unknown;
+
+    const auto guiImage = RegisteredImagePath(guiPath);
+    if (guiImage.empty())
+        return TrayState::Unknown;
+
+    const auto trayState = ClosePriorTray(trayPath);
+    if (trayState != TrayState::Closed)
+        return trayState;
+
+    // A disconnected pipe does not establish that the GUI exited. Never signal a standalone GUI.
+    NativeHandle gui;
+    const auto state = FindProcess(GuiName, guiImage, gui);
+    if (state != TrayState::Running)
+        return state;
+    const DWORD result = WaitForSingleObject(gui.get(), 3000);
+    if (result != WAIT_OBJECT_0)
+        return result == WAIT_TIMEOUT ? TrayState::Running : TrayState::Unknown;
+
+    NativeHandle replacement;
+    const auto finalGuiState = FindProcess(GuiName, guiImage, replacement);
+    if (finalGuiState != TrayState::Closed)
+        return finalGuiState;
+
+    const auto trayImage = RegisteredImagePath(trayPath);
+    return trayImage.empty() ? TrayState::Unknown : FindProcess(TrayName, trayImage, replacement);
 }
 
 UINT ReportBlocked(MSIHANDLE install, TrayState state)
 {
     PMSIHANDLE record = MsiCreateRecord(0);
     const auto message = state == TrayState::Running
-        ? L"The previous CDPI UI Tray is running. Choose Exit from its tray menu, then run Setup again."
+        ? L"Save your work and close all CDPI UI windows. If the Tray is still running, choose Exit from its menu. Then run Setup again."
         : L"Setup cannot verify the previous CDPI UI installation. Check the installed files and repair the previous version before retrying.";
     if (record && MsiRecordSetStringW(record, 0, message) == ERROR_SUCCESS)
         MsiProcessMessage(install, static_cast<INSTALLMESSAGE>(INSTALLMESSAGE_ERROR | MB_OK), record);
@@ -221,7 +255,8 @@ extern "C" __declspec(dllexport) UINT __stdcall CheckPriorTray(MSIHANDLE install
 {
     try
     {
-        const auto state = ClosePriorTray(PriorTrayPath(install));
+        const auto state = ClosePriorApplication(PriorComponentPath(install, TrayComponent),
+            PriorComponentPath(install, GuiComponent));
         return state == TrayState::Closed ? ERROR_SUCCESS : ReportBlocked(install, state);
     }
     catch (...)

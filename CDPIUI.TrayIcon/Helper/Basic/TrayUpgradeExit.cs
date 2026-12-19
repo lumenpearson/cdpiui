@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using CDPIUI.Shared.Pipe;
+using CDPIUI.Shared.Pipe.Models;
 
 namespace CDPIUI.TrayIcon.Helper.Basic;
 
@@ -19,20 +20,20 @@ internal static class TrayUpgradeExit
             while (!stop.IsCancellationRequested)
             {
                 await WaitForRequestAsync(name, installer, stop).ConfigureAwait(false);
+                var request = ApplicationMessageModel.CreateUpgradeClose(Environment.TickCount64);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
-                deadline.CancelAfter(TimeSpan.FromSeconds(8));
+                deadline.CancelAfter(ApplicationMessageModel.UpgradeTimeoutMilliseconds);
                 try
                 {
-                    if (!await server.AskIdleGuiToCloseAsync(deadline.Token).ConfigureAwait(false))
+                    if (!await server.AskIdleGuiToCloseAsync(request, deadline.Token).ConfigureAwait(false))
                         continue;
-                    stop.ThrowIfCancellationRequested();
-                    owner.BeginInvoke(new Action(Application.Exit));
-                    return;
+                    if (await TryQueueExitAsync(callback => owner.BeginInvoke(callback), Application.Exit,
+                        request, deadline.Token).ConfigureAwait(false))
+                        return;
                 }
                 catch (OperationCanceledException) when (!stop.IsCancellationRequested)
                 {
-                    // A busy GUI keeps its connection and can accept a later upgrade attempt.
-                    Logger.Instance.CreateWarningLog(nameof(TrayUpgradeExit), "The GUI did not close for Setup.");
+                    Logger.Instance.CreateWarningLog(nameof(TrayUpgradeExit), "The Setup exit request timed out.");
                 }
             }
         }
@@ -41,6 +42,22 @@ internal static class TrayUpgradeExit
         {
             Logger.Instance.CreateWarningLog(nameof(TrayUpgradeExit), $"Cannot receive a Setup exit request: {ex.Message}");
         }
+    }
+
+    internal static Task<bool> TryQueueExitAsync(Action<Action> enqueue, Action exit,
+        ApplicationMessageModel request, CancellationToken deadline)
+    {
+        deadline.ThrowIfCancellationRequested();
+        var accepted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        enqueue(() =>
+        {
+            // BeginInvoke cannot retract a callback when Setup times out. Recheck on the UI thread.
+            bool current = !deadline.IsCancellationRequested && request.IsCurrentUpgradeClose(Environment.TickCount64);
+            accepted.TrySetResult(current);
+            if (current)
+                exit();
+        });
+        return accepted.Task.WaitAsync(deadline);
     }
 
     internal static async Task WaitForRequestAsync(string name, string installer, CancellationToken stop)

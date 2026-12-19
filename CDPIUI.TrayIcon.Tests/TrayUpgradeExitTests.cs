@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using CDPIUI.Shared.Pipe;
+using CDPIUI.Shared.Pipe.Models;
 using CDPIUI.TrayIcon.Helper.Basic;
 
 namespace CDPIUI.TrayIcon.Tests;
@@ -8,6 +9,35 @@ public sealed class TrayUpgradeExitTests
 {
     // The test SDK can start dotnet through a directory junction.
     private static string ClientImage => Assert.IsType<string>(PipePeerVerifier.GetProcessImagePath((uint)Environment.ProcessId));
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(8000, false)]
+    public async Task TrayChecksDeadlineWhenTheUiCallbackRuns(int elapsed, bool expectedExit)
+    {
+        var request = ApplicationMessageModel.CreateUpgradeClose(Environment.TickCount64 - elapsed);
+        int exits = 0;
+        bool accepted = await TrayUpgradeExit.TryQueueExitAsync(callback => callback(), () => exits++,
+            request, CancellationToken.None);
+        Assert.Equal(expectedExit, accepted);
+        Assert.Equal(expectedExit ? 1 : 0, exits);
+    }
+
+    [Fact]
+    public async Task TimeoutReleasesTheListenerAndInvalidatesTheQueuedCallback()
+    {
+        using var timeout = new CancellationTokenSource();
+        var request = ApplicationMessageModel.CreateUpgradeClose(Environment.TickCount64);
+        int exits = 0;
+        Action? queued = null;
+        Task<bool> pending = TrayUpgradeExit.TryQueueExitAsync(callback => queued = callback, () => exits++,
+            request, timeout.Token);
+        timeout.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.NotNull(queued);
+        queued();
+        Assert.Equal(0, exits);
+    }
 
     [Fact]
     public async Task OnlyAnExplicitRequestFromTheExpectedImageCompletesTheWait()

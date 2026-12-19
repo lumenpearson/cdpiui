@@ -52,12 +52,12 @@ internal sealed class AppIdleExitController
         }
     }
 
-    public void RequestUpgradeClose(Func<bool> isMainPage, Func<bool> hasDialog, Action closeMain)
+    public void RequestUpgradeClose(Func<bool> isMainPage, Func<bool> hasDialog, Func<bool> requestCurrent, Action closeMain)
     {
         try
         {
             if (_windowCount() != 1 || !isMainPage() || hasDialog() ||
-                _migrationPending() || _storeWorking() || _goodCheckRunning())
+                _migrationPending() || _storeWorking() || _goodCheckRunning() || !requestCurrent())
             {
                 return;
             }

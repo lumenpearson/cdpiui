@@ -19,7 +19,7 @@ struct FixtureImage
 {
     std::wstring path;
 
-    explicit FixtureImage(const std::wstring& label)
+    explicit FixtureImage(const std::wstring& label, const wchar_t* name = TrayName)
     {
         std::wstring self(PathCapacity, L'\0');
         const DWORD length = GetModuleFileNameW(nullptr, self.data(), PathCapacity);
@@ -28,7 +28,7 @@ struct FixtureImage
         const auto directory = std::filesystem::path(self).parent_path() /
             (label + L"-" + std::to_wstring(GetCurrentProcessId()));
         Require(std::filesystem::create_directory(directory), "Test directory already exists");
-        path = (directory / L"CDPIUI_TrayIcon.exe").wstring();
+        path = (directory / name).wstring();
         std::filesystem::copy_file(self, path);
     }
 
@@ -119,7 +119,7 @@ void TestIdentityAndLegacyExit(const FixtureImage& image)
     Require(ClosePriorTray(image.path + L".bad") == TrayState::Unknown, "Accepted an invalid key path");
     const auto registered = RegisteredImagePath(image.path);
     NativeHandle found;
-    Require(FindTray(registered, found) == TrayState::Running &&
+    Require(FindProcess(TrayName, registered, found) == TrayState::Running &&
         GetProcessId(found.get()) == GetProcessId(prior.process.get()), "Did not pin the expected test process");
     {
         Child duplicate(image);
@@ -132,6 +132,22 @@ void TestIdentityAndLegacyExit(const FixtureImage& image)
     Require(ClosePriorTray(image.path) == TrayState::Running &&
         WaitForSingleObject(found.get(), 0) == WAIT_TIMEOUT, "Allowed replacement of a running legacy Tray");
     std::cout << "Passed process identity, duplicate, wrong server and legacy refusal checks.\n";
+}
+
+void TestOrphanGui(const FixtureImage& tray)
+{
+    FixtureImage gui(L"gui", L"CDPIUI.exe");
+    FixtureImage other(L"otherGui", L"CDPIUI.exe");
+    Child orphan(gui);
+    Require(ClosePriorApplication(tray.path, other.path) == TrayState::Closed,
+        "An unrelated GUI blocked the upgrade");
+    Require(ClosePriorApplication(tray.path, gui.path) == TrayState::Running,
+        "A running GUI without a Tray did not block the upgrade");
+    Require(WaitForSingleObject(orphan.process.get(), 0) == WAIT_TIMEOUT,
+        "Setup stopped a disconnected GUI");
+    Require(ClosePriorApplication(tray.path, tray.path) == TrayState::Unknown,
+        "Accepted a bad GUI registration");
+    std::cout << "Passed standalone GUI refusal and unrelated GUI checks.\n";
 }
 
 void TestCooperativeExit(const FixtureImage& image)
@@ -164,6 +180,7 @@ int wmain(int argc, wchar_t** argv)
         Require(ClosePriorTray(image.path) == TrayState::Closed, "Rejected an idle installation");
         TestIdentityAndLegacyExit(image);
         TestCooperativeExit(image);
+        TestOrphanGui(image);
         return 0;
     }
     catch (const std::exception& error)

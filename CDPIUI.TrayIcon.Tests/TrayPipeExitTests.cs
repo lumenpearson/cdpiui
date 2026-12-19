@@ -56,6 +56,7 @@ public sealed class TrayPipeExitTests
         string packet = await new StreamString(client).ReadStringAsync(deadline.Token);
         var message = Assert.IsType<ApplicationMessageModel>(PipeModelConvertor.ConvertBack(packet));
         Assert.Equal(ApplicationMessageIds.CloseApplicationUI, message.MessageType);
+        Assert.DoesNotContain("?", packet);
         Assert.False(stopStarted.Task.IsCompleted);
 
         client.Dispose();
@@ -80,10 +81,14 @@ public sealed class TrayPipeExitTests
         await Task.WhenAll(server.WaitForConnectionAsync(deadline.Token), client.ConnectAsync(deadline.Token));
         var fixture = new FixturePipeServer(server);
 
-        Task<bool> request = fixture.AskIdleGuiToCloseAsync(deadline.Token);
+        long start = Environment.TickCount64;
+        var upgrade = ApplicationMessageModel.CreateUpgradeClose(start);
+        Task<bool> request = fixture.AskIdleGuiToCloseAsync(upgrade, deadline.Token);
         string packet = await new StreamString(client).ReadStringAsync(deadline.Token);
         var message = Assert.IsType<ApplicationMessageModel>(PipeModelConvertor.ConvertBack(packet));
         Assert.Equal(ApplicationMessageIds.CloseIdleGuiForUpgrade, message.MessageType);
+        Assert.True(message.IsCurrentUpgradeClose(start));
+        Assert.False(message.IsCurrentUpgradeClose(start + 8000));
         Assert.False(request.IsCompleted);
         deadline.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
