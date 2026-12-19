@@ -3,6 +3,7 @@ using CDPIUI.Core.Communication;
 using CDPIUI.Core.ComponentServices;
 using CDPIUI.Core.Data;
 using CDPIUI.Core.Store.Database;
+using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
 using CDPIUI.Shared;
@@ -74,7 +75,7 @@ public partial class StoreHelper
         bool localPackPublished = false;
         var result = await InstallItemWorker(qi, firstInstall, () => localPackPublished = true);
 
-        if (_cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
+        if (!result.Success && _cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
             return false;
 
         if (!result.Success)
@@ -133,6 +134,7 @@ public partial class StoreHelper
     {
         string id = qi.ItemId;
         string packFilePath = qi.PackFilePath;
+        bool isLocalPack = !string.IsNullOrEmpty(packFilePath);
         NowProcessItemActions?.Invoke(id);
 
         if (!StoreItemIds.IsValid(id))
@@ -141,6 +143,8 @@ public partial class StoreHelper
 
         List<Tuple<string, string>> requiredItems = [];
         bool restartAfterUpdate = false;
+        bool finishCommittedFileUpdate = false;
+        DatabaseStoreItem? stagedItem = null;
         CancellationToken cancellationToken = _cancellationToken.GetValueOrDefault();
         if (DatabaseHelper.Instance.IsItemInstalled(id))
         {
@@ -151,11 +155,16 @@ public partial class StoreHelper
 
             DatabaseStoreItem installedItem = DatabaseHelper.Instance.GetItemById(id);
             requiredItems = installedItem.RequiredItemIds;
-            // Running executables cannot be overwritten (issue #37).
-            ComponentStopResult? stop = await StopComponentForFileChanges(installedItem, cancellationToken);
-            if (stop is not ComponentStopResult confirmed)
-                return OperationResultModel<EmptyResult>.FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.TIMEOUT));
-            restartAfterUpdate = confirmed.WasRunning;
+            if (ShouldPrepareInstalledPrimaryAssets(id, installedItem.Type, isLocalPack))
+            {
+                stagedItem = installedItem;
+            }
+            else
+            {
+                var stopped = await StopInstalledItemAsync(installedItem);
+                if (!stopped.Success)
+                    return stopped;
+            }
         }
 
         if (cancellationToken.IsCancellationRequested)
@@ -163,10 +172,9 @@ public partial class StoreHelper
 
         string itemsDirectory = Directories.StoreItemsDirectory;
         string itemFolder = Path.Combine(itemsDirectory, id);
-        bool isLocalPack = !string.IsNullOrEmpty(packFilePath);
 
         // An ordinary local pack validates its metadata before replacing the entire folder.
-        if (firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
+        if (stagedItem == null && firstInstall == null && (!isLocalPack || id == SharedConstants.ApplicationStoreId))
         {
             var createDirResult = StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
             if (createDirResult.ErrorHappens)
@@ -179,18 +187,27 @@ public partial class StoreHelper
 
         if (!isLocalPack)
         {
-            var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall);
+            var onlineDownloadResult = await DownloadItemOnline(id, qi, firstInstall,
+                stagedItem is DatabaseStoreItem installed ? () => PrepareInstalledDestinationAsync(installed) : null);
 
+            PreparedAssetPublication? publication = _onlineItemsInstallationService.DownloadWorker?.PreparedPublication;
             if (!onlineDownloadResult.Success)
+            {
+                if (stagedItem != null && restartAfterUpdate && !qi.CleanDirectoryBeforeInstalling &&
+                    publication == PreparedAssetPublication.Unchanged)
+                    await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
                 return onlineDownloadResult.ToEmptyResult();
+            }
 
             item = onlineDownloadResult.Result.Item3;
             tag = onlineDownloadResult.Result.Item1;
             downloadUrl = onlineDownloadResult.Result.Item2;
+            finishCommittedFileUpdate = stagedItem != null && CanFinishCommittedFileUpdate(
+                publication, qi.CleanDirectoryBeforeInstalling, item);
         }
         else
         {
-            _onlineItemsInstallationService.CreateDownloadWorker(qi.OperationId, _cancellationTokenSource!);
+            _onlineItemsInstallationService.CreateDownloadWorker(qi, _cancellationTokenSource!);
 
             if (cancellationToken.IsCancellationRequested)
                 return OperationResultModel<EmptyResult>.UnSuccessResult();
@@ -206,7 +223,7 @@ public partial class StoreHelper
             downloadUrl = offlineCopyResult.Result.Item2;
         }
 
-        if (_cancellationToken?.IsCancellationRequested ?? false)
+        if (!finishCommittedFileUpdate && cancellationToken.IsCancellationRequested)
             return OperationResultModel<EmptyResult>
                 .UnSuccessResult();
 
@@ -227,11 +244,44 @@ public partial class StoreHelper
         if (id == SharedConstants.ApplicationStoreId)
             return await PrepareApplicationUpdate(itemFolder);
 
-        var addResult = await _itemRegistrar.AddItemToDatabase(tag, downloadUrl, itemFolder, item, requiredItems, _cancellationToken);
+        // Once the sole file has committed, finish the corresponding record without running any install actions.
+        CancellationToken? registrationToken = finishCommittedFileUpdate ? CancellationToken.None : _cancellationToken;
+        var addResult = await _itemRegistrar.AddItemToDatabase(tag, downloadUrl, itemFolder, item, requiredItems, registrationToken);
         if (restartAfterUpdate)
             await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
         return addResult;
+
+        async Task<OperationResultModel<EmptyResult>> PrepareInstalledDestinationAsync(DatabaseStoreItem installedItem)
+        {
+            var stopped = await StopInstalledItemAsync(installedItem);
+            if (!stopped.Success)
+                return stopped;
+
+            if (cancellationToken.IsCancellationRequested)
+                return OperationResultModel<EmptyResult>.UnSuccessResult();
+
+            return StoreItemFolders.CreateItemDirectory(id, itemFolder, qi.CleanDirectoryBeforeInstalling);
+        }
+
+        async Task<OperationResultModel<EmptyResult>> StopInstalledItemAsync(DatabaseStoreItem installedItem)
+        {
+            // Running executables cannot be overwritten (issue #37).
+            ComponentStopResult? stop = await StopComponentForFileChanges(installedItem, cancellationToken);
+            if (stop is not ComponentStopResult confirmed)
+                return OperationResultModel<EmptyResult>.FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.TIMEOUT));
+            restartAfterUpdate = confirmed.WasRunning;
+            return OperationResultModel<EmptyResult>.SuccessResult();
+        }
     }
+
+    internal static bool ShouldPrepareInstalledPrimaryAssets(string itemId, string? installedType, bool isLocalPack) =>
+        !isLocalPack && (installedType is "component" or "addon") &&
+        itemId != SharedConstants.ApplicationStoreId && itemId != SharedConstants.LocalUserItemsId;
+
+    internal static bool CanFinishCommittedFileUpdate(
+        PreparedAssetPublication? publication, bool cleanDirectory, RepoItemModel item) =>
+        publication == PreparedAssetPublication.SingleFileCommitted && !cleanDirectory &&
+        string.IsNullOrEmpty(item.before_install_actions) && string.IsNullOrEmpty(item.after_install_actions);
 
     private async Task<OperationResultModel<EmptyResult>> PrepareApplicationUpdate(string itemFolder)
     {
@@ -249,7 +299,8 @@ public partial class StoreHelper
     }
 
     private async Task<OperationResultModel<Tuple<string, string, RepoItemModel>>> DownloadItemOnline(
-        string itemId, QueueItemModel qi, StoreFirstInstallStage? firstInstall)
+        string itemId, QueueItemModel qi, StoreFirstInstallStage? firstInstall,
+        Func<Task<OperationResultModel<EmptyResult>>>? prepareInstalledDestination)
     {
         RepoItemModel item;
         string tag;
@@ -265,7 +316,7 @@ public partial class StoreHelper
 
         // Set by ProcessAsync for the whole installation.
         var result = await _onlineItemsInstallationService.DownloadAndInstallItemFromOnlineStore(
-            qi, item, _cancellationTokenSource!, firstInstall);
+            qi, item, _cancellationTokenSource!, firstInstall, prepareInstalledDestination);
 
         if (!result.Success && result.ErrorHappens)
         {

@@ -80,6 +80,67 @@ public class StoreResponseBudgetTests
     }
 
     [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public async Task ApplicationAssetAcceptsBodiesWithinTheBudgetWithoutALengthHeader(int length)
+    {
+        byte[] bytes = Enumerable.Range(1, length).Select(value => (byte)value).ToArray();
+        using var source = new ChunkedResponseStream(bytes);
+        using var client = CreateClient(new StreamContent(source));
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+        using var stage = new MemoryStream();
+
+        await worker.DownloadFileAsync(SourceUrl, Path.GetTempPath(), () => stage,
+            progress: null, CancellationToken.None, Budget);
+
+        Assert.True(stage.CanRead);
+        Assert.Equal(bytes, stage.ToArray());
+        Assert.True(Assert.Single(source.ReadTokens).CanBeCanceled);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(3)]
+    public async Task ApplicationAssetRejectsOverflowBeforeWritingTheExtraByte(int? declaredLength)
+    {
+        using var source = new ChunkedResponseStream([1, 2, 3, 4, 5, 6]);
+        using var content = new StreamContent(source);
+        content.Headers.ContentLength = declaredLength;
+        using var client = CreateClient(content);
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+        using var stage = new MemoryStream();
+
+        await AssertResponseTooLargeAsync(worker.DownloadFileAsync(SourceUrl, Path.GetTempPath(), () => stage,
+            progress: null, CancellationToken.None, Budget));
+
+        Assert.True(stage.CanRead);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, stage.ToArray());
+        Assert.Equal(5, source.BytesRead);
+    }
+
+    [Fact]
+    public async Task ApplicationDeadlineLeavesThePartialStageForItsOwnerToRelease()
+    {
+        using var scratch = new ArchiveScratchDirectory();
+        string path = Path.Combine(scratch.Path, "asset.tmp");
+        var waitingForBody = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = CreateClient(new StreamContent(new ChunkedResponseStream([1, 2], waitingForBody)));
+        using var worker = new RequestWorker(client, useStoreProxy: false);
+        var budget = new RequestWorker.ResponseBudget(4, TimeSpan.FromSeconds(1));
+
+        using (var stage = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+            4096, FileOptions.Asynchronous | FileOptions.DeleteOnClose))
+        {
+            await Assert.ThrowsAsync<TimeoutException>(() => worker.DownloadFileAsync(
+                SourceUrl, path, () => stage, progress: null, CancellationToken.None, budget));
+            Assert.True(waitingForBody.Task.IsCompletedSuccessfully);
+            Assert.Equal(2, stage.Length);
+        }
+
+        Assert.False(File.Exists(path));
+    }
+
+    [Theory]
     [InlineData(" {}")]
     [InlineData("  {}")]
     public async Task ReleaseJsonAcceptsBodiesWithinTheBudgetWithoutALengthHeader(string json)

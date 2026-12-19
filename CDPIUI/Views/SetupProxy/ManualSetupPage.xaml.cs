@@ -59,7 +59,7 @@ public sealed partial class ManualSetupPage : TemplatePage
     {
         PrepareToConnectedForwardAnimate(ActionButtonsGrid, new DirectConnectedAnimationConfiguration());
 
-        Frame.Navigate(typeof(T), new NameValueCollection(), new SlideNavigationTransitionInfo() { Effect = SlideNavigationTransitionEffect.FromRight });
+        Frame.Navigate<T>(new NameValueCollection(), new SlideNavigationTransitionInfo() { Effect = SlideNavigationTransitionEffect.FromRight });
     }
 
     private void SetSettings()
