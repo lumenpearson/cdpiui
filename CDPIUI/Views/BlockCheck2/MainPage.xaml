@@ -207,7 +207,7 @@
                                             </StackPanel>
                                             <ComboBox
                                                 Grid.Column="1"
-                                                Width="230"
+                                                MinWidth="230"
                                                 VerticalAlignment="Center"
                                                 SelectedIndex="{x:Bind ProcessingModeIndex, Mode=TwoWay}">
                                                 <ComboBoxItem l:Uids.Uid="BlockCheck2WholeListModeItem" />
