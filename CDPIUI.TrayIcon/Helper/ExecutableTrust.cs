@@ -28,8 +28,8 @@ public static class ExecutableTrust
         "CDPIUI_TrayIcon.exe",
         "CDPIUI_ElevatedLauncher.exe",
         "EditHostFile.exe",
-        "Update.exe",
-        "_Update.exe",
+        ApplicationUpdateLaunchPolicy.UpdaterFileName,
+        ApplicationUpdateLaunchPolicy.PendingUpdaterFileName,
     };
 
     // Under the installation directory, which only administrators can change in an MSI installation.
@@ -51,14 +51,15 @@ public static class ExecutableTrust
             return null;
 
         string fullPath = Path.GetFullPath(executable);
-        if (!IsGenericComponentExecutableAllowed(fullPath, Utils.GetDataDirectory()))
+        string applicationDirectory = Utils.GetDataDirectory();
+        if (!IsComponentNameAllowed(fullPath, applicationDirectory))
         {
             Logger.Instance.CreateWarningLog(nameof(ExecutableTrust),
                 $"Rejected {operation} for \"{fullPath}\": application executables cannot be used as components");
             return null;
         }
 
-        bool protectedInstallationProgram = TrustedPathValidator.IsInside(fullPath, [Utils.GetDataDirectory()]) &&
+        bool protectedInstallationProgram = TrustedPathValidator.IsInside(fullPath, [applicationDirectory]) &&
             PrivilegedPathTrust.IsProtectedDirectoryTree(Path.GetDirectoryName(fullPath));
         ExecutableLease lease;
         try
@@ -75,6 +76,9 @@ public static class ExecutableTrust
 
         try
         {
+            if (!IsComponentIdentityAllowed(fullPath, applicationDirectory, lease))
+                return Reject(lease, operation, fullPath, "cannot establish a distinct component identity");
+
             string? rejection = CheckArguments(lease, arguments, baseDirectory, out List<CodeReference> code);
             if (rejection != null)
             {
@@ -134,7 +138,7 @@ public static class ExecutableTrust
     /// repurposed through the generic elevated component-start command and its client-selected
     /// arguments. Store components in subdirectories remain eligible for the existing checks.
     /// </summary>
-    internal static bool IsGenericComponentExecutableAllowed(string executable, string applicationDirectory)
+    internal static bool IsComponentNameAllowed(string executable, string applicationDirectory)
     {
         try
         {
@@ -152,6 +156,24 @@ public static class ExecutableTrust
                 StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    // Check file identity after taking the lease and before asking for approval. A protected
+    // installation folder uses an empty lease and its executable can be read directly.
+    internal static bool IsComponentIdentityAllowed(
+        string executable, string applicationDirectory, ExecutableLease lease)
+    {
+        try
+        {
+            if (lease.Root.Length != 0 && !lease.Holds(executable))
+                return false;
+            return !ApplicationUpdateLaunchPolicy.IsApplicationUpdater(
+                executable, applicationDirectory, lease.ReadFileIdentity);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return false;
         }
@@ -175,11 +197,12 @@ public static class ExecutableTrust
     public static Task<List<ExecutableLease>?> AcquireGoodCheckChildrenAsync(
         ExecutableLease goodCheckLease, string goodCheckExecutable, string arguments) =>
         AcquireGoodCheckChildrenAsync(goodCheckLease, goodCheckExecutable, arguments,
-            Utils.GetDataDirectory(), AcquireFolderAsync);
+            Utils.GetDataDirectory(), OpenFolder, ApproveFolderAsync);
 
     internal static async Task<List<ExecutableLease>?> AcquireGoodCheckChildrenAsync(
         ExecutableLease goodCheckLease, string goodCheckExecutable, string arguments,
-        string applicationDirectory, Func<string, string, Task<ExecutableLease?>> acquireFolder)
+        string applicationDirectory, Func<string, string, ExecutableLease?> openFolder,
+        Func<ExecutableLease, Task<bool>> approveFolder)
     {
         const string operation = "GoodCheck component start";
         string goodCheckDirectory = Path.GetDirectoryName(Path.GetFullPath(goodCheckExecutable))!;
@@ -215,6 +238,7 @@ public static class ExecutableTrust
                     if (!Directory.Exists(folder))
                         continue;
 
+                    var childPaths = new List<string>();
                     foreach (string executableName in executableNames)
                     {
                         string programName = executableName.TrimEnd(' ', '.');
@@ -222,14 +246,22 @@ public static class ExecutableTrust
                         if (!Path.HasExtension(programName))
                             programName += ".exe";
                         string childPath = Path.Combine(folder, programName);
-                        if (!IsGenericComponentExecutableAllowed(childPath, applicationDirectory))
+                        if (!IsComponentNameAllowed(childPath, applicationDirectory))
                             return RejectAll(leases, $"the program of {section} uses an application maintenance role: {childPath}");
+                        childPaths.Add(childPath);
                     }
 
-                    ExecutableLease? componentLease = await acquireFolder(folder, operation);
+                    ExecutableLease? componentLease = openFolder(folder, operation);
                     if (componentLease == null)
                         return RejectAll(leases, $"the folder of {section} in config.ini was rejected: {folder}");
                     leases.Add(componentLease);
+                    foreach (string childPath in childPaths)
+                    {
+                        if (!IsComponentIdentityAllowed(childPath, applicationDirectory, componentLease))
+                            return RejectAll(leases, $"cannot establish a distinct component identity for {section}");
+                    }
+                    if (!await approveFolder(componentLease))
+                        return RejectAll(leases, $"the folder of {section} was not approved: {folder}");
                 }
             }
 
@@ -275,11 +307,7 @@ public static class ExecutableTrust
         return null;
     }
 
-    /// <summary>
-    /// Locks the code files of a component folder and checks them like a program: the same
-    /// fingerprint, catalog check and question, with the folder as the approved path.
-    /// </summary>
-    private static async Task<ExecutableLease?> AcquireFolderAsync(string folder, string operation)
+    private static ExecutableLease? OpenFolder(string folder, string operation)
     {
         string fullFolder = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
         if (!TrustedPaths.IsAllowed(fullFolder + Path.DirectorySeparatorChar, operation))
@@ -290,44 +318,43 @@ public static class ExecutableTrust
             return ExecutableLease.CreateEmpty();
         }
 
-        ExecutableLease lease;
         try
         {
-            lease = ExecutableLease.OpenFolder(fullFolder);
+            return ExecutableLease.OpenFolder(fullFolder);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Logger.Instance.CreateWarningLog(nameof(ExecutableTrust), $"Cannot lock the files of {fullFolder}: {exception.Message}");
             return null;
         }
+    }
 
+    private static async Task<bool> ApproveFolderAsync(ExecutableLease lease)
+    {
+        // OpenFolder returns an empty lease only for a protected installation folder.
+        string fullFolder = lease.Root;
+        if (fullFolder.Length == 0)
+            return true;
+
+        string fingerprint = lease.ComputeFingerprint();
+        await StoreLock.WaitAsync();
         try
         {
-            string fingerprint = lease.ComputeFingerprint();
-            await StoreLock.WaitAsync();
-            try
-            {
-                Dictionary<string, string> approved = LoadApprovals();
-                if (approved.TryGetValue(fullFolder, out string? known) && known == fingerprint)
-                    return lease;
-                string? program = lease.Paths.FirstOrDefault(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
-                bool trusted = (program != null && await IsSignedStoreItemAsync(program)) ||
-                    AskUser(ProgramQuestion(program ?? fullFolder, lease));
-                if (!trusted)
-                    return Reject(lease, operation, fullFolder, "the files are new or changed and were not approved");
-                approved[fullFolder] = fingerprint;
-                SaveApprovals(approved);
-                return lease;
-            }
-            finally
-            {
-                StoreLock.Release();
-            }
+            Dictionary<string, string> approved = LoadApprovals();
+            if (approved.TryGetValue(fullFolder, out string? known) && known == fingerprint)
+                return true;
+            string? program = lease.Paths.FirstOrDefault(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+            bool trusted = (program != null && await IsSignedStoreItemAsync(program)) ||
+                AskUser(ProgramQuestion(program ?? fullFolder, lease));
+            if (!trusted)
+                return false;
+            approved[fullFolder] = fingerprint;
+            SaveApprovals(approved);
+            return true;
         }
-        catch
+        finally
         {
-            lease.Dispose();
-            throw;
+            StoreLock.Release();
         }
     }
 

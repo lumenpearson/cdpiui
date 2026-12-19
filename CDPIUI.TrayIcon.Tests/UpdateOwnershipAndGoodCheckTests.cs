@@ -68,6 +68,7 @@ public sealed class UpdateOwnershipAndGoodCheckTests : IDisposable
         string tool = Directory.CreateDirectory(Path.Combine(_root, "GoodCheck")).FullName;
         string selectedFolder = chooseApplicationDirectory ? installation :
             Directory.CreateDirectory(Path.Combine(installation, "components")).FullName;
+        File.WriteAllText(Path.Combine(selectedFolder, "example.exe"), "inert component");
         File.WriteAllText(Path.Combine(tool, "config.ini"),
             $"[Zapret]\nZapretFolder=\"{selectedFolder}\"\nZapretExecutableName=\"example.exe\"\n");
         using ExecutableLease toolLease = ExecutableLease.CreateEmpty();
@@ -78,8 +79,8 @@ public sealed class UpdateOwnershipAndGoodCheckTests : IDisposable
             (folder, _) =>
             {
                 checkedFolders.Add(folder);
-                return Task.FromResult<ExecutableLease?>(ExecutableLease.CreateEmpty());
-            });
+                return ExecutableLease.CreateEmpty();
+            }, _ => Task.FromResult(true));
 
         if (chooseApplicationDirectory)
         {
@@ -105,7 +106,7 @@ public sealed class UpdateOwnershipAndGoodCheckTests : IDisposable
 
         List<ExecutableLease>? children = await ExecutableTrust.AcquireGoodCheckChildrenAsync(
             toolLease, Path.Combine(tool, "goodcheck.exe"), string.Empty, installation,
-            (_, _) => Task.FromResult<ExecutableLease?>(ExecutableLease.CreateEmpty()));
+            (_, _) => ExecutableLease.CreateEmpty(), _ => Task.FromResult(true));
 
         Assert.Null(children);
     }

@@ -13,7 +13,7 @@ public class GenericComponentLaunchPolicyTests
     [InlineData("CDPIUI_ElevatedLauncher.exe")]
     public void ApplicationExecutableIsRejected(string fileName)
     {
-        Assert.False(ExecutableTrust.IsGenericComponentExecutableAllowed(
+        Assert.False(ExecutableTrust.IsComponentNameAllowed(
             Path.Combine(_applicationDirectory, fileName),
             _applicationDirectory));
     }
@@ -21,7 +21,7 @@ public class GenericComponentLaunchPolicyTests
     [Fact]
     public void TraversalToApplicationExecutableIsRejected()
     {
-        Assert.False(ExecutableTrust.IsGenericComponentExecutableAllowed(
+        Assert.False(ExecutableTrust.IsComponentNameAllowed(
             Path.Combine(_applicationDirectory, "Store", "..", "Update.exe"),
             _applicationDirectory));
     }
@@ -29,7 +29,7 @@ public class GenericComponentLaunchPolicyTests
     [Fact]
     public void ReservedUpdaterNameInStoreIsRejected()
     {
-        Assert.False(ExecutableTrust.IsGenericComponentExecutableAllowed(
+        Assert.False(ExecutableTrust.IsComponentNameAllowed(
             Path.Combine(_applicationDirectory, "Store", "Items", "component", "Update.exe"),
             _applicationDirectory));
     }
@@ -37,7 +37,7 @@ public class GenericComponentLaunchPolicyTests
     [Fact]
     public void StoreComponentExecutableIsAllowed()
     {
-        Assert.True(ExecutableTrust.IsGenericComponentExecutableAllowed(
+        Assert.True(ExecutableTrust.IsComponentNameAllowed(
             Path.Combine(_applicationDirectory, "Store", "Items", "component", "winws.exe"),
             _applicationDirectory));
     }

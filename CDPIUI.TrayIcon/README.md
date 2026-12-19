@@ -195,6 +195,12 @@ The tray starts components (`ConPTYHelper`), the `--help` capture and GoodCheck 
 5. The tray saves the approved fingerprints in `<installation folder>\.trust\approved.txt`, one line per entry: the fingerprint, a tab and the path of the program or the folder, or `code:` and the hash of approved Lua code. Only administrators can change this folder.
 6. The tray keeps the handles until the process has exited. On a stop it ends the process and waits for it before it releases them. The process loads its DLLs after it starts and can load more later, so the files must stay locked for the whole run. An update of the item stops the component first, so the handles do not block it.
 
+The tray reserves application utility names and files in the installation root. This rule also applies to an independent component named `Update.exe`.
+Before approval, the tray compares the selected program's Windows volume and file ID with `Update.exe` and `_Update.exe` in the installation.
+A second name for either file cannot start a component. The tray reads the selected file through its lease or directly in a protected folder.
+If it cannot identify the selected program, it refuses the request. The same checks apply to configured GoodCheck children.
+Use the [verified update workflow](../Update/README.md) for application maintenance.
+
 GoodCheck starts the components itself: the program from the `ZapretFolder`, `GoodbyeDPIFolder` and `ByeDPIFolder` folders of its `config.ini`, with each line of the strategy list (`-s`) as the arguments. In each supported installation layout, `ExecutableTrust.AcquireGoodCheckChildrenAsync` holds `config.ini` and the strategy list open. It requires fully qualified child folder paths and applies the component role check to each configured program before accepting its folder. It checks each strategy like the arguments of a component, without a folder for relative paths.
 
 `ExecutableLease` (the locks, the fingerprint and the write targets) and `ExecutableApprovals` (the approval file and the Store item folder) are in `CDPIUI.Shared/Security`, so `CDPIUI.Tests` can test them. `ExecutableTrust` in the tray decides and asks the user.

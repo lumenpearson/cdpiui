@@ -175,7 +175,7 @@ public class Utils
         try
         {
             string applicationDirectory = GetDataDirectory();
-            string updaterPath = Path.Combine(applicationDirectory, "Update.exe");
+            string updaterPath = Path.Combine(applicationDirectory, ApplicationUpdateLaunchPolicy.UpdaterFileName);
             stagedFile = PackageStaging.StageApplicationPatch(targetFile, applicationDirectory, updaterPath);
 
             // Hold the catalog-verified bytes until the process starts. The protected stage

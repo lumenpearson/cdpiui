@@ -167,12 +167,14 @@ dotnet publish Update/Update.csproj -c Release -p:Platform=x64 -r win-x64 --self
 использует ту же команду и копирует `Update.exe` в раскладку релиза. Папка публикации должна
 содержать только `Update.exe`.
 
-Проект не ссылается на `CDPIUI.Shared`, потому что инструмент не должен загружать
-`CDPIUI.Shared.dll` из папки, которую он заменяет. Он компилирует три файла `CDPIUI.Shared` как
-ссылки: `Basic/Filesystem/UpdatePackageLayers.cs`, `Basic/Filesystem/ArchivePaths.cs` и
-`Basic/Filesystem/UpdatePackageSeal.cs`. Поэтому инструмент и трей используют одно правило
-слоёв, одни ограничения архива и один формат печати пакета. С символом `UPDATE_TOOL` эти классы
-являются `internal` и находятся в пространстве имён `Update`.
+Программа обновления должна работать во время замены файлов приложения. Проект включает
+общие исходные файлы напрямую, чтобы не загружать `CDPIUI.Shared.dll` из папки установки.
+При сборке с `UPDATE_TOOL` общий код программы обновления использует пространство имён `Update`.
+
+- `Basic/Filesystem/UpdatePackageLayers.cs` определяет слои пакета.
+- `Basic/Filesystem/ArchivePaths.cs` проверяет пути и ограничения размера архива.
+- `Basic/Filesystem/UpdatePackageSeal.cs` определяет формат одноразовой печати.
+- `Security/PrivilegedPathTrust.cs` проверяет владельца и права доступа в Windows.
 
 ## Тесты
 

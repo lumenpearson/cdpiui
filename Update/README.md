@@ -166,12 +166,14 @@ On Linux or macOS, add `-p:EnableWindowsTargeting=true`. `.github/scripts/build_
 uses the same command and copies `Update.exe` into the release layout. The publish folder must
 contain only `Update.exe`.
 
-The project does not reference `CDPIUI.Shared`, because the tool must not load
-`CDPIUI.Shared.dll` from the folder that it replaces. It compiles three files of `CDPIUI.Shared`
-as links: `Basic/Filesystem/UpdatePackageLayers.cs`, `Basic/Filesystem/ArchivePaths.cs` and
-`Basic/Filesystem/UpdatePackageSeal.cs`. Thus the tool and the tray use the same layer rule,
-archive limits and package-seal format. With the `UPDATE_TOOL` symbol, these classes are
-`internal` and are in the `Update` namespace.
+The updater must run while it replaces the application files. The project includes shared source
+files directly so it can run without loading `CDPIUI.Shared.dll` from the installation directory.
+With `UPDATE_TOOL`, the shared updater code uses the `Update` namespace.
+
+- `Basic/Filesystem/UpdatePackageLayers.cs` defines the package layers.
+- `Basic/Filesystem/ArchivePaths.cs` validates archive paths and size limits.
+- `Basic/Filesystem/UpdatePackageSeal.cs` defines the one-use seal.
+- `Security/PrivilegedPathTrust.cs` checks Windows ownership and access permissions.
 
 ## Tests
 
