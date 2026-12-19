@@ -5924,9 +5924,6 @@ Select [Classic] to use GoodbyeDPI-UI style markup</value>
   <data name="ComponentDropFilesOnly" xml:space="preserve">
     <value>Drop files, not folders.</value>
   </data>
-  <data name="ConfigShareAlwaysAskDrop.Content" xml:space="preserve">
-    <value>Always ask</value>
-  </data>
   <data name="DropFilesTextBlock.Text" xml:space="preserve">
     <value>Drop your files here for import to application</value>
   </data>

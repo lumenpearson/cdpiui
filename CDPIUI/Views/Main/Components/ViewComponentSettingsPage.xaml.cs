@@ -10,13 +10,10 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using System.Xaml;
-using CDPIUI.AddOns.ConfigShare;
 using CDPIUI.Controls.Default;
 using CDPIUI.Controls.Dialogs.ComponentSettings;
 using CDPIUI.Controls.Dialogs.Universal;
 using CDPIUI.Controls.MainPage;
-using CDPIUI.Core;
-using CDPIUI.Core.ComponentServices.Helpers;
 using CDPIUI.Core.JSON;
 using CDPIUI.Core.Store.Database;
 using CDPIUI.Helper;
@@ -120,23 +117,11 @@ public sealed partial class ViewComponentSettingsPage : TemplatePage
                 App.ActivateWindow(importer);
                 return;
             }
-            if (SettingsManager.Instance.GetValueOrDefault<bool>("CONFIGSHARE", "AlwaysAskIfDragNDropConfigAdded", defaultValue: true))
-            {
-                var owner = app.OpenWindows.FirstOrDefault(window => window.Content?.XamlRoot == XamlRoot);
-                var dialog = await app.UnsafeCreateNewWindow<ConfigShareImportDialog>(activate: false, id: Guid.NewGuid().ToString());
-                dialog.ConfigureForDragDrop(owner);
-                App.ActivateWindow(dialog);
-                await dialog.SetFileAsync(paths[0]);
-            }
-            else
-            {
-                var service = new ConfigShareService();
-                using var package = await service.ReadAsync(paths[0]);
-                await service.InstallAsync(package, package.Manifest.Name);
-                string targetId = ConfigShareService.GetInstalledComponentId(package.Config);
-                if (targetId != null)
-                    ComponentItemsLoaderHelper.Instance.GetComponentHelperFromId(targetId)?.ReInitConfigs();
-            }
+            var owner = app.OpenWindows.FirstOrDefault(window => window.Content?.XamlRoot == XamlRoot);
+            var dialog = await app.UnsafeCreateNewWindow<ConfigShareImportDialog>(activate: false, id: Guid.NewGuid().ToString());
+            dialog.ConfigureForDragDrop(owner);
+            App.ActivateWindow(dialog);
+            await dialog.SetFileAsync(paths[0]);
         }
         catch (Exception exception)
         {
