@@ -6,6 +6,7 @@ using CDPIUI.Core.Store.Network;
 using CDPIUI.Core.Store.Network.Models;
 using CDPIUI.Core.Store.Queue;
 using CDPIUI.Core.Store.ViewModels;
+using CDPIUI.Shared;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Extensions;
 using CDPIUI.Shared.Models;
@@ -23,6 +24,10 @@ internal enum ItemsVersionControlTypes
 
 internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
 {
+    // Trial values pending compatibility checks for the supported package routes.
+    private static readonly RequestWorker.ResponseBudget ComponentAssetBudget =
+        new(256 * 1024 * 1024, TimeSpan.FromMinutes(30));
+
     public DownloadWorker? DownloadWorker { get; private set; }
     public required APIWorker APIWorker { get; init; }
 
@@ -37,11 +42,12 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
         QueueItemModel qi,
         RepoItemModel item,
         CancellationTokenSource cancellationTokenSource,
-        StoreFirstInstallStage? firstInstall)
+        StoreFirstInstallStage? firstInstall,
+        Func<Task<OperationResultModel<EmptyResult>>>? prepareInstalledDestination = null)
     {
-        CreateDownloadWorker(qi.OperationId, cancellationTokenSource);
+        CreateDownloadWorker(qi, cancellationTokenSource);
 
-        var result = await InstallationWorker(qi, item, firstInstall);
+        var result = await InstallationWorker(qi, item, firstInstall, prepareInstalledDestination);
 
         return result;
     }
@@ -51,58 +57,91 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
         DeleteDownloadWorker();
     }
 
-    public async Task<bool> LaunchBeforeInstallActions(string? actions, string destDir)
+    public Task<bool> ApplyEmittedDownloadsAsync(string? actions, string itemFolder) =>
+        ApplyEmittedDownloadsAsync(actions, itemFolder, DownloadWorker);
+
+    internal static Task<bool> ApplyEmittedDownloadsAsync(
+        string? actions, string itemFolder, DownloadWorker? worker, DownloadWorker.AssetPreparationLimits? limits = null)
     {
         if (string.IsNullOrEmpty(actions))
-            return true;
-        string[] _sActions = actions.Split(';');
-        foreach (var _sAction in _sActions)
+            return Task.FromResult(true);
+
+        var phaseLimits = limits ?? DownloadWorker.ActionAssetPreparationLimits;
+        CancellationToken cancellationToken = worker?.CallerCancellation ?? CancellationToken.None;
+        var assets = new List<DownloadLinkModel>();
+        ReadOnlySpan<char> remaining = actions.AsSpan();
+        while (!remaining.IsEmpty && !cancellationToken.IsCancellationRequested)
         {
-            if (_sAction.StartsWith("DOWNLOAD=", StringComparison.Ordinal))
-            {
-                var _p = _sAction.Substring(9).Split("$SEPARATOR");
-                if (_p.Length < 2)
-                    continue;
-                string url = _p[0];
-                string filename = _p[1];
-                // A third part is the SHA-256 of the file; the download is rejected when it differs.
-                string? expectedSha256 = _p.Length > 2 && !string.IsNullOrWhiteSpace(_p[2]) ? _p[2].Trim() : null;
+            int end = remaining.IndexOf(';');
+            ReadOnlySpan<char> action = end < 0 ? remaining : remaining[..end];
+            remaining = end < 0 ? default : remaining[(end + 1)..];
+            if (cancellationToken.IsCancellationRequested)
+                break;
 
-                // Both come from item metadata: download only over HTTPS and only into the item folder.
-                if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
-                    throw new InvalidDataException($"Only HTTPS downloads are allowed: {url}");
-                if (string.IsNullOrWhiteSpace(filename) || filename != Path.GetFileName(filename) ||
-                    filename == "." || filename == ".." || filename.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
-                    throw new InvalidDataException($"Invalid download file name: {filename}");
+            DownloadLinkModel? asset = ParseActionDownload(action);
+            if (asset == null)
+                continue;
 
-                if (DownloadWorker == null)
-                {
-                    throw new InvalidOperationException("The download worker is not created.");
-                }
-
-                string extension = Path.GetExtension(FileSystemService.GetFileNameFromUrl(url));
-                bool result =
-                    await DownloadWorker.DownloadAndExtractAsync(
-                        url,
-                        destDir,
-                        extractArchive: string.Equals(extension, ".zip", StringComparison.OrdinalIgnoreCase),
-                        null,
-                        null,
-                        string.Empty,
-                        extension,
-                        false,
-                        filename,
-                        expectedSha256);
-                if (!result)
-                    return false;
-            }
+            assets.Add(asset);
+            if (assets.Count > phaseLimits.MaxAssets)
+                break;
         }
-        return true;
+
+        if (cancellationToken.IsCancellationRequested)
+            return Task.FromResult(false);
+        if (assets.Count == 0)
+            return Task.FromResult(true);
+        if (worker == null)
+            throw new InvalidOperationException("The download worker is not created.");
+
+        return worker.PrepareAndApplyActionAssetsAsync(assets, itemFolder, phaseLimits);
+    }
+
+    private static DownloadLinkModel? ParseActionDownload(ReadOnlySpan<char> action)
+    {
+        const string prefix = "DOWNLOAD=";
+        const string separator = "$SEPARATOR";
+        if (!action.StartsWith(prefix, StringComparison.Ordinal))
+            return null;
+
+        ReadOnlySpan<char> fields = action[prefix.Length..];
+        int urlEnd = fields.IndexOf(separator, StringComparison.Ordinal);
+        if (urlEnd < 0)
+            return null;
+
+        string url = fields[..urlEnd].ToString();
+        fields = fields[(urlEnd + separator.Length)..];
+        int filenameEnd = fields.IndexOf(separator, StringComparison.Ordinal);
+        string filename = (filenameEnd < 0 ? fields : fields[..filenameEnd]).ToString();
+
+        // Both come from item metadata: download only over HTTPS and only into the item folder.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidDataException($"Only HTTPS downloads are allowed: {url}");
+        if (string.IsNullOrWhiteSpace(filename) || filename != Path.GetFileName(filename) ||
+            filename == "." || filename == ".." || filename.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException($"Invalid download file name: {filename}");
+
+        ReadOnlySpan<char> digest = default;
+        if (filenameEnd >= 0)
+        {
+            fields = fields[(filenameEnd + separator.Length)..];
+            int digestEnd = fields.IndexOf(separator, StringComparison.Ordinal);
+            digest = (digestEnd < 0 ? fields : fields[..digestEnd]).Trim();
+        }
+
+        return new DownloadLinkModel
+        {
+            link = url,
+            target_executable_file = filename,
+            type = Path.GetExtension(FileSystemService.GetFileNameFromUrl(url)),
+            sha256 = digest.IsEmpty ? null : digest.ToString(),
+        };
     }
 
 
     private async Task<OperationResultModel<ILinkModel>> InstallationWorker(
-        QueueItemModel qi, RepoItemModel item, StoreFirstInstallStage? firstInstall)
+        QueueItemModel qi, RepoItemModel item, StoreFirstInstallStage? firstInstall,
+        Func<Task<OperationResultModel<EmptyResult>>>? prepareInstalledDestination)
     {
         string id = qi.ItemId;
         string version = qi.Version;
@@ -130,6 +169,12 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
             return OperationResultModel<ILinkModel>
                 .FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.NULL_REFERENCE));
 
+        if (prepareInstalledDestination != null)
+        {
+            return await InstallPreparedAssetsAsync(DownloadWorker, linksResult.Result, item, id, itemFolder,
+                prepareInstalledDestination);
+        }
+
         if (firstInstall != null)
         {
             try
@@ -147,25 +192,8 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
 
         foreach (var downloadLink in linksResult.Result)
         {
-            DownloadLinkModel downloadLinkModel;
-            if (downloadLink is APILinkModel apiLink)
-            {
-                downloadLinkModel = new()
-                {
-                    link = apiLink.link,
-                    version = apiLink.version,
-                    type = item.filetype,
-                    archive_root_folder = item.archive_root_folder,
-                    actions = "keep",
-                    target_executable_file = item.target_executable_file,
-                    sha256 = item.sha256,
-                };
-            }
-            else if (downloadLink is DownloadLinkModel m)
-            {
-                downloadLinkModel = m;
-            }
-            else
+            DownloadLinkModel? downloadLinkModel = GetDownloadAsset(downloadLink, item);
+            if (downloadLinkModel == null)
             {
                 return OperationResultModel<ILinkModel>
                     .FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.UNKNOWN));
@@ -208,6 +236,53 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
             version = tag
         });
     }
+
+    private static async Task<OperationResultModel<ILinkModel>> InstallPreparedAssetsAsync(
+        DownloadWorker worker, IReadOnlyList<ILinkModel> links, RepoItemModel item, string itemId, string itemFolder,
+        Func<Task<OperationResultModel<EmptyResult>>> prepareInstalledDestination)
+    {
+        var assets = new List<DownloadLinkModel>();
+        foreach (ILinkModel link in links)
+        {
+            DownloadLinkModel? asset = GetDownloadAsset(link, item);
+            if (asset == null)
+                return OperationResultModel<ILinkModel>.FailureResult(ErrorModel.OnlyErrorCode(PrettyErrorCode.UNKNOWN));
+            assets.Add(asset);
+        }
+
+        var result = await worker.PrepareAndApplyComponentAssetsAsync(assets, itemFolder, prepareInstalledDestination);
+        if (!result.Success)
+        {
+            return result.ErrorHappens
+                ? OperationResultModel<ILinkModel>.FailureResult(result.Error)
+                : OperationResultModel<ILinkModel>.UnSuccessResult();
+        }
+
+        if (worker.IsRestartNeeded)
+            CoreEvents.Instance.InvokeRestartRequired(itemId);
+
+        return OperationResultModel<ILinkModel>.SuccessResult(new APILinkModel
+        {
+            link = assets.LastOrDefault(asset => asset.link != null)?.link ?? "",
+            version = assets.LastOrDefault(asset => !string.IsNullOrEmpty(asset.version))?.version ?? "",
+        });
+    }
+
+    private static DownloadLinkModel? GetDownloadAsset(ILinkModel link, RepoItemModel item) => link switch
+    {
+        APILinkModel apiLink => new DownloadLinkModel
+        {
+            link = apiLink.link,
+            version = apiLink.version,
+            type = item.filetype,
+            archive_root_folder = item.archive_root_folder,
+            actions = "keep",
+            target_executable_file = item.target_executable_file,
+            sha256 = item.sha256,
+        },
+        DownloadLinkModel download => download,
+        _ => null,
+    };
 
     internal static bool CanStageDownloads(RepoItemModel item, IReadOnlyList<ILinkModel> links)
     {
@@ -297,13 +372,17 @@ internal class OnlineItemsInstallationService(HttpClient? downloadClient = null)
             .SuccessResult(links);
     }
 
-    internal void CreateDownloadWorker(string operationId, CancellationTokenSource cancellationTokenSource)
+    internal void CreateDownloadWorker(QueueItemModel item, CancellationTokenSource cancellationTokenSource)
     {
         DeleteDownloadWorker();
 
-        DownloadWorker = new(operationId, cancellationTokenSource.Token, downloadClient);
+        // Install action downloads use the same operation worker as the item's primary assets.
+        DownloadWorker = new(item.OperationId, cancellationTokenSource.Token, downloadClient, GetComponentAssetBudget(item));
         ConnectHandlersToDownloadWorker();
     }
+
+    internal static RequestWorker.ResponseBudget? GetComponentAssetBudget(QueueItemModel item) =>
+        item.ItemId == SharedConstants.ApplicationStoreId ? null : ComponentAssetBudget;
 
     private void DeleteDownloadWorker()
     {
