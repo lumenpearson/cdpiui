@@ -29,6 +29,8 @@ public sealed class ExecutableLease : IDisposable
     private readonly List<(string Path, FileStream Stream)> _files;
     // Files the arguments refer to: locked like the code files, but not part of the fingerprint.
     private readonly List<FileStream> _argumentFiles = new();
+    // Outputs allow ordinary writes, but their names must stay bound until the writer exits.
+    private readonly Dictionary<string, SafeFileHandle> _writeTargets = new(StringComparer.Ordinal);
     private readonly List<SafeFileHandle> _directories = new();
     private readonly HashSet<string> _directoryPaths = new(StringComparer.OrdinalIgnoreCase);
 
@@ -203,7 +205,7 @@ public sealed class ExecutableLease : IDisposable
     /// <summary>
     /// Holds the folders from the allowed root down to the folder of a file the component writes,
     /// so none of them can be renamed, deleted or turned into a link while the component runs.
-    /// An existing file must not be a link or have a second name (hard link).
+    /// Hold an existing regular file without delete sharing. Do not create a missing output.
     /// </summary>
     public void GuardWriteTarget(string target, IEnumerable<string?> allowedRoots)
     {
@@ -217,12 +219,20 @@ public sealed class ExecutableLease : IDisposable
         if (root == null)
             throw new UnauthorizedAccessException($"{fullPath} is outside the application directories.");
 
+        if (fullPath.IndexOf(':', Path.GetPathRoot(fullPath)!.Length) >= 0)
+            throw new UnauthorizedAccessException("A component output must not name a file stream.");
+
         string parent = Path.GetDirectoryName(fullPath)!;
         if (!Directory.Exists(parent))
             throw new UnauthorizedAccessException($"The folder of {fullPath} does not exist.");
 
         HoldDirectories(parent, root);
-        NativeMethods.ValidateExistingWriteTarget(fullPath);
+        if (_writeTargets.ContainsKey(fullPath))
+            return;
+
+        SafeFileHandle? handle = NativeMethods.HoldExistingWriteTarget(fullPath);
+        if (handle != null)
+            _writeTargets.Add(fullPath, handle);
     }
 
     // The caller owns the stream. The lease keeps its path's directories open until disposal.
@@ -305,6 +315,9 @@ public sealed class ExecutableLease : IDisposable
         foreach (FileStream stream in _argumentFiles)
             stream.Dispose();
         _argumentFiles.Clear();
+        foreach (SafeFileHandle handle in _writeTargets.Values)
+            handle.Dispose();
+        _writeTargets.Clear();
         foreach (SafeFileHandle handle in _directories)
             handle.Dispose();
         _directories.Clear();
@@ -347,7 +360,6 @@ public sealed class ExecutableLease : IDisposable
         private const uint GenericRead = 0x80000000;
         private const uint FileShareRead = 0x00000001;
         private const uint FileShareWrite = 0x00000002;
-        private const uint FileShareDelete = 0x00000004;
         private const int FileNotFound = 2;
         private const uint OpenExisting = 3;
         private const uint FileFlagBackupSemantics = 0x02000000;
@@ -410,28 +422,40 @@ public sealed class ExecutableLease : IDisposable
             }
         }
 
-        public static void ValidateExistingWriteTarget(string path)
+        public static SafeFileHandle? HoldExistingWriteTarget(string path)
         {
-            // Inspect the selected name itself. The same open supplies its attributes and link count.
-            using SafeFileHandle handle = CreateFileW(
-                ExtendLongPath(path), GenericRead, FileShareRead | FileShareWrite | FileShareDelete,
+            // Validate and retain the same handle. A second open would leave a gap between the two.
+            SafeFileHandle handle = CreateFileW(
+                ExtendLongPath(path), GenericRead, FileShareRead | FileShareWrite,
                 IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint, IntPtr.Zero);
             if (handle.IsInvalid)
             {
+                int error = Marshal.GetLastWin32Error();
+                int result = Marshal.GetHRForLastWin32Error();
+                handle.Dispose();
                 // Only a missing file is an ordinary future output under the already held parent.
-                if (Marshal.GetLastWin32Error() == FileNotFound)
-                    return;
+                if (error == FileNotFound)
+                    return null;
 
-                throw new IOException($"Cannot inspect the output file {path}.", Marshal.GetHRForLastWin32Error());
+                throw new IOException($"Cannot inspect the output file {path}.", result);
             }
 
-            ByHandleFileInformation information = GetInformation(handle);
-            if ((information.FileAttributes & FileAttributeReparsePoint) != 0)
-                throw new UnauthorizedAccessException($"{path} is a link.");
-            if ((information.FileAttributes & FileAttributeDirectory) != 0)
-                throw new IOException($"The output path {path} is a directory.");
-            if (information.NumberOfLinks > 1)
-                throw new UnauthorizedAccessException($"{path} has more than one name (hard link).");
+            try
+            {
+                ByHandleFileInformation information = GetInformation(handle);
+                if ((information.FileAttributes & FileAttributeReparsePoint) != 0)
+                    throw new UnauthorizedAccessException($"{path} is a link.");
+                if ((information.FileAttributes & FileAttributeDirectory) != 0)
+                    throw new IOException($"The output path {path} is a directory.");
+                if (information.NumberOfLinks > 1)
+                    throw new UnauthorizedAccessException($"{path} has more than one name (hard link).");
+                return handle;
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
         }
 
         private static string ExtendLongPath(string path)

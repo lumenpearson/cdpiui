@@ -197,6 +197,61 @@ public sealed class ExecutableLeaseTests : IDisposable
     }
 
     [Fact]
+    public void GuardReleasesTheExistingOutputOnlyOnDisposal()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string target = Write("data/lists/auto.txt", "original");
+        string other = Write("data/lists/other.txt", "new");
+        string renamed = target + ".moved";
+        string root = Path.Combine(_directory, "data");
+        using (var lease = ExecutableLease.CreateEmpty())
+        {
+            lease.GuardWriteTarget(target, [root]);
+            lease.GuardWriteTarget(target, [root]);
+            Assert.ThrowsAny<IOException>(() => File.Move(target, renamed));
+            Assert.ThrowsAny<IOException>(() => File.Move(other, target, overwrite: true));
+            Assert.ThrowsAny<IOException>(() => File.Delete(target));
+            Assert.Equal("original", File.ReadAllText(target));
+            Assert.Equal("new", File.ReadAllText(other));
+        }
+
+        File.Move(target, renamed);
+        File.Move(other, renamed, overwrite: true);
+        Assert.Equal("new", File.ReadAllText(renamed));
+        File.Delete(renamed);
+    }
+
+    [Fact]
+    public void GuardDoesNotCreateAMissingOutputDuringApproval()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string root = Directory.CreateDirectory(Path.Combine(_directory, "data")).FullName;
+        using var lease = ExecutableLease.CreateEmpty();
+        lease.GuardWriteTarget(Path.Combine(root, "future.txt"), [root]);
+        Assert.Empty(Directory.GetFileSystemEntries(root));
+    }
+
+    [Theory]
+    [InlineData(":other")]
+    [InlineData("::$DATA")]
+    public void GuardRejectsStreamNamesBeforeOpeningAnOutput(string suffix)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string target = Write("data/list.txt", "unchanged");
+        string root = Path.Combine(_directory, "data");
+        using var lease = ExecutableLease.CreateEmpty();
+        Assert.Throws<UnauthorizedAccessException>(() => lease.GuardWriteTarget(target + suffix, [root]));
+        Assert.Equal("unchanged", File.ReadAllText(target));
+        File.Move(target, target + ".moved");
+    }
+
+    [Fact]
     public void ADirectoryCannotBeUsedAsAWriteTargetFile()
     {
         if (!OperatingSystem.IsWindows())
