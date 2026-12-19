@@ -49,7 +49,7 @@ public sealed partial class ProxiFyreSetupPage : TemplatePage, IProxiFyreSetupVi
     {
         PrepareToConnectedForwardAnimate(ActionButtonsGrid, new DirectConnectedAnimationConfiguration());
 
-        Frame.Navigate(typeof(T), null, new SlideNavigationTransitionInfo() { Effect = SlideNavigationTransitionEffect.FromRight });
+        Frame.Navigate<T>(null, new SlideNavigationTransitionInfo() { Effect = SlideNavigationTransitionEffect.FromRight });
     }
 
     private void GetHelpButton_Click(object sender, RoutedEventArgs e)

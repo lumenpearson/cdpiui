@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.Web;
 using CDPIUI.Shared.Extensions;
 
@@ -108,6 +109,25 @@ public class NotificationsMessageModel : MessageBaseModel<NotificationsMessageId
 public class ApplicationMessageModel : MessageBaseModel<ApplicationMessageIds>
 {
     public ApplicationMessageModel() : base(PipeMessageTargetIds.Application) { }
+
+    // Both Windows processes use Environment.TickCount64, measured in milliseconds since boot.
+    public const int UpgradeTimeoutMilliseconds = 8000;
+    private const string UpgradeDeadlineField = "deadlineTickCount64";
+
+    public static ApplicationMessageModel CreateUpgradeClose(long now) =>
+        new()
+        {
+            MessageType = ApplicationMessageIds.CloseIdleGuiForUpgrade,
+            MessageData = new()
+            {
+                { UpgradeDeadlineField, checked(now + UpgradeTimeoutMilliseconds).ToString(CultureInfo.InvariantCulture) }
+            }
+        };
+
+    public bool IsCurrentUpgradeClose(long now) =>
+        MessageType == ApplicationMessageIds.CloseIdleGuiForUpgrade && now >= 0 &&
+        long.TryParse(MessageData?[UpgradeDeadlineField], NumberStyles.None, CultureInfo.InvariantCulture, out long deadline) &&
+        deadline > now && deadline - now <= UpgradeTimeoutMilliseconds;
 }
 
 public class ConditionalLaunchMessageModel : MessageBaseModel<ConditionalLaunchMessageIds>
