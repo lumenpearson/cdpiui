@@ -85,6 +85,7 @@
                     </ucontrols:LargeButton>
                 </controls:UniformGrid>
                 <TextBlock x:Name="SomethingWentWrongStackPanel" l:Uids.Uid="SomethingWentWrongTextBlock" Grid.Row="2" Visibility="Collapsed"/>
+                <TextBlock x:Name="ImportInputLimitMessage" Grid.Row="2" TextWrapping="Wrap" Visibility="Collapsed"/>
                 <StackPanel x:Name="LoadingStackPanel" Grid.Row="2" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
                     <ProgressRing Height="20" Width="20"/>
                     <TextBlock l:Uids.Uid="WorkingOnItTextBlock"/>

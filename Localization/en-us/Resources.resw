@@ -5930,9 +5930,6 @@ Select [Classic] to use GoodbyeDPI-UI style markup</value>
   <data name="ComponentDropFilesOnly" xml:space="preserve">
     <value>Drop files, not folders.</value>
   </data>
-  <data name="ConfigShareAlwaysAskDrop.Content" xml:space="preserve">
-    <value>Always ask</value>
-  </data>
   <data name="DropFilesTextBlock.Text" xml:space="preserve">
     <value>Drop your files here for import to application</value>
   </data>
@@ -6257,6 +6254,9 @@ By enabling this setting, you acknowledge that you have read this information.</
   </data>
   <data name="ConfigImportIssue_IMPORT_FAILED" xml:space="preserve">
     <value>The Config could not be imported: {0}</value>
+  </data>
+  <data name="ConfigImportIssue_INPUT_LIMIT_EXCEEDED" xml:space="preserve">
+    <value>The selected configuration inputs exceed the preview limit. Select fewer files or choose a smaller configuration and related files.</value>
   </data>
   <data name="ConfigImportIssue_EXECUTABLE_LAUNCH_NOT_FOUND" xml:space="preserve">
     <value>The command file does not contain a supported launch of the component executable.</value>

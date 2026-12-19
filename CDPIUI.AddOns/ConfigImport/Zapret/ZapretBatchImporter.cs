@@ -14,9 +14,9 @@ internal static class ZapretBatchImporter
 
         try
         {
-            lines = BatchLogicalLineReader.Read(filePath);
+            lines = BatchLogicalLineReader.Read(context.Input.ReadText(filePath));
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not ConfigImportInputLimitException)
         {
             context.AddError("BATCH_READ_FAILED", exception.Message, filePath);
             return null;
