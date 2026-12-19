@@ -439,7 +439,11 @@ All Store items go to `<DataDirectory>\Store\Items\<store_id>`. `DataDirectory` 
 4. A `.msi` file starts with `msiexec.exe /i "<file>" /passive /norestart`. An `.exe` file starts with `/install /passive /norestart`.
 5. The exit codes `0` and `1638` give `Complete`. `3010` and `1641` give `CompleteRestartRequest`. Other codes give `ExceptionHappens`.
 
-The GUI waits 30 minutes at most for the result.
+The Tray currently approves two ProxiFyre installers for `ASPEWK002`. The Windows Packet Filter package uses MSI. The Microsoft Visual C++ Redistributable uses EXE. An updated file at the same download address still needs a reviewed pair. A signed Store pack also needs approval for each installer it delegates to the Tray.
+
+If the policy is absent, the file differs or Windows cannot confirm the expected signer, the Tray refuses to start the package. Check the Tray notification and installer log. Refresh the Store and check for an application update. If the error continues, report the affected item. Do not start a rejected package manually.
+
+The GUI waits up to 30 minutes. On cancellation or timeout, it asks the Tray to cancel the operation. A cancellation accepted before launch prevents the installer from starting, even if Windows is still checking the signature. After launch, the Tray requests termination and keeps the file open until the process exits. Cancellation cannot undo changes an installer has already made.
 
 For publisher rotation, verify the replacement artifact and its signer on Windows and add the reviewed pair to `StoreInstallerPublisherPolicy` alongside the previous pair for the same Store ID and format. Keep the approved pairs in a tray release before changing the catalog to select the replacement. Remove a superseded pair in a later tray release after the supported catalog and recovery routes use an approved replacement. [Initial publisher and artifact evidence](https://github.com/lumenpearson/cdpiui/issues/326#issuecomment-7360608400)
 
