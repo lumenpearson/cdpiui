@@ -83,9 +83,6 @@ public class PipeClientService : PipeServiceBase
             if (PipeStream is not NamedPipeClientStream pipeStream || !pipeStream.IsConnected)
             {
                 StartTrayProcess();
-                Logger?.CreateErrorLog(nameof(PipeClientService), "Connection timeout");
-
-
                 Process.GetCurrentProcess().Kill();
                 return;
             }
@@ -202,23 +199,41 @@ public class PipeClientService : PipeServiceBase
 
     private void StartTrayProcess()
     {
+        RequestTrayStart(() => Data.Directories.CurrentDirectory, PrivilegedPathTrust.IsProtectedApplicationDirectory,
+            StartElevatedTray, message => Logger?.CreateErrorLog(nameof(PipeClientService), message));
+    }
+
+    internal static void RequestTrayStart(Func<string> getDirectory, Func<string, string?[], bool> isProtectedPath,
+        Action<string> launch, Action<string> reportError)
+    {
         try
         {
-            // The launcher removes the .NET variables of the user profile before it starts the tray.
-            var psi = new ProcessStartInfo(
-                ElevatedLauncherCommand.GetPath(Data.Directories.CurrentDirectory),
-                ElevatedLauncherCommand.GetArguments(ElevatedLauncherCommand.TrayTarget, GetTrayStartupArguments()))
-            {
-                UseShellExecute = true,
-                Verb = "runas"
-            };
-            Process.Start(psi);
+            string directory = getDirectory();
+            string launcherPath = ElevatedLauncherCommand.GetPath(directory);
+            string trayPath = Path.Combine(directory, "CDPIUI_TrayIcon.exe");
+            if (!isProtectedPath(directory, [Environment.ProcessPath, launcherPath, trayPath]))
+                reportError("Cannot start the elevated tray because the installation path did not pass the protection checks.");
+            else
+                launch(launcherPath);
         }
         catch (Exception ex)
         {
             // For example, the user declined the elevation prompt.
-            Logger?.CreateErrorLog(nameof(PipeClientService), $"Cannot start the tray: {ex.Message}");
+            reportError($"Cannot start the tray: {ex.Message}");
         }
+    }
+
+    private static void StartElevatedTray(string launcherPath)
+    {
+        // The launcher removes the .NET variables of the user profile before it starts the tray.
+        var psi = new ProcessStartInfo(
+            launcherPath,
+            ElevatedLauncherCommand.GetArguments(ElevatedLauncherCommand.TrayTarget, GetTrayStartupArguments()))
+        {
+            UseShellExecute = true,
+            Verb = "runas"
+        };
+        Process.Start(psi);
     }
 
     private static string GetTrayStartupArguments()

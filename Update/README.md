@@ -25,8 +25,12 @@ Only the elevated tray starts `Update.exe`. The sequence is as follows:
    (`CDPIUI.Core/Features/ApplicationUpdate.cs`).
 2. The tray receives the message (`CDPIUI.TrayIcon/Helper/Basic/CommandsHandler.cs`) and calls
    `Utils.StartUpdate` (`CDPIUI.TrayIcon/Helper/Utils.cs`).
-3. The tray copies the package to `<install>\.staging\<GUID>\`.
-4. The tray verifies the signed catalog of each layer (`CDPIUI.TrayIcon/Helper/PackageStaging.cs`).
+3. The tray checks that the signed-in desktop user cannot change the installation path or the
+   staging root. It copies the package to a new administrator-only `<install>\.staging\<GUID>\`
+   directory. The elevated ZIP update stops if the installation is writable by the desktop user.
+4. The tray holds the staged package open for reading while it verifies the signed catalogs and
+   records the archive's SHA-256 in a one-use seal beside the package
+   (`CDPIUI.TrayIcon/Helper/PackageStaging.cs`).
 5. The tray starts `Update.exe` with this command line:
 
 ```
@@ -40,7 +44,17 @@ Notes on the arguments (`Update/Program.cs`):
 
 - `--directory-to-zip` is the path of the ZIP package, not of a directory.
 - The tool removes the `"` characters at the start and at the end of each value. A quoted path that ends with `\` gives a trailing `"`.
-- If one of the two arguments is missing, the tool shows an information message and stops.
+- The package must be the tray's existing `<install>\.staging\<GUID>\<file>` copy. The tool
+  rejects links in that path, so caller-selected bytes outside protected staging are not an
+  update capability.
+- The updater independently checks that the installation, staged archive, and seal are protected.
+  It consumes the seal and verifies its hash before the window opens. It extracts the archive
+  through the same read handle it used to verify the hash.
+- The running file must be `Update.exe` in that same application folder; a renamed copy cannot
+  consume an update command.
+- `--destination-directory` must name the folder that contains `Update.exe`. The tool uses that
+  normalized folder as the destination instead of trusting another caller-selected path.
+- Missing, duplicate or unknown arguments make the tool show an information message and stop.
 
 The project has no manifest of its own. The .NET SDK embeds the default manifest (`asInvoker`). Thus `Update.exe` gets the rights of the tray.
 
@@ -56,10 +70,10 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
    - The tool stops all remaining `goodbyeDPI`, `CDPIUI` and `CDPIUI_TrayIcon` processes (`Process.Kill`).
    - The tool waits a maximum of 10 s for each process name. If a process continues to run, the tool does not change files.
 2. **Stage the files.**
-   - The tool checks the selected installation and staging paths for links. It checks the old `<install>\.update-staging` tree before removing it. If the old staging tree cannot be removed, staging stops.
+   - The tool checks the selected installation and staging paths for links. It checks the owner and ACL of an existing staging or backup tree before using it. It keeps directories that fail the check. It checks the old `<install>\.update-staging` tree before removing it. If the old staging tree cannot be removed, staging stops.
    - Before it extracts a file, the tool checks the archive limits of the tray (`ArchivePaths.EnsureWithinLimits`): a maximum of 20000 entries, a maximum of 1 GiB of data and a maximum compression ratio of 200 for an entry of 1 MiB or more. If the archive is not within the limits, the tool stops the update. The tray does this check before it starts the tool. The tool does it again, because a package can reach the tool in a different way.
-   - The tool extracts the package into a new `.update-staging` folder.
-   - The tool stops the update if an entry gives more data than its header says (`ArchivePaths.ExtractToFileBounded`).
+   - The tool creates `.update-staging` with a protected Windows ACL before extracting the package.
+   - The tool checks the number of bytes extracted by `ArchivePaths.ExtractToStreamBounded` and `ArchivePaths.ExtractToFileBounded`. It stops the update if an entry exceeds its declared size.
    - The tool reads the archive folders `layers/0/`, `layers/1/`, ... in sequence. The application makes packages with these folders.
    - If the archive has no `layers/` folders, the tool reads the `CDPIUI/` folder. A published patch has this folder.
    - A file in a later layer replaces the same file from an earlier layer.
@@ -68,10 +82,13 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
 3. **Apply the files.**
    - The tool checks every target, staging and backup path before the first move. It checks each set again before moving the corresponding file into the installation folder.
    - The apply marker name is reserved. Before the first installed-file change, the tool creates and flushes its own marker so the next invocation can detect an interrupted apply.
-   - Before this, the tool moves the existing file to the same relative path in `<install>\.update-backup`.
+   - Before moving a staged file, the tool reads and checks the destination permissions. For a replacement, it preserves the existing file’s access rules. For a new file, it uses the permissions inherited from the destination folder.
+   - If a file already exists, the tool moves it to the same relative path in `<install>\.update-backup`.
+   - The tool moves the staged file into the installation folder. It then applies the access rules at the final path and verifies that the file is protected.
    - The tool does not remove installed files. A patch is differential: it contains only the files that changed. Thus a file that is not in the patch stays in the installation folder.
 4. **Roll back after a failure.**
-   - If a move fails, the tool checks the recovery paths and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
+   - If the tool cannot move a file or check or apply its permissions, it undoes the changes in reverse order.
+   - The tool checks the recovery paths and each backup file’s permissions before restoring it. It removes newly added files. A failed backup replacement leaves any current file in place.
    - If the restore is incomplete, the status becomes `NoOldVersion`.
    - The error message tells the user to install the application again and lists the marker, backup and staging paths. The tool preserves the marker, both folders and any old update manifest for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.
@@ -152,14 +169,18 @@ On Linux or macOS, add `-p:EnableWindowsTargeting=true`. `.github/scripts/build_
 uses the same command and copies `Update.exe` into the release layout. The publish folder must
 contain only `Update.exe`.
 
-The project does not reference `CDPIUI.Shared`, because the tool must not load
-`CDPIUI.Shared.dll` from the folder that it replaces. It compiles two files of `CDPIUI.Shared` as
-links: `Basic/Filesystem/UpdatePackageLayers.cs` and `Basic/Filesystem/ArchivePaths.cs`. Thus the
-tool and the tray use the same layer rule and the same archive limits. With the `UPDATE_TOOL`
-symbol, these classes are `internal` and are in the `Update` namespace.
+The updater must run while it replaces the application files. The project includes shared source
+files directly so it can run without loading `CDPIUI.Shared.dll` from the installation directory.
+With `UPDATE_TOOL`, the shared updater code uses the `Update` namespace.
+
+- `Basic/Filesystem/UpdatePackageLayers.cs` defines the package layers.
+- `Basic/Filesystem/ArchivePaths.cs` validates archive paths and size limits.
+- `Basic/Filesystem/UpdatePackageSeal.cs` defines the one-use seal.
+- `Security/PrivilegedPathTrust.cs` checks Windows ownership and access permissions.
 
 ## Tests
 
-`CDPIUI.Tests/Tools/UpdateInstallHelperTests.cs` tests the path checks, the archive limits, the
-layer sequence, the staging rules (`catalog.cat`, `Update.exe`), the apply step and the rollback.
-The tests do not use the window.
+`CDPIUI.Tests/Tools/UpdateLaunchPolicyTests.cs` tests the sealed package handoff, fixed destination
+and command grammar. `CDPIUI.Tests/Tools/UpdateInstallHelperTests.cs` tests the path
+checks, archive limits, layer sequence, staging rules (`catalog.cat`, `Update.exe`), apply step and
+rollback. The tests do not use the window.

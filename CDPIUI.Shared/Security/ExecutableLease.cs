@@ -37,7 +37,7 @@ public sealed class ExecutableLease : IDisposable
         _files = files;
     }
 
-    /// <summary>A lease that locks nothing, for a portable copy. Dispose it like any other.</summary>
+    /// <summary>A lease that locks nothing because its caller already trusts the protected files.</summary>
     public static ExecutableLease CreateEmpty() => new ExecutableLease(string.Empty, new List<(string, FileStream)>());
 
     /// <summary>The folder whose code files the lease holds: the Store item folder, or the folder of the program.</summary>
@@ -102,6 +102,31 @@ public sealed class ExecutableLease : IDisposable
             throw;
         }
         return new ExecutableLease(root, files);
+    }
+
+    /// <summary>
+    /// Read a leased program through its original handle. The installation's protected
+    /// updater and pending replacement can be outside the lease. A missing file has no identity.
+    /// </summary>
+    public (ulong Volume, ulong Low, ulong High)? ReadFileIdentity(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        foreach (var (filePath, stream) in _files)
+        {
+            if (string.Equals(filePath, fullPath, StringComparison.OrdinalIgnoreCase))
+                return NativeMethods.ReadFileIdentity(stream.SafeFileHandle);
+        }
+
+        try
+        {
+            using var stream = File.Open(fullPath, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            return NativeMethods.ReadFileIdentity(stream.SafeFileHandle);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     public bool Holds(string path)
@@ -282,8 +307,19 @@ public sealed class ExecutableLease : IDisposable
         public uint FileIndexLow;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdInformation
+    {
+        public ulong VolumeSerialNumber;
+        public ulong FileIdLow;
+        public ulong FileIdHigh;
+    }
+
     private static class NativeMethods
     {
+        private const int FileIdInfo = 18;
+        private const int ErrorNotSupported = 50;
+        private const int ErrorInvalidParameter = 87;
         private const uint FileReadAttributes = 0x0080;
         // A handle with attribute access only is exempt from share checks: without data access
         // (listing the folder) its share mode would not stop a rename.
@@ -306,6 +342,10 @@ public sealed class ExecutableLease : IDisposable
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(
+            SafeFileHandle file, int informationClass, out FileIdInformation information, int size);
 
         // Only read sharing: while the handle is open nobody can delete or rename the folder, or
         // open it for writing, which setting a reparse point needs.
@@ -383,6 +423,21 @@ public sealed class ExecutableLease : IDisposable
                 return path;
 
             return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
+        }
+
+        public static (ulong Volume, ulong Low, ulong High) ReadFileIdentity(SafeFileHandle handle)
+        {
+            if (GetFileInformationByHandleEx(handle, FileIdInfo, out FileIdInformation id, Marshal.SizeOf<FileIdInformation>()))
+                return (id.VolumeSerialNumber, id.FileIdLow, id.FileIdHigh);
+
+            int error = Marshal.GetLastWin32Error();
+            if (error is not (ErrorNotSupported or ErrorInvalidParameter))
+                throw new IOException("Cannot read the file identifier.", Marshal.GetHRForLastWin32Error());
+
+            // FAT and some other file systems provide only the older file index.
+            ByHandleFileInformation information = GetInformation(handle);
+            ulong index = ((ulong)information.FileIndexHigh << 32) | information.FileIndexLow;
+            return (information.VolumeSerialNumber, index, 0);
         }
 
         private static ByHandleFileInformation GetInformation(SafeFileHandle handle)

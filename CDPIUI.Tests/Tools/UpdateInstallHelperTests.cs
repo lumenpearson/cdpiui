@@ -44,6 +44,31 @@ public class UpdateInstallHelperTests : IDisposable
         return helper;
     }
 
+    [Theory]
+    [InlineData(".update-backup", false)]
+    [InlineData(".update-staging", true)]
+    public async Task DeniedWorkDirectoryIsPreservedBeforeExtraction(string name, bool containsMarker)
+    {
+        string rejected = Directory.CreateDirectory(Path.Combine(_target, name)).FullName;
+        string marker = Path.Combine(rejected, "prior.txt");
+        if (containsMarker)
+            File.WriteAllText(marker, "earlier working file");
+
+        WriteArchive(("CDPIUI/readme.txt", "ordinary patch content"));
+        var helper = new InstallHelper(enforceProtectedPaths: false,
+            isProtectedWorkingTree: path => !string.Equals(path, rejected, StringComparison.OrdinalIgnoreCase));
+        helper.Init(_archive, _target, "CDPIUI_TrayIcon.exe");
+
+        Assert.Null(await helper.StageAsync());
+        Assert.Equal(InstallError.UnsafeUpdatePath, helper.FinishStatus);
+        Assert.True(Directory.Exists(rejected));
+        if (containsMarker)
+            Assert.Equal("earlier working file", File.ReadAllText(marker));
+        else
+            Assert.Empty(Directory.EnumerateFileSystemEntries(rejected));
+        Assert.False(File.Exists(Staged("readme.txt")));
+    }
+
     private string Staged(string relativePath) => Path.Combine(_target, ".update-staging", relativePath);
 
     private string ApplyMarker => Path.Combine(_target, ApplyMarkerName);
@@ -376,12 +401,15 @@ public class UpdateInstallHelperTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
     }
 
-    [Fact]
-    public async Task StagingRejectsTheReservedMarkerBeforeResettingExistingStage()
+    [Theory]
+    [InlineData(ApplyMarkerName)]
+    [InlineData(".update-staging/item.txt")]
+    [InlineData(".UPDATE-BACKUP/item.txt")]
+    public async Task StagingRejectsAReservedPathBeforeResettingExistingStage(string reservedPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Staged("prior.txt"))!);
         File.WriteAllText(Staged("prior.txt"), "prior bytes");
-        WriteArchive(("CDPIUI/ordinary.txt", "ordinary bytes"), ($"CDPIUI/{ApplyMarkerName}", "reserved"));
+        WriteArchive(("CDPIUI/ordinary.txt", "ordinary bytes"), ($"CDPIUI/{reservedPath}", "reserved"));
 
         var helper = CreateHelper();
         Assert.Null(await helper.StageAsync());
@@ -396,7 +424,9 @@ public class UpdateInstallHelperTests : IDisposable
     [InlineData(ApplyMarkerName)]
     [InlineData("Assets/../.UPDATE-IN-PROGRESS")]
     [InlineData(ApplyMarkerName + "/item.txt")]
-    public async Task ApplyRejectsTheReservedMarkerPathBeforeChangingInstalledFiles(string reservedPath)
+    [InlineData(".update-staging/item.txt")]
+    [InlineData(".UPDATE-BACKUP/item.txt")]
+    public async Task ApplyRejectsAReservedPathBeforeChangingInstalledFiles(string reservedPath)
     {
         string installed = Path.Combine(_target, "report.txt");
         File.WriteAllText(installed, "old report");
