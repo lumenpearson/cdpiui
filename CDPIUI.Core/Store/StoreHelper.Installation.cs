@@ -17,17 +17,18 @@ public partial class StoreHelper
 {
     private async Task ProcessAsync(QueueItemModel qi)
     {
-        using var operationSource = new CancellationTokenSource();
-        _cancellationTokenSource = operationSource;
-        _cancellationToken = operationSource.Token;
+        CancellationTokenSource operationSource = qi.OperationSource;
 
         bool installed = false;
         try
         {
-            qi.Status = "GETR";
-            qi.DownloadStage = qi.Status;
-            ItemDownloadStageChanged?.Invoke(Tuple.Create(qi.OperationId, qi.Status));
-            installed = await InstallItem(qi);
+            if (!operationSource.IsCancellationRequested)
+            {
+                qi.Status = "GETR";
+                qi.DownloadStage = qi.Status;
+                ItemDownloadStageChanged?.Invoke(Tuple.Create(qi.OperationId, qi.Status));
+                installed = await InstallItem(qi);
+            }
             qi.Status = operationSource.IsCancellationRequested && !installed ? "CANC" : "END";
             qi.DownloadStage = qi.Status;
             ItemDownloadStageChanged?.Invoke(Tuple.Create(qi.OperationId, qi.Status));
@@ -43,12 +44,12 @@ public partial class StoreHelper
         }
         finally
         {
-            qi.VerifiedPack?.Dispose();
             _onlineItemsInstallationService.CompleteWork();
-            _cancellationTokenSource = null;
-            _cancellationToken = null;
+            _queueManagerService.CompleteCurrent(qi);
         }
         ItemActionsStopped?.Invoke(qi.ItemId);
+        if (installed && qi.HasLocalPack)
+            LocalPackInstalled?.Invoke(qi.OperationId);
 
         // Only an installed update leaves the list; a failed one is still available.
         var _item = installed ? UpdatesAvailableList.FirstOrDefault(x => x.StoreId == qi.ItemId) : null;
@@ -59,24 +60,22 @@ public partial class StoreHelper
 
         lock (SyncRoot)
         {
-            _queueManagerService.CurrentDownloadingItem = null;
             _queueManagerService.TryProcessNext();
         }
     }
 
     private async Task<bool> InstallItem(QueueItemModel qi)
     {
-        CancellationToken token = _cancellationToken.GetValueOrDefault();
+        CancellationToken token = qi.OperationSource.Token;
         using IDisposable? ownership = await _itemMutations.WaitToEnterAsync(qi.ItemId, token);
         if (ownership == null || token.IsCancellationRequested)
             return false;
 
         bool wasInstalled = DatabaseHelper.Instance.IsItemInstalled(qi.ItemId);
         using StoreFirstInstallStage? firstInstall = CreateFirstInstallStage(qi, wasInstalled);
-        bool localPackPublished = false;
-        var result = await InstallItemWorker(qi, firstInstall, () => localPackPublished = true);
+        var result = await InstallItemWorker(qi, firstInstall);
 
-        if (!result.Success && _cancellationToken?.IsCancellationRequested == true && firstInstall?.IsPublished != true)
+        if (!result.Success && token.IsCancellationRequested && firstInstall?.IsPublished != true)
             return false;
 
         if (!result.Success)
@@ -97,9 +96,8 @@ public partial class StoreHelper
 
             try
             {
-                // A rejected local pack never acquired the final folder for failure cleanup.
-                bool canClean = !qi.HasLocalPack || localPackPublished;
-                if (!wasInstalled && canClean && firstInstall?.CanUseExistingFailureCleanup != false)
+                // Local publication has already restored its old folder or committed its database row.
+                if (!wasInstalled && !qi.HasLocalPack && firstInstall?.CanUseExistingFailureCleanup != false)
                 {
                     if (await TryRemoveItemWhileOwnedAsync(qi.ItemId))
                         StoreItemFolders.DeleteFolderWithoutRecord(qi.ItemId);
@@ -131,7 +129,7 @@ public partial class StoreHelper
     }
 
     private async Task<OperationResultModel<EmptyResult>> InstallItemWorker(
-        QueueItemModel qi, StoreFirstInstallStage? firstInstall, Action onLocalPackPublished)
+        QueueItemModel qi, StoreFirstInstallStage? firstInstall)
     {
         string id = qi.ItemId;
         bool isLocalPack = qi.HasLocalPack;
@@ -145,7 +143,8 @@ public partial class StoreHelper
         bool restartAfterUpdate = false;
         bool finishCommittedFileUpdate = false;
         DatabaseStoreItem? stagedItem = null;
-        CancellationToken cancellationToken = _cancellationToken.GetValueOrDefault();
+        CancellationToken cancellationToken = qi.OperationSource.Token;
+        using var localPublication = isLocalPack ? new StoreItemFolders.LocalPackPublication(qi) : null;
         if (DatabaseHelper.Instance.IsItemInstalled(id))
         {
             if (firstInstall != null)
@@ -207,17 +206,17 @@ public partial class StoreHelper
         }
         else
         {
-            _onlineItemsInstallationService.CreateDownloadWorker(qi, _cancellationTokenSource!);
+            _onlineItemsInstallationService.CreateDownloadWorker(qi, qi.OperationSource);
 
             if (cancellationToken.IsCancellationRequested)
                 return OperationResultModel<EmptyResult>.UnSuccessResult();
 
-            var offlineCopyResult = LocalPackItemReader.Prepare(qi, GetItemInfoFromStoreId, itemsDirectory, cancellationToken);
+            var offlineCopyResult = LocalPackItemReader.Prepare(qi, GetItemInfoFromStoreId, itemsDirectory,
+                localPublication!, cancellationToken);
 
             if (!offlineCopyResult.Success)
                 return offlineCopyResult.ToEmptyResult();
 
-            onLocalPackPublished();
             item = offlineCopyResult.Result.Item3;
             tag = offlineCopyResult.Result.Item1;
             downloadUrl = offlineCopyResult.Result.Item2;
@@ -231,7 +230,7 @@ public partial class StoreHelper
         {
             try
             {
-                if (!firstInstall.PublishUnlessCancelled(_cancellationToken.GetValueOrDefault()))
+                if (!firstInstall.PublishUnlessCancelled(cancellationToken))
                     return OperationResultModel<EmptyResult>.UnSuccessResult();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -245,9 +244,11 @@ public partial class StoreHelper
             return await PrepareApplicationUpdate(itemFolder);
 
         // Once the sole file has committed, finish the corresponding record without running any install actions.
-        CancellationToken? registrationToken = finishCommittedFileUpdate ? CancellationToken.None : _cancellationToken;
-        var addResult = await _itemRegistrar.AddItemToDatabase(tag, downloadUrl, itemFolder, item, requiredItems, registrationToken);
-        if (restartAfterUpdate)
+        CancellationToken registrationToken = finishCommittedFileUpdate ? CancellationToken.None : cancellationToken;
+        var addResult = await _itemRegistrar.AddItemToDatabase(tag, downloadUrl, itemFolder, item, requiredItems,
+            registrationToken, localPublication == null ? null : localPublication.Commit);
+        // A failed local registration still has its rejected files in place until rollback.
+        if (restartAfterUpdate && (!isLocalPack || addResult.Success))
             await ComponentTasksManager.Instance.CreateAndRunNewTask(id);
         return addResult;
 
@@ -314,9 +315,8 @@ public partial class StoreHelper
                 .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.ITEM_NOT_FOUND));
         }
 
-        // Set by ProcessAsync for the whole installation.
         var result = await _onlineItemsInstallationService.DownloadAndInstallItemFromOnlineStore(
-            qi, item, _cancellationTokenSource!, firstInstall, prepareInstalledDestination);
+            qi, item, qi.OperationSource, firstInstall, prepareInstalledDestination);
 
         if (!result.Success && result.ErrorHappens)
         {

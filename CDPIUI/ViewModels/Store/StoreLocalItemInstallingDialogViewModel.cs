@@ -303,13 +303,16 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
         }
     }
 
-    /// <summary>Removes the item from the queue; called before the window closes.</summary>
-    public void Cancel()
+    /// <summary>Keep the dialog open when registration must finish after promotion.</summary>
+    public bool TryCancel()
     {
         _installCancellation.Cancel();
         ReleasePreview();
-        if (_operationId is { } operationId)
-            StoreHelper.Instance.CancelLocalPack(_storeId, operationId);
+        if (_operationId is not { } operationId || StoreHelper.Instance.CancelLocalPack(_storeId, operationId))
+            return true;
+
+        StatusText = _localizer.GetLocalizedString("Finishing");
+        return false;
     }
 
     /// <summary>Cancels the install and stops the queue handlers; called when the window is closed.</summary>

@@ -19,11 +19,13 @@ internal static class LocalPackItemReader
     /// </summary>
     /// <param name="getItemInfo">Finds the catalog entry of the application update.</param>
     /// <param name="itemsDirectory">Root of the current Store item folders</param>
+    /// <param name="publication">Retains the previous item until registration commits.</param>
     /// <param name="cancellationToken">Cancels before the pack is published.</param>
     public static OperationResultModel<Tuple<string?, string?, RepoItemModel>> Prepare(
         QueueItemModel qi,
         Func<string, RepoItemModel?> getItemInfo,
         string itemsDirectory,
+        StoreItemFolders.LocalPackPublication publication,
         CancellationToken cancellationToken = default)
     {
         string id = qi.ItemId;
@@ -58,10 +60,12 @@ internal static class LocalPackItemReader
             return OperationResultModel<Tuple<string?, string?, RepoItemModel>>.UnSuccessResult();
 
         var copyResult = verifiedPack != null
-            ? StoreItemFolders.CopyVerifiedLocalPack(id, itemFolder, verifiedPack)
-            : StoreItemFolders.CopyLocalPack(id, itemFolder, packFilePath);
+            ? StoreItemFolders.CopyVerifiedLocalPack(id, itemFolder, verifiedPack, publication, cancellationToken)
+            : StoreItemFolders.CopyLocalPack(id, itemFolder, packFilePath, publication, cancellationToken);
         if (!copyResult.Success)
-            return OperationResultModel<Tuple<string?, string?, RepoItemModel>>.FailureResult(copyResult.Error);
+            return copyResult.Error == null
+                ? OperationResultModel<Tuple<string?, string?, RepoItemModel>>.UnSuccessResult()
+                : OperationResultModel<Tuple<string?, string?, RepoItemModel>>.FailureResult(copyResult.Error);
 
         if (id == SharedConstants.ApplicationStoreId)
             item = getItemInfo(id);

@@ -15,6 +15,7 @@ A local installation of items and updates is useful in these conditions:
 
 For a `.cdpisignedpack` package, the Store checks the catalog signature and verifies that the package files match the catalog.
 The Store keeps the verified copy shown in the dialog. If you replace the package file, close the dialog and open the new file to select that version.
+You can cancel before the Store starts replacing the item folder. After that, wait for the Store to finish installation or restore the previous folder.
 The Store accepts unsigned `.cdpiconfigpack` packages. During import, it skips files with specified executable, installer or script extensions and ignores install actions.
 A signed package can still contain malware.
 

@@ -25,7 +25,8 @@ internal sealed class StoreItemRegistrar
         string itemFolder,
         RepoItemModel item,
         List<Tuple<string, string>>? requiredItems,
-        CancellationToken? cancellationToken)
+        CancellationToken? cancellationToken,
+        Action? onRegistered = null)
     {
         DatabaseStoreItem databaseStoreItem = CreateDatabaseItem(version, downloadUrl, itemFolder, item, requiredItems);
 
@@ -52,6 +53,8 @@ internal sealed class StoreItemRegistrar
             if (!DatabaseHelper.Instance.AddOrUpdateItem(databaseStoreItem))
                 return OperationResultModel<EmptyResult>
                     .FailureResult(ErrorModel.OnlyErrorCode(StoreInstallErrors.FromException(new IOException($"Cannot save {item.store_id} to the item database."))));
+
+            onRegistered?.Invoke();
 
             // download_easy_designer_annotation_file returns a download request; it was dropped.
             string? afterDownloads = await LScriptCore.RunScript(item.after_install_actions, extraArgs: extraArgs, cancellationToken: cancellationToken);

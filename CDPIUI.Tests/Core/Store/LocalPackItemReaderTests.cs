@@ -29,7 +29,8 @@ public sealed class LocalPackItemReaderTests : IDisposable
         File.WriteAllText(Path.Combine(incoming, "settings.txt"), "incoming settings");
         var request = new QueueItemModel("ITEM01", "test", cleanDirectoryBeforeInstalling: true, packFilePath: incoming);
 
-        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, publication);
 
         Assert.False(result.Success);
         Assert.Equal("ERR_STORE_PACK_NOT_SUPPORTED_TYPE", result.Error.ErrorCode);
@@ -50,7 +51,8 @@ public sealed class LocalPackItemReaderTests : IDisposable
         File.WriteAllText(Path.Combine(incoming, "settings.txt"), "incoming settings");
         var request = new QueueItemModel("ITEM01", "test", cleanDirectoryBeforeInstalling: true, packFilePath: incoming);
 
-        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, new CancellationToken(canceled: true));
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, publication, new CancellationToken(canceled: true));
 
         Assert.False(result.Success);
         Assert.Equal("installed settings", File.ReadAllText(Path.Combine(installed, "settings.txt")));
@@ -67,13 +69,133 @@ public sealed class LocalPackItemReaderTests : IDisposable
         File.WriteAllText(Path.Combine(incoming, "settings.txt"), "incoming settings");
         var request = new QueueItemModel("ITEM01", "test", packFilePath: incoming);
 
-        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, publication);
 
         Assert.True(result.Success);
+        publication.Commit();
         Assert.Equal("1.2.3", result.Result.Item1);
         Assert.Equal("Example settings", result.Result.Item3.name);
         Assert.Equal("incoming settings", File.ReadAllText(Path.Combine(itemsDirectory, "ITEM01", "settings.txt")));
         Assert.False(Directory.Exists(incoming));
+    }
+
+    [Fact]
+    public void CancellingAnAnnouncedPreviewBeforeTheWorkerStartsReleasesOnlyItsScratchFolder()
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "unsigned")).FullName;
+        File.WriteAllText(Path.Combine(source, "init.json"), """{"StoreId":"ITEM01"}""");
+        var queue = new QueueManagerService();
+        using var preview = new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, source, null);
+        var started = new List<string>();
+        queue.ProcessItem += item => started.Add(item.OperationId);
+        bool removed = false;
+        queue.QueueUpdated += () =>
+        {
+            if (!removed && queue.GetCurrentQueueOperationId() == preview.OperationId)
+            {
+                removed = true;
+                Assert.True(queue.RemoveItemFromQueue("ITEM01", preview.OperationId));
+            }
+        };
+
+        Assert.True(preview.TryEnqueue(queue, CancellationToken.None));
+
+        Assert.True(removed);
+        Assert.Empty(started);
+        Assert.Null(queue.CurrentDownloadingItem);
+        Assert.False(Directory.Exists(source));
+    }
+
+    [Fact]
+    public void CancellingAnActiveItemCannotCancelTheNextOperationDuringCallbacks()
+    {
+        var queue = new QueueManagerService();
+        queue.AddItemToQueue("FIRST");
+        queue.AddItemToQueue("SECOND");
+        var first = Assert.IsType<QueueItemModel>(queue.CurrentDownloadingItem);
+        using var registration = first.OperationSource.Token.Register(() =>
+        {
+            queue.CompleteCurrent(first);
+            queue.TryProcessNext();
+        });
+        QueueItemModel? cancelled = null;
+        queue.ItemRemovedFromQueue += item => cancelled = item;
+
+        Assert.True(queue.RemoveItemFromQueue(first.ItemId, first.OperationId));
+
+        Assert.Same(first, cancelled);
+        var second = Assert.IsType<QueueItemModel>(queue.CurrentDownloadingItem);
+        Assert.Equal("SECOND", second.ItemId);
+        Assert.False(second.OperationSource.IsCancellationRequested);
+        Assert.False(queue.RemoveItemFromQueue(second.ItemId, first.OperationId));
+        queue.CompleteCurrent(second);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WorkerExitBeforePromotionReleasesOnlyOwnedPreviewFolders(bool owned)
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "unsigned")).FullName;
+        File.WriteAllText(Path.Combine(source, "init.json"), """{"StoreId":"OTHER"}""");
+        var queue = new QueueManagerService();
+        var request = new QueueItemModel("ITEM01", "selected", packFilePath: source) { OwnsPreviewFolder = owned };
+        Assert.True(queue.TryEnqueue(request));
+        Assert.True(queue.RemoveItemFromQueue(request.ItemId, request.OperationId));
+        queue.CompleteCurrent(request);
+        Assert.Equal(!owned, Directory.Exists(source));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void VerifiedPublicationKeepsPreviousFilesUntilRegistrationAndDeclinesLateCancellation(bool registered)
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "selected")).FullName;
+        string items = Directory.CreateDirectory(Path.Combine(_directory, "items")).FullName;
+        string installed = Directory.CreateDirectory(Path.Combine(items, "ITEM01")).FullName;
+        File.WriteAllText(Path.Combine(installed, "settings.txt"), "old settings");
+        File.WriteAllText(Path.Combine(source, "init.json"), """{"StoreId":"ITEM01"}""");
+        File.WriteAllText(Path.Combine(source, "settings.txt"), "new settings");
+        using VerifiedArchiveSource files = VerifiedArchiveSource.Open(source);
+        using VerifiedArchiveSnapshot snapshot = files.Seal(Path.Combine(_directory, "selected.snapshot"));
+        var queue = new QueueManagerService();
+        var request = new QueueItemModel("ITEM01", "operation") { VerifiedPack = snapshot };
+        Assert.True(queue.TryEnqueue(request));
+        using (var publication = new StoreItemFolders.LocalPackPublication(request))
+        {
+            Assert.True(LocalPackItemReader.Prepare(request, _ => null, items, publication, request.OperationSource.Token).Success);
+            string prior = Assert.Single(Directory.EnumerateDirectories(items, "ITEM01.previous-*"));
+            Assert.Equal("old settings", File.ReadAllText(Path.Combine(prior, "settings.txt")));
+            Assert.False(queue.RemoveItemFromQueue(request.ItemId, request.OperationId));
+            Assert.False(request.OperationSource.IsCancellationRequested);
+            if (registered)
+                publication.Commit();
+        }
+        queue.CompleteCurrent(request);
+
+        Assert.Equal(registered ? "new settings" : "old settings", File.ReadAllText(Path.Combine(installed, "settings.txt")));
+        Assert.Empty(Directory.EnumerateDirectories(items, "ITEM01.previous-*"));
+        Assert.Equal(registered ? 0 : 1, Directory.EnumerateDirectories(items, "ITEM01.unverified-*").Count());
+    }
+
+    [Fact]
+    public void CancellationImmediatelyBeforePromotionLeavesBothFoldersInPlace()
+    {
+        string prior = Directory.CreateDirectory(Path.Combine(_directory, "installed")).FullName;
+        string incoming = Directory.CreateDirectory(Path.Combine(_directory, "incoming")).FullName;
+        File.WriteAllText(Path.Combine(prior, "settings.txt"), "original");
+        File.WriteAllText(Path.Combine(incoming, "settings.txt"), "new");
+        var queue = new QueueManagerService();
+        var request = new QueueItemModel("ITEM01", "operation", packFilePath: incoming);
+        Assert.True(queue.TryEnqueue(request));
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        Assert.True(queue.RemoveItemFromQueue(request.ItemId, request.OperationId));
+        Assert.False(publication.TryPromote(prior, incoming, request.OperationSource.Token));
+        queue.CompleteCurrent(request);
+        Assert.Equal("original", File.ReadAllText(Path.Combine(prior, "settings.txt")));
+        Assert.Equal("new", File.ReadAllText(Path.Combine(incoming, "settings.txt")));
     }
 
     [Fact]
@@ -127,11 +249,17 @@ public sealed class LocalPackItemReaderTests : IDisposable
         preview.Dispose();
         var request = Assert.IsType<QueueItemModel>(queue.CurrentDownloadingItem);
         Assert.Null(request.VerifiedPack);
-        var result = LocalPackItemReader.Prepare(request, _ => null, Path.Combine(_directory, "items"));
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        var result = LocalPackItemReader.Prepare(request, _ => null, Path.Combine(_directory, "items"), publication);
         Assert.True(result.Success);
+        publication.Commit();
         Assert.Null(result.Result.Item3.target_executable_file);
         Assert.Null(result.Result.Item3.before_install_actions);
         Assert.False(Directory.Exists(source));
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "outside.txt"), "unowned");
+        queue.CompleteCurrent(request);
+        Assert.Equal("unowned", File.ReadAllText(Path.Combine(source, "outside.txt")));
         string abandoned = Directory.CreateDirectory(Path.Combine(_directory, "abandoned")).FullName;
         using (new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, abandoned, null)) { }
         Assert.False(Directory.Exists(abandoned));
@@ -162,7 +290,8 @@ public sealed class LocalPackItemReaderTests : IDisposable
         using VerifiedArchiveSnapshot snapshot = files.Seal(Path.Combine(_directory, "selection.snapshot"));
         var request = new QueueItemModel("PREVIEW01", "selected") { VerifiedPack = snapshot };
 
-        var result = LocalPackItemReader.Prepare(request, _ => null, items);
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        var result = LocalPackItemReader.Prepare(request, _ => null, items, publication);
 
         Assert.False(result.Success);
         Assert.Equal("existing settings", File.ReadAllText(Path.Combine(original, "settings.txt")));
@@ -214,9 +343,11 @@ public sealed class LocalPackItemReaderTests : IDisposable
                 VerifiedPack = snapshot,
             };
 
-            var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
+            using var publication = new StoreItemFolders.LocalPackPublication(request);
+            var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, publication);
 
             Assert.True(result.Success);
+            publication.Commit();
             Assert.Equal("Verified settings", result.Result.Item3.name);
             Assert.Equal("bin/verified.exe", result.Result.Item3.target_executable_file);
             Assert.Equal("before", result.Result.Item3.before_install_actions);
@@ -242,9 +373,11 @@ public sealed class LocalPackItemReaderTests : IDisposable
         File.WriteAllText(Path.Combine(installed, "previous.txt"), "previous settings");
         var request = new QueueItemModel("ITEM01", "test") { VerifiedPack = snapshot };
 
-        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory);
+        using var publication = new StoreItemFolders.LocalPackPublication(request);
+        var result = LocalPackItemReader.Prepare(request, _ => null, itemsDirectory, publication);
 
         Assert.True(result.Success);
+        publication.Commit();
         Assert.Equal("Ordinary settings", result.Result.Item3.name);
         Assert.Equal("1.0", result.Result.Item1);
         Assert.Equal("ordinary text", File.ReadAllText(Path.Combine(installed, "settings.txt")));

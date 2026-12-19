@@ -191,8 +191,10 @@ public class CatalogVerifierTests
                 Assert.Equal(preview.OperationId, selected.OperationId);
                 Assert.Same(snapshot, selected.VerifiedPack);
                 string items = Path.Combine(scratch.FullName, "items");
-                var published = LocalPackItemReader.Prepare(selected, _ => null, items);
+                using var publication = new StoreItemFolders.LocalPackPublication(selected);
+                var published = LocalPackItemReader.Prepare(selected, _ => null, items, publication);
                 Assert.True(published.Success);
+                publication.Commit();
                 Assert.Equal("1.0", published.Result.Item1);
                 Assert.Equal("Previewed settings", published.Result.Item3.name);
                 string result = Path.Combine(items, "ITEM01");

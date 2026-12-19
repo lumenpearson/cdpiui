@@ -377,7 +377,8 @@ The client processes a local pack in this sequence:
 1. It extracts the full archive into `TempFiles\Offline\<temporary name>`. A signed pack goes through a `.verify-<GUID>` folder and the catalog check.
 2. The file `init.json` must be in the archive root. Else the error is `ERR_LOCAL_ITEM_UNSUPPORTED`.
 3. `StoreId` must agree with `^[A-Za-z0-9_-]{1,64}$`. It must not be `CDPIUIAppSt` or `LocalUserStorage`.
-4. The queue moves the extracted folder to `Store\Items\<StoreId>`. The old folder moves to `<folder>.previous-<GUID>` and comes back if the move fails.
+4. The queue checks cancellation immediately before it moves the extracted folder to `Store\Items\<StoreId>`. After this point, the queue declines cancellation and finishes registration or recovery.
+   The previous folder stays at `<folder>.previous-<GUID>` until the database accepts the item. On an earlier failure, the Store restores the previous folder and retains the rejected replacement as `<folder>.unverified-<GUID>`. If recovery fails, inspect the paths in the warning log. A failure after the database write does not restore an older folder.
 5. The client registers the item with `filetype` `localPack` and `version_control` `local`. The update check skips it.
 
 The archive limits apply to all local packs. The preview accepts a relative `$DYNAMICIMAGE(...)` file in the pack with the extension `.png`, `.jpg`, `.jpeg`, `.ico`, `.bmp` or `.gif`. It also accepts a bundled image under the app's `Assets` directory. If the declared image is missing or unsupported, the dialog shows the bundled empty icon.

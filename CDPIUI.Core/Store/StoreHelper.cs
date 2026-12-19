@@ -31,9 +31,6 @@ public partial class StoreHelper :
 
     private ApplicationUpdateService? _applicationUpdateService;
 
-    private CancellationTokenSource? _cancellationTokenSource;
-    private CancellationToken? _cancellationToken;
-
     private static StoreHelper? _instance;
     private static readonly object SyncRoot = new object();
 
@@ -52,6 +49,7 @@ public partial class StoreHelper :
     public event Action<string>? StoreInternalErrorHappens;
     public event Action<string>? NowProcessItemActions;
     public event Action<string>? ItemActionsStopped;
+    public event Action<string>? LocalPackInstalled;
 
     public event Action<Tuple<string, ErrorModel>>? ItemInstallingErrorHappens;
     public event Action<Tuple<string, double>>? ItemDownloadSpeedChanged;
@@ -91,7 +89,7 @@ public partial class StoreHelper :
 
         _repositoryLoaderService.InternalErrorHappens += RepositoryLoaderService_InternalErrorHappens;
 
-        _queueManagerService.CurrentItemRemovedFromQueue += QueueManagerService_CurrentItemRemovedFromQueue;
+        _queueManagerService.ItemRemovedFromQueue += QueueManagerService_ItemRemovedFromQueue;
         _queueManagerService.ProcessItem += QueueManagerService_ProcessItem;
         _queueManagerService.QueueUpdated += QueueUpdated; // Possible action issue.
         _queueManagerService.ErrorListUpdated += ErrorListUpdated; // Possible action issue.
@@ -219,11 +217,9 @@ public partial class StoreHelper :
     public QueueItemModel? GetQueueItemFromOperationId(string operationId) =>
         _queueManagerService.GetQueueItemFromOperationId(operationId);
 
-    private void QueueManagerService_CurrentItemRemovedFromQueue()
+    private void QueueManagerService_ItemRemovedFromQueue(QueueItemModel item)
     {
-        ItemDownloadStageChanged?.Invoke(
-            Tuple.Create(_queueManagerService.CurrentDownloadingItem.OperationId, _queueManagerService.CurrentDownloadingItem.Status));
-        _cancellationTokenSource?.Cancel();
+        ItemDownloadStageChanged?.Invoke(Tuple.Create(item.OperationId, "CANC"));
     }
 
     private void QueueManagerService_ProcessItem(QueueItemModel obj)
