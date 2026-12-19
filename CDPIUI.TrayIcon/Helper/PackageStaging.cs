@@ -45,19 +45,56 @@ public static class PackageStaging
         }
     }
 
-    /// <summary>
-    /// Removes packages left from earlier runs, for example by an installer that was started without waiting.
-    /// </summary>
-    public static void CleanUp()
+    private const string PendingInstallerMarker = ".installer-pending";
+
+    // Create the marker before launch. A Tray restart cannot prove that the old consumer exited.
+    internal static void MarkInstallerPending(string stagedPath)
+    {
+        string marker = Path.Combine(Path.GetDirectoryName(stagedPath)!, PendingInstallerMarker);
+        using var created = File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+    }
+
+    private static bool HasPendingInstaller(string directory)
     {
         try
         {
-            if (Directory.Exists(Root))
-                Directory.Delete(Root, true);
+            _ = File.GetAttributes(Path.Combine(directory, PendingInstallerMarker));
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Remove previous stages only when they have no outstanding installer.</summary>
+    public static void CleanUp() => CleanUp(Root);
+
+    internal static void CleanUp(string root)
+    {
+        try
+        {
+            if (!Directory.Exists(root) || File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+                return;
+
+            foreach (string directory in Directory.EnumerateDirectories(root))
+            {
+                if (!Guid.TryParseExact(Path.GetFileName(directory), "N", out _))
+                    continue;
+
+                try
+                {
+                    if (!File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint) && !HasPendingInstaller(directory))
+                        Directory.Delete(directory, recursive: true);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot remove stage {directory}: {error.Message}");
+                }
+            }
         }
         catch (Exception ex)
         {
-            // An installer from an earlier run can still use the files; the next start tries again.
             Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot remove old packages: {ex.Message}");
         }
     }

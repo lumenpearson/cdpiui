@@ -151,16 +151,75 @@ public sealed class StoreInstallerOperationTests : IDisposable
         Assert.Equal(1, _releases);
     }
 
+    [Fact]
+    public async Task FailedWaitRequiresConfirmationBeforeReleaseAndStillReportsTheFailure()
+    {
+        var operation = CreateOperation(_ => _signer);
+        var failure = new IOException("exit observation failed");
+        _consumer.ConfirmExit = timeout =>
+        {
+            Assert.InRange(timeout, 1, 30_000);
+            AssertHeld();
+            Assert.Equal(0, _releases);
+            return true;
+        };
+        var result = operation.RunAsync("runtime.exe", Policy, Installing);
+        _consumer.Exit.SetException(failure);
+
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => result));
+        Assert.Equal(1, _consumer.Confirmations);
+        Assert.True(_consumer.Disposed);
+        Assert.Equal(1, _releases);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnconfirmedExitRetainsInputWithoutLeakingTheHandle(bool throws)
+    {
+        var operation = CreateOperation(_ => _signer);
+        var waitError = new IOException("exit observation failed");
+        var fallbackError = new InvalidOperationException("process unavailable");
+        _consumer.ConfirmExit = timeout =>
+        {
+            Assert.InRange(timeout, 1, 30_000);
+            AssertHeld();
+            return throws ? throw fallbackError : false;
+        };
+        var result = operation.RunAsync("runtime.exe", Policy, Installing);
+        _consumer.Exit.SetException(waitError);
+
+        var aggregate = await Assert.ThrowsAsync<AggregateException>(() => result);
+        Assert.Contains(waitError, aggregate.InnerExceptions);
+        if (throws)
+            Assert.Contains(fallbackError, aggregate.InnerExceptions);
+        else
+            Assert.Contains(aggregate.InnerExceptions, error => error is TimeoutException);
+        Assert.Contains(_stage!, aggregate.Message);
+        Assert.Equal(1, _consumer.Confirmations);
+        Assert.True(_consumer.Disposed);
+        Assert.Equal(0, _releases);
+
+        string orphan = _root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
+        PackageStaging.CleanUp(_root.FullName);
+        Assert.False(Directory.Exists(orphan));
+        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(_stage!)!, ".installer-pending")));
+        Assert.Equal(_approved, File.ReadAllBytes(_stage!));
+        using var exclusive = File.Open(_stage!, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
     private StoreInstallerOperation CreateOperation(Func<FileStream, string?> signer, bool differentBytes = false) =>
         new(source =>
         {
-            _stage = Path.Combine(_root.FullName, source);
+            _stage = Path.Combine(_root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName, source);
             File.WriteAllBytes(_stage, differentBytes ? "different fixture"u8.ToArray() : _approved);
             return _stage;
         }, path =>
         {
             Assert.Equal(_stage, path);
-            using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+            PackageStaging.Release(path);
+            Assert.False(Directory.Exists(Path.GetDirectoryName(path)));
             _releases++;
         }, signer, (program, arguments) =>
         {
@@ -186,6 +245,15 @@ public sealed class StoreInstallerOperationTests : IDisposable
         public bool Disposed { get; private set; }
         public int Kills { get; private set; }
         public Task<int> WaitForExitAsync() => Exit.Task;
+        public Func<int, bool>? ConfirmExit { get; set; }
+        public int Confirmations { get; private set; }
+
+        public bool WaitForExit(int milliseconds)
+        {
+            Confirmations++;
+            return ConfirmExit!(milliseconds);
+        }
+
         public void Kill() => Kills++;
         public void Dispose() => Disposed = true;
     }

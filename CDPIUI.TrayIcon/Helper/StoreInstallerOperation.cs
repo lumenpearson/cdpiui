@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using CDPIUI.TrayIcon.Helper.Basic;
 
 namespace CDPIUI.TrayIcon.Helper;
@@ -6,6 +7,7 @@ namespace CDPIUI.TrayIcon.Helper;
 internal interface IStoreInstallerProcess : IDisposable
 {
     Task<int> WaitForExitAsync();
+    bool WaitForExit(int milliseconds);
     void Kill();
 }
 
@@ -55,6 +57,7 @@ internal sealed class StoreInstallerOperation(
             return new(StoreInstallerVerification.NoPolicy);
 
         string stagedPath = stage(sourcePath);
+        bool mayRelease = true;
         try
         {
             using FileStream held = PackageStaging.OpenForInstallerRead(stagedPath);
@@ -68,31 +71,69 @@ internal sealed class StoreInstallerOperation(
                 if (verification != StoreInstallerVerification.Approved)
                     return new(verification);
 
+                PackageStaging.MarkInstallerPending(stagedPath);
                 process = Path.GetExtension(stagedPath).Equals(".msi", StringComparison.OrdinalIgnoreCase)
                     ? start(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedPath}\" /passive /norestart")
                     : start(stagedPath, "/install /passive /norestart");
+                mayRelease = false;
                 _process = process;
             }
 
-            int exitCode;
+            int? exitCode = null;
+            List<Exception> failures = [];
             try
             {
                 try
                 {
                     installing();
                 }
-                finally
+                catch (Exception error)
                 {
                     // A status notification failure must not release a live consumer's input.
+                    failures.Add(error);
+                }
+
+                try
+                {
                     exitCode = await process.WaitForExitAsync().ConfigureAwait(false);
+                    mayRelease = true;
+                }
+                catch (Exception waitError)
+                {
+                    failures.Add(waitError);
+                    try
+                    {
+                        // This worker can block briefly. Do not retry launch or guess an exit code.
+                        mayRelease = process.WaitForExit(30_000);
+                        if (!mayRelease)
+                            failures.Add(new TimeoutException("The installer did not confirm exit within 30 seconds."));
+                    }
+                    catch (Exception confirmationError)
+                    {
+                        failures.Add(confirmationError);
+                    }
                 }
             }
             finally
             {
                 lock (_gate)
                     _process = null;
-                process.Dispose();
+                try
+                {
+                    process.Dispose();
+                }
+                catch (Exception error)
+                {
+                    failures.Add(error);
+                }
             }
+
+            if (!mayRelease)
+                throw new AggregateException($"Installer exit is unconfirmed. Retained staged input: {stagedPath}", failures);
+            if (failures.Count == 1)
+                ExceptionDispatchInfo.Capture(failures[0]).Throw();
+            if (failures.Count > 1)
+                throw new AggregateException("The installer operation failed.", failures);
 
             lock (_gate)
                 ThrowIfCancelled();
@@ -100,7 +141,8 @@ internal sealed class StoreInstallerOperation(
         }
         finally
         {
-            release(stagedPath);
+            if (mayRelease)
+                release(stagedPath);
         }
     }
 
@@ -112,6 +154,7 @@ internal sealed class StoreInstallerOperation(
             return process.ExitCode;
         }
 
+        public bool WaitForExit(int milliseconds) => process.WaitForExit(milliseconds);
         public void Kill() => process.Kill(entireProcessTree: true);
         public void Dispose() => process.Dispose();
     }

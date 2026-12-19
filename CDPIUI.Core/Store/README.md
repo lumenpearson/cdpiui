@@ -445,6 +445,10 @@ If the policy is absent, the file differs or Windows cannot confirm the expected
 
 The GUI waits up to 30 minutes. On cancellation or timeout, it asks the Tray to cancel the operation. A cancellation accepted before launch prevents the installer from starting, even if Windows is still checking the signature. After launch, the Tray requests termination and keeps the file open until the process exits. Cancellation cannot undo changes an installer has already made.
 
+The Tray creates `.installer-pending` in the staging directory before launch. If the normal exit wait fails, the Tray waits up to 30 more seconds for the same process. Even a confirmed exit then reports the original error. If the second wait also fails or times out, the Tray closes its handles and keeps the staged copy. The installer log records the errors and the path. Startup cleanup skips marked directories, including those left after an interrupted Tray session.
+
+Before retrying, have an administrator confirm that the installer and its child processes have exited. Check the installation state and the logged path. Only then can the administrator remove that specific marked directory under `.staging`. If exit is uncertain, leave the directory in place and report the incident.
+
 For publisher rotation, verify the replacement artifact and its signer on Windows and add the reviewed pair to `StoreInstallerPublisherPolicy` alongside the previous pair for the same Store ID and format. Keep the approved pairs in a tray release before changing the catalog to select the replacement. Remove a superseded pair in a later tray release after the supported catalog and recovery routes use an approved replacement. [Initial publisher and artifact evidence](https://github.com/lumenpearson/cdpiui/issues/326#issuecomment-7360608400)
 
 ## Elevated start
