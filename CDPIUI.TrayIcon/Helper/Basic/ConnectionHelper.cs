@@ -233,7 +233,15 @@ public class PipeServer : PipeServiceBase
         await CommandsHandler.HandleCommandAsync(message);
     }
 
-    internal async Task<bool> SendGuiCloseAndWaitAsync(CancellationToken deadline)
+    internal Task<bool> SendGuiCloseAndWaitAsync(CancellationToken deadline) =>
+        SendGuiCloseAndWaitAsync(new ApplicationMessageModel { MessageType = ApplicationMessageIds.CloseApplicationUI }, deadline);
+
+    internal Task<bool> AskIdleGuiToCloseAsync(ApplicationMessageModel request, CancellationToken deadline) =>
+        request.IsCurrentUpgradeClose(Environment.TickCount64)
+            ? SendGuiCloseAndWaitAsync(request, deadline)
+            : Task.FromResult(false);
+
+    private async Task<bool> SendGuiCloseAndWaitAsync(ApplicationMessageModel message, CancellationToken deadline)
     {
         if (PipeStream is not { IsConnected: true } connection)
             return true;
@@ -253,7 +261,6 @@ public class PipeServer : PipeServiceBase
             if (peerClosed.Task.IsCompleted)
                 return true;
 
-            var message = new ApplicationMessageModel { MessageType = ApplicationMessageIds.CloseApplicationUI };
             if (!await SendMessageOnConnectionAsync(message.ToString(), connection, deadline).WaitAsync(deadline))
                 return peerClosed.Task.IsCompleted;
 
