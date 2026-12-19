@@ -74,17 +74,10 @@ public partial class App
 
     private async Task OpenConditionalTaskImportAsync(string filePath)
     {
-        var imported = ConditionalTaskFileService.Load(filePath);
+        var imported = ConditionalTaskFileService.LoadForImport(filePath);
         var tasksDirectory = ConditionalTaskFileService.GetTasksDirectoryFromSettingsFile(
             SettingsManager.Instance.SettingsFilePath);
-        if (ConditionalTaskFileService.LoadDirectory(tasksDirectory).Any(task =>
-            string.Equals(task.Id, imported.Id, StringComparison.OrdinalIgnoreCase)))
-        {
-            imported.Id = Guid.NewGuid().ToString("D");
-        }
 
-        imported.FilePath = null;
-        imported.IsEnabled = false;
         var editor = await UnsafeCreateNewWindow<ConditionalTaskEditorWindow>(
             activate: false,
             id: ConditionalTaskEditorWindow.WindowIdPrefix + imported.Id);

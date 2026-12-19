@@ -182,7 +182,7 @@ public static class ConditionalTaskFileService
         return Path.Combine(dataDirectory, DirectoryName);
     }
 
-    /// <summary>Reads valid task files for editor and import lookups.</summary>
+    /// <summary>Reads valid task files for the editor.</summary>
     /// <param name="onError">Receives the path and the error of every file that is skipped.</param>
     public static IReadOnlyList<ConditionalTask> LoadDirectory(string directoryPath, Action<string, Exception>? onError = null) =>
         ReadDirectory(directoryPath, executionLimits: null, onError);
@@ -246,6 +246,16 @@ public static class ConditionalTaskFileService
     }
 
     public static ConditionalTask Load(string filePath) => Load(filePath, executionBudget: null);
+
+    public static ConditionalTask LoadForImport(string filePath)
+    {
+        ConditionalTask imported = Load(filePath);
+        // A previous copy can still have recorded consent even after its file is gone.
+        imported.Id = Guid.NewGuid().ToString("D");
+        imported.FilePath = null;
+        imported.IsEnabled = false;
+        return imported;
+    }
 
     private static ConditionalTask Load(string filePath, ConditionalTaskLoadBudget? executionBudget)
     {
