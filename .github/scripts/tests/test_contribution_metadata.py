@@ -4,8 +4,10 @@ import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from task_fixture import valid_issue
+from urllib.error import HTTPError
 from unittest.mock import mock_open, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -93,6 +95,17 @@ class MetadataTests(unittest.TestCase):
         pr["labels"] = [{"name": "type:invented"}, {"name": "area:invented"}]
         self.assertTrue(self.errors(pr))
 
+    def test_an_extra_unsupported_area_is_different_from_a_missing_area(self):
+        pr = valid_pr()
+        pr["labels"] = [{"name": "type:security"}]
+        missing = self.errors(pr)
+        pr["labels"].extend([{"name": "area:security"}, {"name": "area:store"}])
+        extra = self.errors(pr)
+        self.assertIn("Set at least one", missing[0])
+        self.assertIn("unsupported", extra[0].lower())
+        pr["labels"].pop()
+        self.assertEqual([], self.errors(pr))
+
     def test_metadata_correction_and_removal_are_rechecked(self):
         pr = valid_pr()
         pr["milestone"] = None
@@ -146,7 +159,7 @@ class LiveStatusTests(unittest.TestCase):
         env = {"GITHUB_REPOSITORY": "lumenpearson/cdpiui", "PR_NUMBER": "10",
                "GITHUB_TOKEN": "unit-test-placeholder", "GITHUB_SERVER_URL": "https://github.com",
                "GITHUB_RUN_ID": "123"}
-        with patch.dict(metadata.os.environ, env), patch.object(metadata, "urlopen", side_effect=request):
+        with patch.dict(metadata.os.environ, env, clear=True), patch.object(metadata, "urlopen", side_effect=request):
             result = metadata.run_live()
         return result, writes
 
@@ -188,6 +201,29 @@ class LiveStatusTests(unittest.TestCase):
 
 
 class IssueEventTests(unittest.TestCase):
+    def test_issue_event_delivers_failure_then_success_when_the_contract_is_repaired(self):
+        pr = signal_pr()
+        page = [{"number": 10, "body": pr["body"]}]
+        env = {"GITHUB_REPOSITORY": "lumenpearson/cdpiui", "GITHUB_TOKEN": "unit-test-placeholder",
+               "GITHUB_EVENT_NAME": "issues", "ISSUE_NUMBER": "42", "GITHUB_SERVER_URL": "https://github.com",
+               "GITHUB_RUN_ID": "123"}
+        broken = dict(valid_issue(), state="closed")
+        for issue, expected in [(broken, "failure"), (valid_issue(), "success")]:
+            with self.subTest(expected=expected):
+                reads = iter([page, pr, issue, issue, pr])
+                writes = []
+
+                def request(req, timeout):
+                    if req.data:
+                        self.assertTrue(req.full_url.endswith("/statuses/" + pr["head"]["sha"]))
+                        writes.append(json.loads(req.data)["state"])
+                        return io.BytesIO(b"{}")
+                    return io.BytesIO(json.dumps(next(reads)).encode())
+
+                with patch.dict(metadata.os.environ, env, clear=True), patch.object(metadata, "urlopen", side_effect=request):
+                    self.assertEqual(0, metadata.run_live())
+                self.assertEqual(["pending", expected], writes)
+
     def test_all_open_pr_pages_are_checked_for_the_edited_issue(self):
         pages = []
 
@@ -244,8 +280,9 @@ def signal_event(*associated):
 
 
 class WorkflowSignalTests(unittest.TestCase):
-    def run_signal(self, event, pr_reads=(), candidates=(), issue=None):
+    def run_signal(self, event, pr_reads=(), candidates=(), issue_reads=(), summary=None, fail_post=False):
         pr_reads = iter(pr_reads)
+        issue_reads = iter(issue_reads)
         writes = []
         paths = []
 
@@ -254,6 +291,8 @@ class WorkflowSignalTests(unittest.TestCase):
             path = url.path.removeprefix("/repos/lumenpearson/cdpiui/")
             paths.append(path)
             if req.data:
+                if fail_post:
+                    raise HTTPError(req.full_url, 403, "Forbidden", {}, None)
                 writes.append((path, json.loads(req.data)))
                 value = {}
             elif path == "pulls":
@@ -263,7 +302,7 @@ class WorkflowSignalTests(unittest.TestCase):
             elif path == "pulls/10":
                 value = next(pr_reads)
             elif path == "issues/42":
-                value = valid_issue() if issue is None else issue
+                value = next(issue_reads, valid_issue())
             else:
                 self.fail(f"Unexpected API read: {req.full_url}")
             return io.BytesIO(json.dumps(value).encode())
@@ -272,7 +311,9 @@ class WorkflowSignalTests(unittest.TestCase):
                "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_EVENT_PATH": "event.json",
                "GITHUB_TOKEN": "unit-test-placeholder", "GITHUB_SERVER_URL": "https://github.com",
                "GITHUB_RUN_ID": "123"}
-        with patch.dict(metadata.os.environ, env, clear=True), patch("builtins.open", mock_open(read_data=json.dumps(event))), \
+        if summary is not None:
+            env["GITHUB_STEP_SUMMARY"] = str(summary)
+        with patch.dict(metadata.os.environ, env, clear=True), patch.object(metadata, "open", mock_open(read_data=json.dumps(event)), create=True), \
                 patch.object(metadata, "urlopen", side_effect=request):
             result = metadata.run_live()
         return result, paths, writes
@@ -326,23 +367,86 @@ class WorkflowSignalTests(unittest.TestCase):
             with self.subTest(current=current):
                 self.assertEqual((0, ["pulls/10"], []), self.run_signal(signal_event(pr), [current]))
 
-    def test_changed_metadata_or_head_before_write_is_rechecked_only_by_a_fresh_run(self):
+    def test_superseded_signal_never_writes_to_the_replacement(self):
         pr = signal_pr()
-        for latest in (dict(pr, assignees=[]), dict(pr, base={"ref": "other", "repo": {"id": 9}}),
+        for latest in (dict(pr, state="closed"), dict(pr, base={"ref": "other", "repo": {"id": 9}}),
                        dict(pr, head={"sha": "b" * 40, "ref": "dev/a+b", "repo": {"id": 9}})):
             with self.subTest(latest=latest):
-                result, _, writes = self.run_signal(signal_event(pr), [pr, latest])
-                self.assertEqual((1, []), (result, writes))
-        corrected = dict(pr, title="ci: verify current contribution metadata")
-        result, _, writes = self.run_signal(signal_event(pr), [corrected, corrected])
-        self.assertEqual((0, ["success"]), (result, [data["state"] for _, data in writes]))
+                result, _, writes = self.run_signal(signal_event(pr), [pr, latest, latest])
+                self.assertEqual((0, []), (result, writes))
+
+    def test_signal_rechecks_all_metadata_before_posting_one_stable_decision(self):
+        pr = signal_pr()
+        missing = dict(pr, assignees=[])
+        for old, current, expected in [(pr, missing, "failure"), (missing, pr, "success")]:
+            with self.subTest(expected=expected):
+                result, paths, writes = self.run_signal(signal_event(pr), [old, current, current, current])
+                self.assertEqual(0, result)
+                self.assertEqual(4, paths.count("pulls/10"))
+                self.assertEqual(4, paths.count("issues/42"))
+                self.assertEqual([("statuses/" + "a" * 40, expected)],
+                                 [(path, data["state"]) for path, data in writes])
+
+    def test_signal_does_not_reuse_the_first_issue_after_a_change(self):
+        pr = signal_pr()
+        closed = dict(valid_issue(), state="closed")
+        issues = [valid_issue(), closed, closed, closed]
+        result, paths, writes = self.run_signal(signal_event(pr), [pr, pr, pr], issue_reads=issues)
+        self.assertEqual(0, result)
+        self.assertEqual(4, paths.count("issues/42"))
+        self.assertEqual(["failure"], [data["state"] for _, data in writes])
+
+    def test_second_conflict_fails_without_a_status_or_an_unbounded_retry(self):
+        pr = signal_pr()
+        changed = dict(pr, assignees=[])
+        result, paths, writes = self.run_signal(signal_event(pr), [pr, changed, changed, pr])
+        self.assertEqual(4, paths.count("pulls/10"))
+        self.assertEqual((1, []), (result, writes))
 
     def test_invalid_fresh_metadata_posts_failure_on_exact_head(self):
         pr = signal_pr()
         incomplete = dict(pr, assignees=[])
         result, _, writes = self.run_signal(signal_event(pr), [incomplete, incomplete])
-        self.assertEqual((1, [("statuses/" + "a" * 40, "failure")]),
+        self.assertEqual((0, [("statuses/" + "a" * 40, "failure")]),
                          (result, [(path, data["state"]) for path, data in writes]))
+
+    def test_repeated_rejections_are_delivered_and_correction_passes_on_the_same_head(self):
+        pr = signal_pr()
+        invalid = dict(pr, labels=pr["labels"] + [{"name": "area:store"}])
+        with tempfile.TemporaryDirectory() as root:
+            summary = Path(root) / "summary.md"
+            for current, expected in [(invalid, "failure"), (invalid, "failure"), (pr, "success")]:
+                result, _, writes = self.run_signal(signal_event(pr), [current, current], summary=summary)
+                self.assertEqual(0, result)
+                self.assertEqual(1, len(writes))
+                path, data = writes[0]
+                self.assertEqual("statuses/" + pr["head"]["sha"], path)
+                self.assertEqual(("Contribution metadata", expected), (data["context"], data["state"]))
+                self.assertLessEqual(len(data["description"]), 140)
+                if expected == "failure":
+                    self.assertIn("unsupported", data["description"].lower())
+            text = summary.read_text(encoding="utf-8")
+            self.assertIn("PR #10", text)
+            self.assertIn(pr["head"]["sha"], text)
+            self.assertIn("unsupported", text.lower())
+            self.assertIn("success", text)
+
+    def test_untrusted_label_text_cannot_enter_the_summary_or_description(self):
+        pr = signal_pr()
+        pr["labels"].append({"name": "area:input\n::error::not-a-command"})
+        with tempfile.TemporaryDirectory() as root:
+            summary = Path(root) / "summary.md"
+            result, _, writes = self.run_signal(signal_event(pr), [pr, pr], summary=summary)
+            self.assertEqual(0, result)
+            self.assertEqual("failure", writes[0][1]["state"])
+            self.assertNotIn("not-a-command", summary.read_text(encoding="utf-8"))
+            self.assertNotIn("not-a-command", writes[0][1]["description"])
+
+    def test_status_delivery_errors_fail_the_job_for_both_policy_results(self):
+        pr = signal_pr()
+        for current in [pr, dict(pr, assignees=[])]:
+            with self.subTest(valid=bool(current["assignees"])), self.assertRaises(HTTPError):
+                self.run_signal(signal_event(pr), [current, current], fail_post=True)
 
 
 if __name__ == "__main__":

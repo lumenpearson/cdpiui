@@ -22,7 +22,7 @@
 
 - [ ] Link an open owning task with the complete contract in docs/task-lifecycle.md.
 - [ ] Read back actual issue and Project fields; body classification alone is insufficient.
-- [ ] Set exactly one `type:` label and at least one `area:` label.
+- [ ] Use exactly one canonical `type:` and one or more canonical `area:` labels. Remove unsupported labels with either prefix. See `docs/delivery-gates.md`.
 - [ ] Set an assignee and the owning G1–G5 milestone.
 - [ ] Add the PR to the delivery Project. Set Status, Priority, Area and Risk.
 - [ ] Record dependencies and the previous status for blocked work.

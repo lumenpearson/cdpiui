@@ -104,12 +104,22 @@ It reads current PR metadata through the GitHub API.
 It publishes the `Contribution metadata` status on the exact current PR HEAD.
 It never checks out or executes the proposed PR code with write permissions.
 
+Check the commit status on the PR before merging. An automatic run on `main` can succeed after it delivers a **failure** status to a PR.
+That status blocks the merge. Its description gives the first correction. Open **Details** for the complete list in the run summary.
+Use exactly one canonical `type:` label and one or more [documented areas](delivery-gates.md#project-fields).
+Remove unsupported `area:` labels even when a valid one is present. For example, keep `area:security` and remove `area:store` for a Store security fix.
+Correct the fields on the PR or its linked issue and verify the new status on the same HEAD.
+Manual validation also fails the run for an invalid submission. Investigate failed API calls.
+
 PR creation, commits, body edits, labels, assignment and milestone changes start the `Contribution metadata signal` workflow.
 The signal has no token permissions and runs one fixed command without a checkout.
 Its successful completion starts the trusted workflow, which requires an exact match to one open PR and its current HEAD.
 When GitHub omits the PR association, the checker looks up the source owner and branch through the GitHub API and requires one result across open and closed PRs.
-Automatic checks publish only a final result and do not cancel each other.
-The checker rejects a result if the final API reads detect changed issue data, required PR metadata or HEAD.
+Each trusted PR signal publishes only its final decision. One signal cannot cancel another trusted check.
+An edit to a linked issue and a manual dispatch first set the status to `pending`, then publish the final decision.
+The checker discards a result if the final API reads detect changed issue data, required PR metadata or HEAD.
+For a PR signal, it reads all inputs again once. It stops without writing if the PR closed or its identity or HEAD changed.
+If the second set of reads also detects an edit, the run fails. Check the next event or start a manual check.
 The API read and status publication are separate operations. The check does not provide an atomic lock on PR edits.
 Use Actions → Contribution metadata → Run workflow with the PR number if a fork signal awaits approval or if GitHub cannot identify one PR, for example when a branch was reused.
 After a new commit, verify a successful status on that new HEAD.
