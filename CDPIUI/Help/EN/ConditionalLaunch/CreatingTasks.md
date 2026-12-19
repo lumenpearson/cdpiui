@@ -29,6 +29,8 @@ To test a task without a trigger:
 
 Select [Import task from file] or [Export selected task] on the toolbar. Each task is in one `.cdpitask` file.
 
+Each import creates a new, disabled task. If the task stops the network service, save the task and select [Run] to review the request. Approval for a previous copy does not apply.
+
 ### Task reload limits
 
 Each task file can use up to 1 MiB. When the tray reloads tasks for execution, it can load up to 256 files, 8 MiB and 4,096 task objects in total. Task objects include tasks, triggers, actions and parameters.

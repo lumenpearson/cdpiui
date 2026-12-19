@@ -220,13 +220,19 @@ public class ProcessManager : IProcessService
         await StartProcess();
     }
 
-    public static async Task StopService()
+    public static Task StopService() => StopService(RunWinDivertCommandAsync);
+
+    internal static async Task StopService(Func<string, Task<bool>> runCommand)
     {
-        await RunWinDivertCommandAsync("stop WinDivert");
-        await RunWinDivertCommandAsync("delete WinDivert");
+        await runCommand("stop WinDivert");
+        await runCommand("delete WinDivert");
     }
 
-    internal static Task<bool> StopWinDivertForConditionalTask() => RunWinDivertCommandAsync("stop WinDivert");
+    internal static Task<bool> StopWinDivertForConditionalTask() =>
+        StopWinDivertForConditionalTask(RunWinDivertCommandAsync);
+
+    internal static Task<bool> StopWinDivertForConditionalTask(Func<string, Task<bool>> runCommand) =>
+        runCommand("stop WinDivert");
 
     private static async Task<bool> RunWinDivertCommandAsync(string command)
     {

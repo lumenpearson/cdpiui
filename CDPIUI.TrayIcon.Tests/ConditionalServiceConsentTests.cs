@@ -88,6 +88,36 @@ public sealed class ConditionalServiceConsentTests
     }
 
     [Fact]
+    public async Task ReimportWithoutAnExistingTaskCannotReuseItsRecordedApproval()
+    {
+        DirectoryInfo directory = Directory.CreateTempSubdirectory("cdpiui-consent-");
+        try
+        {
+            var fixture = new Fixture();
+            fixture.Task.IsEnabled = false;
+            string tasks = Path.Combine(directory.FullName, "tasks");
+            string original = ConditionalTaskFileService.Save(fixture.Task, tasks);
+            Assert.Equal(ConditionalServiceResult.Stopped, await fixture.RunAsync(manual: true));
+
+            string exported = Path.Combine(directory.FullName, "export.cdpitask");
+            File.Move(original, exported);
+            Assert.Empty(ConditionalTaskFileService.LoadDirectory(tasks));
+            var imported = ConditionalTaskFileService.LoadForImport(exported);
+            ConditionalTaskFileService.Save(imported, tasks);
+
+            var consent = fixture.CreateConsent();
+            Assert.Equal(ConditionalServiceResult.Stopped, await consent.StopAsync(imported, manual: true));
+            Assert.Equal(2, fixture.Prompts);
+            Assert.Equal(2, fixture.Stops);
+            Assert.NotEqual(fixture.Task.Id, imported.Id);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SnapshotThatChangesDuringPromptCannotBeSavedOrRun()
     {
         var fixture = new Fixture();
@@ -134,6 +164,42 @@ public sealed class ConditionalServiceConsentTests
         Assert.Equal((false, false), await ConditionalActionExecutor.ExecuteTaskAsync(fixture.Task, fixture.CreateConsent(), manual: true));
         Assert.Equal(0, fixture.Prompts);
         Assert.Equal(0, fixture.Stops);
+    }
+
+    [Theory]
+    [InlineData(false, false, false, true, "before")]
+    [InlineData(false, false, false, false, "before,after")]
+    [InlineData(true, false, false, true, "before,prompt")]
+    [InlineData(true, false, false, false, "before,prompt,after")]
+    [InlineData(true, true, false, true, "before,prompt,stop")]
+    [InlineData(true, true, false, false, "before,prompt,stop,after")]
+    [InlineData(true, true, true, true, "before,prompt,stop,after")]
+    public async Task MixedActionsRespectOrderAndStopAfterError(
+        bool manual, bool accept, bool stopWorks, bool stopAfterError, string expected)
+    {
+        var calls = new List<string>();
+        var fixture = new Fixture
+        {
+            Accept = accept,
+            StopWorks = stopWorks,
+            OnPrompt = () => calls.Add("prompt"),
+            BeforeService = () => calls.Add("stop"),
+        };
+        var before = new ConditionalAction { Type = ConditionalActionType.Wait };
+        var after = new ConditionalAction { Type = ConditionalActionType.ShowNotification };
+        fixture.Task.Actions = [before, new ConditionalAction { Type = ConditionalActionType.StopNetworkService }, after];
+        fixture.Task.StopAfterError = stopAfterError;
+
+        var outcome = await ConditionalActionExecutor.ExecuteTaskAsync(
+            fixture.Task, fixture.CreateConsent(), manual, (action, _) =>
+            {
+                calls.Add(action == before ? "before" : action == after ? "after" : "unexpected");
+                return Task.FromResult(ConditionalActionResult.Ok());
+            });
+
+        Assert.Equal(expected, string.Join(",", calls));
+        Assert.Equal((!accept, accept && !stopWorks), outcome);
+        Assert.Equal(accept ? 1 : 0, fixture.Stops);
     }
 
     [Theory]

@@ -17,8 +17,13 @@ internal static class ConditionalActionExecutor
     private static readonly ConcurrentDictionary<string, TaskCompletionSource<ConditionalActionResult>>
         PendingCoreActions = new(StringComparer.OrdinalIgnoreCase);
 
-    public static async Task<(bool ApprovalRequired, bool ServiceFailed)> ExecuteTaskAsync(
-        ConditionalTask task, ConditionalServiceConsent consent, bool manual)
+    public static Task<(bool ApprovalRequired, bool ServiceFailed)> ExecuteTaskAsync(
+        ConditionalTask task, ConditionalServiceConsent consent, bool manual) =>
+        ExecuteTaskAsync(task, consent, manual, ExecuteActionAsync);
+
+    internal static async Task<(bool ApprovalRequired, bool ServiceFailed)> ExecuteTaskAsync(
+        ConditionalTask task, ConditionalServiceConsent consent, bool manual,
+        Func<ConditionalAction, string, Task<ConditionalActionResult>> executeOrdinaryAction)
     {
         bool serviceApprovalRequired = false;
         bool serviceFailed = false;
@@ -41,7 +46,7 @@ internal static class ConditionalActionExecutor
                 }
                 else
                 {
-                    result = await ExecuteActionAsync(action, task.Name);
+                    result = await executeOrdinaryAction(action, task.Name);
                 }
             }
             catch (Exception ex)
