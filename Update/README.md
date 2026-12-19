@@ -72,8 +72,8 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
 2. **Stage the files.**
    - The tool checks the selected installation and staging paths for links. It checks the owner and ACL of an existing staging or backup tree before using it. It keeps directories that fail the check. It checks the old `<install>\.update-staging` tree before removing it. If the old staging tree cannot be removed, staging stops.
    - Before it extracts a file, the tool checks the archive limits of the tray (`ArchivePaths.EnsureWithinLimits`): a maximum of 20000 entries, a maximum of 1 GiB of data and a maximum compression ratio of 200 for an entry of 1 MiB or more. If the archive is not within the limits, the tool stops the update. The tray does this check before it starts the tool. The tool does it again, because a package can reach the tool in a different way.
-   - The tool creates `.update-staging` with a protected Windows ACL before extracting the package. Before the updater moves a staged file into the installation, it applies the destination's access policy. It keeps the existing file's access rules for a replacement and uses the destination directory's inherited rules for a new file.
-   - The tool stops the update if an entry gives more data than its header says (`ArchivePaths.ExtractToFileBounded`).
+   - The tool creates `.update-staging` with a protected Windows ACL before extracting the package.
+   - The tool checks the number of bytes extracted by `ArchivePaths.ExtractToStreamBounded` and `ArchivePaths.ExtractToFileBounded`. It stops the update if an entry exceeds its declared size.
    - The tool reads the archive folders `layers/0/`, `layers/1/`, ... in sequence. The application makes packages with these folders.
    - If the archive has no `layers/` folders, the tool reads the `CDPIUI/` folder. A published patch has this folder.
    - A file in a later layer replaces the same file from an earlier layer.
@@ -82,10 +82,13 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
 3. **Apply the files.**
    - The tool checks every target, staging and backup path before the first move. It checks each set again before moving the corresponding file into the installation folder.
    - The apply marker name is reserved. Before the first installed-file change, the tool creates and flushes its own marker so the next invocation can detect an interrupted apply.
-   - Before this, the tool moves the existing file to the same relative path in `<install>\.update-backup`.
+   - Before moving a staged file, the tool reads and checks the destination permissions. For a replacement, it preserves the existing file’s access rules. For a new file, it uses the permissions inherited from the destination folder.
+   - If a file already exists, the tool moves it to the same relative path in `<install>\.update-backup`.
+   - The tool moves the staged file into the installation folder. It then applies the access rules at the final path and verifies that the file is protected.
    - The tool does not remove installed files. A patch is differential: it contains only the files that changed. Thus a file that is not in the patch stays in the installation folder.
 4. **Roll back after a failure.**
-   - If a move fails, the tool checks the recovery paths and the backup file permissions and restores the applied files from the backup folder in reverse sequence. A failed backup replacement leaves any current file in place.
+   - If the tool cannot move a file or check or apply its permissions, it undoes the changes in reverse order.
+   - The tool checks the recovery paths and each backup file’s permissions before restoring it. It removes newly added files. A failed backup replacement leaves any current file in place.
    - If the restore is incomplete, the status becomes `NoOldVersion`.
    - The error message tells the user to install the application again and lists the marker, backup and staging paths. The tool preserves the marker, both folders and any old update manifest for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.
