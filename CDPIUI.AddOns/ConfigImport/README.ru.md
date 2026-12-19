@@ -276,6 +276,8 @@ Issues contains no item with Severity == Error
 
 Мастер применяет общий лимит к выбранным файлам BAT, CMD, TXT и JSON и к текстовым файлам и скриптам, которые они подключают. Размер одного файла ограничен 1 МиБ. На одну операцию допускается до 8 МиБ, 128 чтений файлов и 4 194 304 кодовых единиц UTF-16. Поиск компонента и импорт используют один проверенный текст для каждого источника.
 
+При превышении лимита `FindMatchingTargets` и `ConfigImportPreview.Analyze` выбрасывают исключение `ConfigImportInputLimitException`. Его свойство `InputPath` указывает на файл. Публичный метод `ConfigImportService.Import` возвращает результат с ошибкой `INPUT_LIMIT_EXCEEDED`.
+
 При превышении лимита мастер возвращается к выбору файлов. Выберите меньше файлов или используйте пресет и связанные файлы меньшего размера. Для архивов ConfigShare действуют отдельные лимиты.
 
 ## Импорт Zapret
@@ -826,6 +828,7 @@ $GETCURRENTDIR()/Lua/Converted/<importId>/file.lua
 | `TARGET_REQUIRED` | Error | ID компонента не выбран |
 | `EXECUTABLE_REQUIRED` | Error | В записи цели нет исполняемого файла |
 | `UNSUPPORTED_FORMAT` | Error | Выбранный анализатор не поддерживает расширение |
+| `INPUT_LIMIT_EXCEEDED` | Error | При вызове `Import` исходный или подключённый файл превысил лимит предварительного просмотра |
 | `IMPORT_FAILED` | Error | Во время анализа произошло необработанное исключение |
 | `EXECUTABLE_LAUNCH_NOT_FOUND` | Error | В общем файле BAT или CMD нет запуска выбранного исполняемого файла |
 | `MULTIPLE_EXECUTABLE_LAUNCHES` | Error | В файле больше одного запуска выбранного исполняемого файла |
@@ -1024,6 +1027,7 @@ winws2.exe --hostlist=%LISTS% --lua-desync=fake
 
 В `CDPIUI.Tests/AddOns` есть тесты для этого дополнения:
 
+- `ConfigImportInputBudgetTests.cs` проверяет ограничения на объём данных, число чтений и длину текста в кодовых единицах UTF-16 для выбранных и подключённых файлов. Тесты также проверяют, что поиск компонента и разбор читают подключённый файл только один раз.
 - `ConfigImportServiceTests.cs` проверяет `ConfigImportService.TryParseSet`, предупреждение `REFERENCED_FILE_OUTSIDE_SOURCE` и то, что установщик не копирует ресурс вне исходной папки;
 - `ZapretConfigImportServiceTests.cs` проверяет `TrimShellTail`, `ExpandFileModifiers` и предупреждение `REFERENCED_FILE_OUTSIDE_SOURCE`;
 - `ConfigImportGoldenTests.cs` импортирует файлы BAT Flowseal из `TestData/ConfigImport` обоими анализаторами. Тест сравнивает результаты с ожидаемыми файлами рядом с файлами BAT.
