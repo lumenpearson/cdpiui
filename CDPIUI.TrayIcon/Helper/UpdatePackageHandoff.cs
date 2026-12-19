@@ -18,10 +18,16 @@ internal static class UpdatePackageHandoff
             if (!await verify(stagedFile))
                 return false;
 
+            bool msi = Path.GetExtension(stagedFile).Equals(".msi", StringComparison.OrdinalIgnoreCase);
+            if (msi)
+                PackageStaging.MarkInstallerPending(stagedFile);
+
             // A launch exception leaves the outcome unknown. Only a null result confirms no start.
             releaseUnused = false;
             using Process? process = launch(stagedFile);
             releaseUnused = process is null;
+            if (msi && process != null)
+                PackageStaging.RecordMsiClient(stagedFile, process);
             return process is not null;
         }
         finally
