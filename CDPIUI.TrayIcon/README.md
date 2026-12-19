@@ -28,7 +28,7 @@ The pipe protocol is in [CDPIUI.Shared/Pipe/README.md](../CDPIUI.Shared/Pipe/REA
 
 `Program.cs` (`Programm.Main`) does these steps:
 
-1. If the arguments contain `--uninstall-cleanup`, it runs `UninstallHelper.Cleanup` and exits.
+1. If the command line includes `--uninstall-cleanup`, the tray exits before normal startup. It first runs `UninstallHelper.Cleanup` only if SYSTEM supplied that argument alone.
 2. It gets the mutex `Global\CDPIUI_TrayInstance`. It waits up to 10 seconds. If another tray has the mutex, it exits. An abandoned mutex is accepted.
 3. At startup, `PackageStaging.CleanUp` removes unused protected stages under `.staging`. It keeps a pending portable update seal or an installer stage marked with `.installer-pending`. Active consumers hold their files open without delete sharing.
 4. It restores a proxy backup that a previous tray left (`RegeditHelper.RestoreLeftoverSnapshot`).
@@ -52,7 +52,7 @@ running. The regular menu command is separate. See [MSI upgrade](../NewSetup/REA
 
 | Argument | Effect |
 |---|---|
-| `--uninstall-cleanup` | Runs the uninstall cleanup and exits. |
+| `--uninstall-cleanup` | Runs cleanup only for SYSTEM with no other arguments. In all other cases, the tray exits without cleanup. |
 | `--autorun` | Asks the GUI for the startup strings of all autorun components (`GetAllStartupStrings`). It tries again each 5 seconds until the send succeeds. It shows the "minimized to tray" notification if `NOTIFICATIONS/trayHide` is `true`. |
 | `--show-ui` | Starts the GUI. |
 | `--gui-args:<data>` | With `--show-ui`: the arguments for the GUI. `GuiActivationArguments` decodes them. |
