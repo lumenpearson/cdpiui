@@ -5,8 +5,60 @@ namespace CDPIUI.TrayIcon.Tests;
 
 public class UpdatePackageHandoffTests
 {
-    [Fact]
-    public void TryLaunch_ReleasesOnlyTheStagedCopyWhenNoProcessWasReturned()
+    [Theory]
+    [InlineData("Setup.MSI")]
+    [InlineData("update.cdpipatch")]
+    public async Task TryLaunch_KeepsTheSelectedBytesReadOnlyAtLaunch(string name)
+    {
+        var root = Directory.CreateTempSubdirectory("update-handoff-");
+        string directory = root.CreateSubdirectory("stage").FullName;
+        string stage = Path.Combine(directory, name);
+        string original = Path.Combine(root.FullName, name);
+        try
+        {
+            File.WriteAllText(original, "selected");
+            File.Copy(original, stage);
+            bool verified = false;
+            bool launched = await UpdatePackageHandoff.TryLaunchVerifiedAsync(stage, async path =>
+            {
+                Assert.Equal(stage, path);
+                AssertHeld(path);
+                await Task.Yield();
+                File.WriteAllText(original, "changed");
+                AssertHeld(path);
+                verified = true;
+                return true;
+            }, path =>
+            {
+                Assert.True(verified);
+                Assert.Equal(stage, path);
+                AssertHeld(path);
+                Assert.Throws<IOException>(() => Directory.Move(directory, Path.Combine(root.FullName, "moved")));
+                return new Process();
+            }, File.Delete);
+
+            Assert.True(launched);
+            Assert.Equal("changed", File.ReadAllText(original));
+            using var exclusive = File.Open(stage, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static void AssertHeld(string stage)
+    {
+        Assert.Equal("selected", File.ReadAllText(stage));
+        var error = Assert.Throws<IOException>(() =>
+            File.Open(stage, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete).Dispose());
+        Assert.Equal(32, error.HResult & 0xffff);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TryLaunch_ReleasesOnlyTheStagedCopyAfterRefusalOrNoProcess(bool verified)
     {
         string source = Path.GetTempFileName();
         string stage = Path.GetTempFileName();
@@ -18,13 +70,21 @@ public class UpdatePackageHandoffTests
             File.WriteAllText(other, "unrelated");
             int releaseCount = 0;
 
-            bool launched = UpdatePackageHandoff.TryLaunch(stage, () => null, path =>
+            int launches = 0;
+            bool launched = await UpdatePackageHandoff.TryLaunchVerifiedAsync(stage, _ => Task.FromResult(verified), _ =>
+            {
+                launches++;
+                return null;
+            }, path =>
             {
                 releaseCount++;
+                Assert.Equal(stage, path);
+                File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
                 File.Delete(path);
             });
 
             Assert.False(launched);
+            Assert.Equal(verified ? 1 : 0, launches);
             Assert.Equal(1, releaseCount);
             Assert.False(File.Exists(stage));
             Assert.Equal("original", File.ReadAllText(source));
@@ -39,14 +99,15 @@ public class UpdatePackageHandoffTests
     }
 
     [Fact]
-    public void TryLaunch_PreservesTheCopyForAReturnedProcess()
+    public async Task TryLaunch_PreservesTheCopyForAReturnedProcess()
     {
         string stage = Path.GetTempFileName();
         try
         {
             File.WriteAllText(stage, "staged");
 
-            Assert.True(UpdatePackageHandoff.TryLaunch(stage, () => new Process(), File.Delete));
+            Assert.True(await UpdatePackageHandoff.TryLaunchVerifiedAsync(
+                stage, _ => Task.FromResult(true), _ => new Process(), File.Delete));
             Assert.Equal("staged", File.ReadAllText(stage));
         }
         finally
@@ -56,7 +117,7 @@ public class UpdatePackageHandoffTests
     }
 
     [Fact]
-    public void TryLaunch_PreservesTheCopyWhenTheLaunchOutcomeIsUnknown()
+    public async Task TryLaunch_PreservesTheCopyWhenTheLaunchOutcomeIsUnknown()
     {
         string stage = Path.GetTempFileName();
         try
@@ -64,13 +125,51 @@ public class UpdatePackageHandoffTests
             File.WriteAllText(stage, "staged");
             var launchError = new InvalidOperationException("Test launch error");
 
-            var actualError = Assert.Throws<InvalidOperationException>(() =>
-            {
-                UpdatePackageHandoff.TryLaunch(stage, () => throw launchError, File.Delete);
-            });
+            var actualError = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                UpdatePackageHandoff.TryLaunchVerifiedAsync(
+                    stage, _ => Task.FromResult(true), _ => throw launchError, File.Delete));
 
             Assert.Same(launchError, actualError);
             Assert.Equal("staged", File.ReadAllText(stage));
+        }
+        finally
+        {
+            File.Delete(stage);
+        }
+    }
+
+    [Fact]
+    public async Task TryLaunch_ClosesTheInputBeforeReleasingAFailedVerification()
+    {
+        string stage = Path.GetTempFileName();
+        try
+        {
+            var failure = new InvalidDataException("Test verification failure");
+            var actual = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                UpdatePackageHandoff.TryLaunchVerifiedAsync(stage, _ => Task.FromException<bool>(failure),
+                    _ => throw new InvalidOperationException("Unexpected launch"), File.Delete));
+
+            Assert.Same(failure, actual);
+            Assert.False(File.Exists(stage));
+        }
+        finally
+        {
+            File.Delete(stage);
+        }
+    }
+
+    [Fact]
+    public async Task TryLaunch_DoesNotVerifyLaunchOrRemoveAnUnavailableInput()
+    {
+        string stage = Path.GetTempFileName();
+        try
+        {
+            using var busy = File.Open(stage, FileMode.Open, FileAccess.Write, FileShare.None);
+            await Assert.ThrowsAsync<IOException>(() => UpdatePackageHandoff.TryLaunchVerifiedAsync(
+                stage, _ => throw new InvalidOperationException("Unexpected verification"),
+                _ => throw new InvalidOperationException("Unexpected launch"),
+                _ => throw new InvalidOperationException("Unexpected release")));
+            Assert.True(File.Exists(stage));
         }
         finally
         {

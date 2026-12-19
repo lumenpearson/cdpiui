@@ -132,30 +132,28 @@ public class Utils
         }
 
         bool isMsi = string.Equals(Path.GetExtension(stagedFile), ".msi", StringComparison.OrdinalIgnoreCase);
-        if (isMsi)
+        bool started;
+        try
         {
-            // The release workflow signs Setup.msi with the certificate that signs the catalogs.
-            if (!PackageStaging.HasPinnedSignature(stagedFile, Secret.TrustedCertificates))
-            {
-                PackageStaging.Release(stagedFile);
-                NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
-                return;
-            }
+            started = await UpdatePackageHandoff.TryLaunchVerifiedAsync(stagedFile,
+                path => isMsi
+                    ? Task.FromResult(PackageStaging.HasPinnedSignature(path, Secret.TrustedCertificates))
+                    : PackageStaging.VerifyUpdatePackageAsync(path),
+                path => isMsi
+                    ? RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{path}\" /qn+")
+                    : RunHelper.Run(Path.Combine(GetDataDirectory(), "Update.exe"), $"--directory-to-zip \"{path}\" --destination-directory \"{GetDataDirectory()}\" --language {LocaleHelper.GetLanguage()}"),
+                PackageStaging.Release);
         }
-        else if (!await PackageStaging.VerifyUpdatePackageAsync(stagedFile))
+        catch (Exception ex)
         {
-            PackageStaging.Release(stagedFile);
+            Logger.Instance.CreateErrorLog(nameof(Utils), $"Cannot verify or start the staged update {stagedFile}: {ex.Message}");
             NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
             return;
         }
 
-        if (!UpdatePackageHandoff.TryLaunch(stagedFile,
-            () => isMsi
-                ? RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedFile}\" /qn+")
-                : RunHelper.Run(Path.Combine(GetDataDirectory(), "Update.exe"), $"--directory-to-zip \"{stagedFile}\" --destination-directory \"{GetDataDirectory()}\" --language {LocaleHelper.GetLanguage()}"),
-            PackageStaging.Release))
+        if (!started)
         {
-            Logger.Instance.CreateErrorLog(nameof(Utils), "The update process did not start.");
+            Logger.Instance.CreateErrorLog(nameof(Utils), "The staged update failed verification or the update process did not start.");
             NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
             return;
         }

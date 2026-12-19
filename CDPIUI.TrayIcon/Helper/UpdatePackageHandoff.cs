@@ -1,16 +1,33 @@
 using System.Diagnostics;
+using CDPIUI.Shared.Security;
 
 namespace CDPIUI.TrayIcon.Helper;
 
 internal static class UpdatePackageHandoff
 {
-    internal static bool TryLaunch(string stagedFile, Func<Process?> launch, Action<string> release)
+    internal static async Task<bool> TryLaunchVerifiedAsync(
+        string stagedFile, Func<string, Task<bool>> verify, Func<string, Process?> launch, Action<string> release)
     {
-        using Process? process = launch();
-        if (process is not null)
-            return true;
+        // Do not remove a path we could not bind or a copy a consumer might already be using.
+        bool releaseUnused = false;
+        try
+        {
+            using var parents = ExecutableLease.CreateEmpty();
+            using FileStream held = parents.OpenReadWithHeldParents(stagedFile);
+            releaseUnused = true;
+            if (!await verify(stagedFile))
+                return false;
 
-        release(stagedFile);
-        return false;
+            // A launch exception leaves the outcome unknown. Only a null result confirms no start.
+            releaseUnused = false;
+            using Process? process = launch(stagedFile);
+            releaseUnused = process is null;
+            return process is not null;
+        }
+        finally
+        {
+            if (releaseUnused)
+                release(stagedFile);
+        }
     }
 }
