@@ -10,12 +10,6 @@ using CDPIUI.Helper.BlockCheck2;
 
 namespace CDPIUI.Helper.AddOns.BlockCheck2;
 
-public sealed record BlockCheckReportHistoryEntry(
-    string FilePath,
-    BlockCheckReport Report,
-    long FileSize,
-    DateTimeOffset LastWriteTimeUtc);
-
 public sealed class BlockCheckReportHistoryService
 {
     public const int MaximumReportCount = 50;
@@ -71,48 +65,14 @@ public sealed class BlockCheckReportHistoryService
     }
 
     public async Task<IReadOnlyList<BlockCheckReportHistoryEntry>> LoadAsync(
-        CancellationToken cancellationToken = default)
-    {
-        if (!Directory.Exists(HistoryDirectory))
-        {
-            return [];
-        }
-
-        List<BlockCheckReportHistoryEntry> entries = [];
-        foreach (string filePath in Directory.EnumerateFiles(
-                     HistoryDirectory,
-                     "*.json",
-                     SearchOption.TopDirectoryOnly))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                string json = await File.ReadAllTextAsync(filePath, cancellationToken);
-                BlockCheckReport report = _serializer.DeserializeJson(json)
-                    ?? throw new InvalidDataException("The report is empty.");
-                FileInfo file = new(filePath);
-                entries.Add(new BlockCheckReportHistoryEntry(
-                    filePath,
-                    report,
-                    file.Exists ? file.Length : 0,
-                    file.Exists
-                        ? new DateTimeOffset(file.LastWriteTimeUtc, TimeSpan.Zero)
-                        : report.CreatedAtUtc));
-            }
-            // One empty or damaged file (a JsonException) hid the whole history.
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                Logger.Instance.CreateWarningLog(
-                    nameof(BlockCheckReportHistoryService),
-                    $"Cannot read BlockCheck2 report history file '{filePath}': {exception.Message}");
-            }
-        }
-
-        return entries
-            .OrderByDescending(entry => entry.Report.CreatedAtUtc)
-            .ThenByDescending(entry => entry.LastWriteTimeUtc)
-            .ToArray();
-    }
+        CancellationToken cancellationToken = default) =>
+        await BlockCheckReportHistoryReader.LoadAsync(
+            static () => HistoryDirectory,
+            _serializer,
+            static (filePath, exception) => Logger.Instance.CreateWarningLog(
+                nameof(BlockCheckReportHistoryService),
+                $"Cannot read BlockCheck2 report history file '{filePath}': {exception.Message}"),
+            cancellationToken);
 
     public void Delete(string filePath)
     {

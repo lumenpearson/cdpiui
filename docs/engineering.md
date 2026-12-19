@@ -104,13 +104,18 @@ It reads current PR metadata through the GitHub API.
 It publishes the `Contribution metadata` status on the exact current PR HEAD.
 It never checks out or executes the proposed PR code with write permissions.
 
-PR creation, commits, body edits, labels, assignment and milestone changes cause a new check.
-The checker rejects a result if the final API read detects changed required metadata or HEAD.
+PR creation, commits, body edits, labels, assignment and milestone changes start the `Contribution metadata signal` workflow.
+The signal has no token permissions and runs one fixed command without a checkout.
+Its successful completion starts the trusted workflow, which requires an exact match to one open PR and its current HEAD.
+When GitHub omits the PR association, the checker looks up the source owner and branch through the GitHub API and requires one result across open and closed PRs.
+Automatic checks publish only a final result and do not cancel each other.
+The checker rejects a result if the final API reads detect changed issue data, required PR metadata or HEAD.
 The API read and status publication are separate operations. The check does not provide an atomic lock on PR edits.
-Use Actions → Contribution metadata → Run workflow with the PR number to recover a missed event.
+Use Actions → Contribution metadata → Run workflow with the PR number if a fork signal awaits approval or if GitHub cannot identify one PR, for example when a branch was reused.
 After a new commit, verify a successful status on that new HEAD.
 
-The workflow first becomes active after it enters the default branch.
+The automatic route first becomes active after the trusted workflow enters the default branch.
+Verify a fresh PR event triggers the signal, the trusted workflow, and the result on that PR's current HEAD.
 Observe a successful real status before making it a required branch check.
 Dependabot PRs use the same acceptance rules. The maintainer must add an issue, milestone and completed description before integration.
 Routine dependency updates enter G5 with `type:process` and `area:release`.

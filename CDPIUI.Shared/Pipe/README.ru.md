@@ -195,8 +195,10 @@ GUI читает `operationId` как целое число.
 
 | Тип | Направление | Данные |
 |---|---|---|
-| `GrantAccessRequest` | GUI → трей | `file`: папка внутри `Store` |
+| `GrantAccessRequest` | GUI → трей | `target`: одно именованное значение `StoreAccessTargetIds` |
 | `GrantAccessResponse` | трей → GUI | `result`: `True` или `False` |
+
+Цели доступа указывают Store приложения или профиля пользователя рабочего стола и одну из папок `Store`, `Items`, `LocalCache` или `RepoCache`. Трей не принимает путь для этой операции.
 
 ### Settings
 

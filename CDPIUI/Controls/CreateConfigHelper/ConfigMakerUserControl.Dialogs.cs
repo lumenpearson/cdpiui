@@ -27,7 +27,15 @@ public sealed partial class ConfigMakerUserControl
         {
             XamlRoot = XamlRoot,
             Title = title,
-            Content = message,
+            Content = message.Contains('\n')
+                ? new ScrollViewer
+                {
+                    MaxHeight = 240,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+                }
+                : message,
             PrimaryButtonText = primaryButtonText,
             CloseButtonText = _localizer.GetLocalizedString("Cancel"),
             DefaultButton = ContentDialogButton.Close,

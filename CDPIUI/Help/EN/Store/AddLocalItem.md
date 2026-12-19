@@ -13,7 +13,9 @@ A local installation of items and updates is useful in these conditions:
 
 ### Is it safe?
 
-All packages have a mandatory certification. The application also verifies the integrity of the package signature. But a signed package can also contain malware.
+For a `.cdpisignedpack` package, the Store checks the catalog signature and verifies that the package files match the catalog.
+The Store accepts unsigned `.cdpiconfigpack` packages. During import, it skips files with specified executable, installer or script extensions and ignores install actions.
+A signed package can still contain malware.
 
 WARNING: Install a package only if you are sure that it is safe and you trust the provider.
 
@@ -22,8 +24,8 @@ WARNING: Install a package only if you are sure that it is safe and you trust th
 | Package type | Signature | Contents |
 | ------------ | --------- | -------- |
 | **CDPISIGNEDPACK** | Signed | A standard package. It can contain an add-on, a component or a preset set. |
-| **CDPICONFIGPACK** | Not signed | A package for preset sets. It can contain only a preset set. The supported file types for unpacking are limited. |
-| **CDPIPATCH** | Signed | An application update package. It contains the files for the application update. |
+| **CDPICONFIGPACK** | Not signed | A package for preset sets. The Store imports supported data files. |
+| **CDPIPATCH** | Signed | An update package for the portable copy of CDPI UI. |
 
 ### How do I install a local package?
 
@@ -48,6 +50,6 @@ Use one of these procedures.
 5. Select the package file.
 
 A dialog opens and asks you to install the item. For a CDPIPATCH package, the application update dialog opens.
+On an MSI installation, the update dialog rejects this format. Use `Setup.msi` from the new version or check for updates in the application.
 
-1. Select [Install].
-2. Wait until the installation is complete.
+If the [Install] button is available, select it and wait until the installation is complete.

@@ -318,7 +318,9 @@ Use `ShowQueuedAsync` for all new `ContentDialog` calls. `MessageDialog` is a di
 
 ## Localization
 
-The application uses `WinUI3Localizer`. The strings are in `Strings/<language>/*.resw`. The languages are `en-us` and `ru`.
+The application uses `WinUI3Localizer`. Edit the GUI catalogs in `Localization/en-us` and `Localization/ru` at the repository root.
+`CDPIUI.csproj` copies the GUI catalogs to `Strings/<language>/<catalog>.resw` in the build and publish output.
+It also includes both `Resources.resw` source files in the compiled PRI.
 
 | File | Prefix in code |
 | ---- | -------------- |
@@ -327,15 +329,17 @@ The application uses `WinUI3Localizer`. The strings are in `Strings/<language>/*
 
 In XAML, use `l:Uids.Uid="Key"`. The key `Key.Text` or `Key.Content` sets the property.
 
-`App.InitializeLocalizer` reads `SYSTEM/language`. If the value is empty, `NaN`, not a valid folder name or not a folder in `Strings`, it uses the UI culture: `ru` gives `ru`, other cultures give `en-us`.
+`AppLocalizerInitializer` reads `SYSTEM/language` and passes it to `LocalePreference`.
+`LocalePreference` uses the saved language, then the Windows UI language, then `en-us`.
+It maps regional variants such as `ru-RU` and `en-GB` to the supported catalog languages.
 `LocalizationHelper.SaveLanguageSettings` changes the language and saves `SYSTEM/language`.
 
 To add a string:
 
-1. Add the key to the `.resw` file in `Strings/en-us`.
-2. Add the same key to the same file in `Strings/ru`.
+1. Add the key to the `.resw` file in `Localization/en-us`.
+2. Add the same key to the corresponding file in `Localization/ru`.
 
-The `.resw` files are `Content` items and are not compiled into the PRI file (`PRIResource Remove` in `CDPIUI.csproj`). If you add a new `.resw` file, add the same two entries in `CDPIUI.csproj`.
+The existing project patterns pick up GUI catalogs in both language directories. See the [translation guide](../Localization/README.md) for catalog roles, formatting arguments and verification.
 
 ## In-app help
 
@@ -356,15 +360,15 @@ CAUTION: Add each article to `Help/EN` and to `Help/RU` with the same path and f
 - A file in the root of the language folder is a top-level menu item. `WelcomeToHelp.md` is selected at the start.
 - A subfolder is a category. The files in the subfolder are the articles of the category. Deeper folders are not read.
 - The menu name is the `/Help/<file or folder name without extension>` string from `Help.resw`. If the string is missing, the menu shows the file or folder name.
-- The category icon comes from `HelpParser.HelpIconGlyphsPairs`. A category without an entry has no icon.
+- The category icon comes from the `_helpIconGlyphsPairs` map in `HelpParser`. A category without an entry has no icon.
 - `HelpParser` sorts the files and the folders by name (ordinal, not case-sensitive). The root files come before the categories. A number prefix, for example `1AboutConfigImport.md`, keeps the articles in the correct sequence.
 
 To add an article:
 
 1. Add `Help/EN/<Category>/<Article>.md`.
 2. Add `Help/RU/<Category>/<Article>.md`.
-3. Add the `<Article>` key to `Strings/en-us/Help.resw` and `Strings/ru/Help.resw`.
-4. For a new category, also add the `<Category>` key and an icon in `HelpParser.HelpIconGlyphsPairs`.
+3. Add the `<Article>` key to `Localization/en-us/Help.resw` and `Localization/ru/Help.resw` at the repository root.
+4. For a new category, add its `<Category>` key to both catalogs. Add its icon to `_helpIconGlyphsPairs` in `HelpParser`.
 
 Example: the article `Help/EN/Utils/TroubleshootingUtility.md` has the key `TroubleshootingUtility` in both `Help.resw` files.
 
