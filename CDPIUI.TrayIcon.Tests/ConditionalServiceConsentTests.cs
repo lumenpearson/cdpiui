@@ -38,6 +38,40 @@ public sealed class ConditionalServiceConsentTests
     }
 
     [Fact]
+    public async Task DeclineOrTimeoutBlocksFurtherServiceRequestsOnlyForThisRun()
+    {
+        var fixture = new Fixture { Accept = false };
+        var between = new ConditionalAction { Type = ConditionalActionType.Wait };
+        var after = new ConditionalAction { Type = ConditionalActionType.ShowNotification };
+        fixture.Task.StopAfterError = false;
+        fixture.Task.Actions = [fixture.Task.Actions[0], between,
+            new ConditionalAction { Type = ConditionalActionType.StopNetworkService }, after];
+        var consent = fixture.CreateConsent();
+        var ordinary = new List<ConditionalAction>();
+
+        Task<ConditionalActionResult> Record(ConditionalAction action, string _)
+        {
+            ordinary.Add(action);
+            // A second prompt would receive Yes. Only a new run may ask again.
+            fixture.Accept = true;
+            return Task.FromResult(ConditionalActionResult.Ok());
+        }
+
+        var first = await ConditionalActionExecutor.ExecuteTaskAsync(fixture.Task, consent, true, Record);
+        Assert.Equal((true, false), first);
+        Assert.Equal(1, fixture.Prompts);
+        Assert.Empty(fixture.Approvals);
+        Assert.Equal(0, fixture.Stops);
+        Assert.Equal(new[] { between, after }, ordinary);
+
+        var retry = await ConditionalActionExecutor.ExecuteTaskAsync(fixture.Task, consent, true, Record);
+        Assert.Equal((false, false), retry);
+        Assert.Equal(2, fixture.Prompts);
+        Assert.Single(fixture.Approvals);
+        Assert.Equal(2, fixture.Stops);
+    }
+
+    [Fact]
     public async Task PersistedManualApprovalAllowsTheSameTaskToRunAutomatically()
     {
         var fixture = new Fixture();
@@ -242,7 +276,7 @@ public sealed class ConditionalServiceConsentTests
         };
         public string? User { get; set; } = "S-1-5-21-1-2-3-1001";
         public bool Current { get; set; } = true;
-        public bool Accept { get; init; } = true;
+        public bool Accept { get; set; } = true;
         public bool SaveWorks { get; init; } = true;
         public bool StopWorks { get; init; } = true;
         public Action? OnPrompt { get; set; }

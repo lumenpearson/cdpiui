@@ -34,6 +34,10 @@ internal static class ConditionalActionExecutor
             {
                 if (action.Type == ConditionalActionType.StopNetworkService)
                 {
+                    // Approval applies to the whole task. A later stop must not ask again in this run.
+                    if (serviceApprovalRequired)
+                        continue;
+
                     ConditionalServiceResult outcome = await consent.StopAsync(task, manual);
                     serviceApprovalRequired |= outcome == ConditionalServiceResult.ApprovalRequired;
                     serviceFailed |= outcome == ConditionalServiceResult.Failed;
