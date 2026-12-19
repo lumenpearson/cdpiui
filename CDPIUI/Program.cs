@@ -34,7 +34,7 @@ public class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args.Length > 0 && string.Equals(args[0], StoreV2Probe.Switch, StringComparison.Ordinal))
+        if (args.Length > 0 && StoreV2Probe.IsCommand(args[0]))
         {
             using WindowsIdentity identity = WindowsIdentity.GetCurrent();
             if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))

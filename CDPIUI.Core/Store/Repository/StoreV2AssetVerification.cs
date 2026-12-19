@@ -82,7 +82,12 @@ internal static class StoreV2AssetVerification
     });
 
     /// <summary>Checks one asset with manual redirects and discards all downloaded bytes.</summary>
-    internal static async Task VerifyAsync(HttpClient client, AssetPin pin, CancellationToken cancellationToken)
+    internal static Task VerifyAsync(HttpClient client, AssetPin pin, CancellationToken cancellationToken) =>
+        DownloadVerifiedAsync(client, pin, Stream.Null, cancellationToken);
+
+    /// <summary>Streams one asset into a private destination. Consume the destination only after success.</summary>
+    internal static async Task DownloadVerifiedAsync(
+        HttpClient client, AssetPin pin, Stream destination, CancellationToken cancellationToken)
     {
         if (!IsPinnedSource(pin.Url) || pin.Size <= 0 || !IsSha256(pin.Sha256))
             throw new InvalidDataException("Invalid Store v2 asset pin.");
@@ -114,7 +119,7 @@ internal static class StoreV2AssetVerification
             if (response.StatusCode != HttpStatusCode.OK)
                 throw new HttpRequestException("Store v2 asset request did not return HTTP 200.", null, response.StatusCode);
 
-            await VerifyBodyAsync(response.Content, pin, cancellationToken).ConfigureAwait(false);
+            await VerifyBodyAsync(response.Content, pin, destination, cancellationToken).ConfigureAwait(false);
             return;
         }
     }
@@ -228,7 +233,8 @@ internal static class StoreV2AssetVerification
 
     private static bool IsLowerHex(char value) => value is >= '0' and <= '9' or >= 'a' and <= 'f';
 
-    private static async Task VerifyBodyAsync(HttpContent content, AssetPin pin, CancellationToken cancellationToken)
+    private static async Task VerifyBodyAsync(
+        HttpContent content, AssetPin pin, Stream destination, CancellationToken cancellationToken)
     {
         if ((content.Headers.ContentLength is long declaredLength && declaredLength != pin.Size) ||
             content.Headers.ContentEncoding.Any(encoding => !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)))
@@ -250,6 +256,7 @@ internal static class StoreV2AssetVerification
                     throw new InvalidDataException("Store v2 asset ended before its pinned length.");
 
                 hash.AppendData(buffer, 0, count);
+                await destination.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
                 remaining -= count;
             }
 
