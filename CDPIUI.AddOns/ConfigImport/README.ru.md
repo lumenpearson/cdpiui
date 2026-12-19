@@ -1027,7 +1027,7 @@ winws2.exe --hostlist=%LISTS% --lua-desync=fake
 
 В `CDPIUI.Tests/AddOns` есть тесты для этого дополнения:
 
-- `ConfigImportInputBudgetTests.cs` проверяет ограничения на объём данных, число чтений и длину текста в кодовых единицах UTF-16 для выбранных и подключённых файлов. Тесты также проверяют, что поиск компонента и разбор читают подключённый файл только один раз.
+- `ConfigImportInputBudgetTests.cs` проверяет ограничения на объём данных, число чтений и длину текста в кодовых единицах UTF-16 для выбранных и подключённых файлов. Тесты также проверяют, что импортёр Zapret читает подключённый текстовый файл с диска только один раз для распознавания и разбора.
 - `ConfigImportServiceTests.cs` проверяет `ConfigImportService.TryParseSet`, предупреждение `REFERENCED_FILE_OUTSIDE_SOURCE` и то, что установщик не копирует ресурс вне исходной папки;
 - `ZapretConfigImportServiceTests.cs` проверяет `TrimShellTail`, `ExpandFileModifiers` и предупреждение `REFERENCED_FILE_OUTSIDE_SOURCE`;
 - `ConfigImportGoldenTests.cs` импортирует файлы BAT Flowseal из `TestData/ConfigImport` обоими анализаторами. Тест сравнивает результаты с ожидаемыми файлами рядом с файлами BAT.
