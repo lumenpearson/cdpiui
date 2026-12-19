@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -165,7 +166,7 @@ public static class PackageStaging
     }
 
     /// <summary>
-    /// Checks the signed catalog of every layer of an application update package
+    /// Checks all layer catalogs and any signed dependency plan before the held archive can be sealed.
     /// </summary>
     internal static async Task<bool> VerifyUpdatePackageAsync(FileStream stagedPackage)
     {
@@ -210,16 +211,14 @@ public static class PackageStaging
             if (layers.Count == 0 || !layers.All(Directory.Exists))
                 return false;
 
+            using var reader = new UpdatePackageReader(Secret.TrustedCertificates);
+            var metadata = new List<UpdateLayerMetadata>();
             foreach (string layer in layers)
-            {
-                CatalogVerification result = await CatalogVerifier.VerifyAsync(
-                    Path.Combine(layer, "catalog.cat"), layer, Secret.TrustedCertificates);
-                if (result != CatalogVerification.Success)
-                {
-                    Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Update layer {Path.GetFileName(layer)} failed verification: {result}");
-                    return false;
-                }
-            }
+                metadata.Add((await reader.ReadAsync(layer)).Metadata);
+
+            // Legacy packages have no version descriptor. Do not require a GUI version for them.
+            if (metadata.Any(layer => layer.Manifest != null))
+                UpdatePackageManifest.VerifyComposition(metadata, ReadInstalledVersion(Utils.GetDataDirectory()));
             return true;
         }
         catch (Exception ex)
@@ -236,6 +235,18 @@ public static class PackageStaging
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot delete the verification folder: {ex.Message}");
             }
         }
+    }
+
+    internal static Version ReadInstalledVersion(string directory)
+    {
+        string gui = Path.Combine(directory, "CDPIUI.exe");
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, gui))
+            throw new UnauthorizedAccessException("The installed application version source is not protected.");
+        using var parents = ExecutableLease.CreateEmpty();
+        using FileStream heldGui = parents.OpenReadWithHeldParents(gui);
+        if (!Version.TryParse(FileVersionInfo.GetVersionInfo(gui).FileVersion, out Version? installed))
+            throw new InvalidDataException("Cannot determine the installed application version.");
+        return installed;
     }
 
     /// <summary>

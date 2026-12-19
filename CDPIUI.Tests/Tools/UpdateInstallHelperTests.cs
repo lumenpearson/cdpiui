@@ -159,6 +159,23 @@ public class UpdateInstallHelperTests : IDisposable
     }
 
     [Fact]
+    public async Task LayerManifestIsNotAnApplicationFile()
+    {
+        WriteArchive(
+            ("layers/0/update-manifest.json", "first descriptor"),
+            ("layers/0/Assets/update-manifest.json", "application data"),
+            ("layers/1/./update-manifest.json", "normalized descriptor"),
+            ("layers/1/UPDATE-MANIFEST.JSON", "main descriptor"),
+            ("layers/1/CDPIUI.exe", "application"));
+
+        List<string> staged = await CreateHelper().StageAsync();
+
+        Assert.Equal(new[] { "Assets/update-manifest.json", "CDPIUI.exe" }, staged);
+        Assert.False(File.Exists(Staged("update-manifest.json")));
+        Assert.Equal("application data", File.ReadAllText(Staged("Assets/update-manifest.json")));
+    }
+
+    [Fact]
     public async Task CatalogIsNeverStaged()
     {
         WriteArchive(
