@@ -222,22 +222,28 @@ public class ProcessManager : IProcessService
 
     public static async Task StopService()
     {
+        await RunWinDivertCommandAsync("stop WinDivert");
+        await RunWinDivertCommandAsync("delete WinDivert");
+    }
+
+    internal static Task<bool> StopWinDivertForConditionalTask() => RunWinDivertCommandAsync("stop WinDivert");
+
+    private static async Task<bool> RunWinDivertCommandAsync(string command)
+    {
         string sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
-        foreach (string command in new[] { "stop WinDivert", "delete WinDivert" })
+        try
         {
-            try
-            {
-                var (exitCode, output) = await ExecuteCommand(sc, command);
-                // 1060: the service does not exist, 1062: it is not running. Other codes were
-                // printed to a console the tray does not have.
-                if (exitCode != 0 && exitCode != 1060 && exitCode != 1062)
-                    Logger.Instance.CreateWarningLog(nameof(ProcessManager), $"sc {command} failed with {exitCode}: {output.Trim()}");
-            }
-            catch (Exception ex)
-            {
-                Logger.Instance.CreateErrorLog(nameof(ProcessManager), $"Cannot run sc {command}: {ex.Message}");
-            }
+            var (exitCode, output) = await ExecuteCommand(sc, command);
+            // 1060: the service does not exist, 1062: it is not running.
+            if (exitCode is 0 or 1060 or 1062)
+                return true;
+            Logger.Instance.CreateWarningLog(nameof(ProcessManager), $"sc {command} failed with {exitCode}: {output.Trim()}");
         }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateErrorLog(nameof(ProcessManager), $"Cannot run sc {command}: {ex.Message}");
+        }
+        return false;
     }
 
     private static async Task<(int ExitCode, string Output)> ExecuteCommand(string fileName, string arguments)
