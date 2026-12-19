@@ -6,6 +6,7 @@ using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Secrets;
 using CDPIUI.Shared.Security;
 using CDPIUI.TrayIcon.Helper.Basic;
+using Microsoft.Win32.SafeHandles;
 
 namespace CDPIUI.TrayIcon.Helper;
 
@@ -195,12 +196,35 @@ public static class PackageStaging
         }
     }
 
-    private static int VerifyTrust(string path)
+    internal static string? GetVerifiedInstallerSignerSha256(FileStream package)
     {
+        SafeFileHandle handle = package.SafeFileHandle;
+        bool acquired = false;
+        try
+        {
+            handle.DangerousAddRef(ref acquired);
+            int result = VerifyTrust(package.Name, handle.DangerousGetHandle(), readSigner: true, out string? signerSha256);
+            if (result != 0)
+                Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Store installer signature check failed: 0x{result:X8}");
+            return signerSha256;
+        }
+        finally
+        {
+            if (acquired)
+                handle.DangerousRelease();
+        }
+    }
+
+    private static int VerifyTrust(string path) => VerifyTrust(path, IntPtr.Zero, readSigner: false, out _);
+
+    private static int VerifyTrust(string path, IntPtr fileHandle, bool readSigner, out string? signerSha256)
+    {
+        signerSha256 = null;
         var fileInfo = new WINTRUST_FILE_INFO
         {
             cbStruct = (uint)Marshal.SizeOf<WINTRUST_FILE_INFO>(),
             pcwszFilePath = path,
+            hFile = fileHandle,
         };
         IntPtr fileInfoPointer = Marshal.AllocHGlobal(Marshal.SizeOf<WINTRUST_FILE_INFO>());
         try
@@ -213,11 +237,25 @@ public static class PackageStaging
                 fdwRevocationChecks = WTD_REVOKE_NONE,
                 dwUnionChoice = WTD_CHOICE_FILE,
                 pFile = fileInfoPointer,
-                dwStateAction = WTD_STATEACTION_IGNORE,
+                dwStateAction = readSigner ? WTD_STATEACTION_VERIFY : WTD_STATEACTION_IGNORE,
             };
 
             Guid action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-            return WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+            try
+            {
+                int result = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                if (readSigner && result == 0)
+                    signerSha256 = ReadVerifiedSignerSha256(data.hWVTStateData);
+                return result;
+            }
+            finally
+            {
+                if (readSigner)
+                {
+                    data.dwStateAction = WTD_STATEACTION_CLOSE;
+                    _ = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
+                }
+            }
         }
         finally
         {
@@ -226,11 +264,36 @@ public static class PackageStaging
         }
     }
 
+    private static string? ReadVerifiedSignerSha256(IntPtr state)
+    {
+        if (state == IntPtr.Zero)
+            return null;
+        IntPtr provider = WTHelperProvDataFromStateData(state);
+        if (provider == IntPtr.Zero)
+            return null;
+
+        // Read the leaf for the file signer in this verification. The countersigner is the timestamp signer.
+        IntPtr signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+        if (signer == IntPtr.Zero || WTHelperGetProvSignerFromChain(provider, 1, false, 0) != IntPtr.Zero)
+            return null;
+        IntPtr leaf = WTHelperGetProvCertFromChain(signer, 0);
+        if (leaf == IntPtr.Zero)
+            return null;
+        IntPtr certificateContext = Marshal.PtrToStructure<CRYPT_PROVIDER_CERT_HEADER>(leaf).pCert;
+        if (certificateContext == IntPtr.Zero)
+            return null;
+
+        using var certificate = new X509Certificate2(certificateContext);
+        return certificate.GetCertHashString(HashAlgorithmName.SHA256);
+    }
+
     private static readonly Guid WINTRUST_ACTION_GENERIC_VERIFY_V2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
     private const uint WTD_UI_NONE = 2;
     private const uint WTD_REVOKE_NONE = 0;
     private const uint WTD_CHOICE_FILE = 1;
     private const uint WTD_STATEACTION_IGNORE = 0;
+    private const uint WTD_STATEACTION_VERIFY = 1;
+    private const uint WTD_STATEACTION_CLOSE = 2;
     // The signature and the file hash are valid, but the certificate chain ends in an untrusted root.
     private const int CERT_E_UNTRUSTEDROOT = unchecked((int)0x800B0109);
     private const int CERT_E_CHAINING = unchecked((int)0x800B010A);
@@ -262,6 +325,24 @@ public static class PackageStaging
         public IntPtr pSignatureSettings;
     }
 
+    // Only the leading members of CRYPT_PROVIDER_CERT are needed while the verification state is open.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CRYPT_PROVIDER_CERT_HEADER
+    {
+        public uint cbStruct;
+        public IntPtr pCert;
+    }
+
     [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false, CharSet = CharSet.Unicode)]
     private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid pgActionID, ref WINTRUST_DATA pWVTData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr hStateData);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr pProvData, uint idxSigner,
+        [MarshalAs(UnmanagedType.Bool)] bool fCounterSigner, uint idxCounterSigner);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr pSgnr, uint idxCert);
 }
