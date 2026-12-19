@@ -97,6 +97,17 @@ public class TasksHelper : TasksManageService<ProcessManager>
         await ProcessManager.StopService();
     }
 
+    internal async Task<bool> StopConditionalNetworkService(Func<bool> canStop)
+    {
+        await Task.WhenAll(_serviceUsedComponentsIds.Select(id =>
+            ComponentCommandQueue.Run(id, async () =>
+            {
+                if (canStop())
+                    await StopTask(id);
+            })));
+        return canStop() && await ProcessManager.StopWinDivertForConditionalTask();
+    }
+
     // Stops every task in its component's queue, for user and conditional task commands.
     // The exit and GoodCheck stop with StopAllTasks: they must not wait behind queued commands.
     public async Task StopAllTasksInOrder()

@@ -48,6 +48,36 @@ public sealed class ConditionalTaskFileServiceTests : IDisposable
     }
 
     [Fact]
+    public void ImportCreatesDisabledCopiesAndAnOrdinaryEditKeepsTheSavedIdentity()
+    {
+        ConditionalTask original = CreateTask("Original");
+        original.Actions =
+        [
+            new ConditionalAction { Type = ConditionalActionType.ShowNotification },
+            new ConditionalAction { Type = ConditionalActionType.StopNetworkService },
+            new ConditionalAction { Type = ConditionalActionType.Wait },
+        ];
+        string path = ConditionalTaskFileService.Save(original, _directory);
+        ConditionalTask imported = ConditionalTaskFileService.LoadForImport(path);
+        ConditionalTask repeated = ConditionalTaskFileService.LoadForImport(path);
+
+        Assert.False(imported.IsEnabled);
+        Assert.Null(imported.FilePath);
+        Assert.NotEqual(original.Id, imported.Id);
+        Assert.NotEqual(imported.Id, repeated.Id);
+        Assert.Equal(original.Actions.Select(action => action.Type), imported.Actions.Select(action => action.Type));
+        string importedPath = ConditionalTaskFileService.Save(imported, _directory);
+        Assert.NotEqual(path, importedPath);
+
+        var saved = ConditionalTaskFileService.Load(importedPath);
+        saved.Name = "Edited";
+        Assert.Equal(importedPath, ConditionalTaskFileService.Save(saved, _directory));
+        Assert.Equal(imported.Id, ConditionalTaskFileService.Load(importedPath).Id);
+        Assert.True(ConditionalTaskFileService.Load(path).IsEnabled);
+        Assert.Equal(2, ConditionalTaskFileService.LoadExecutionSnapshot(_directory).Count);
+    }
+
+    [Fact]
     public void TaskSavedAtTheSerializedByteLimitCanBeReloaded()
     {
         ConditionalTask task = CreateTask("Проверка & статус");
