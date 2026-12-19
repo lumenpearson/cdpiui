@@ -287,7 +287,7 @@ The extension column gives the extension that the release asset must have and th
 | `WIN32application` | `.exe` | Copied into the item folder | None in the GUI. The tray checks the program when it starts it (see [Elevated start](#elevated-start)). |
 | `msi` | `.msi` | Copied into the item folder. Then the tray installs it with `msiexec.exe /i "<file>" /passive /norestart`. | Authenticode in the tray |
 | `elmsi` | `.exe` | Copied into the item folder. Then the tray starts it with `/install /passive /norestart`. | Authenticode in the tray |
-| `CDPIUIUpdateItem` | `.cdpipatch` | Application item only. Copied as `patch.cdpipatch`. Then `ApplicationUpdateService` prepares the patch. | Catalog signature of each layer, in the GUI and in the tray |
+| `CDPIUIUpdateItem` | `.cdpipatch` | Application item only. Copied as `patch.cdpipatch`. Then `ApplicationUpdateService` prepares the patch. | Each catalog signature and, when present, the signed layer plan |
 | `UPDmsi` | `.msi` | Application item only. Copied as `patch.msi`. The GUI does not install it. The tray starts it for the application update. | Pinned Authenticode signature in the tray |
 | `lst` | `.lst` | Copied into the item folder | None |
 | `raw` | `.txt` | Copied into the item folder | None |
@@ -455,3 +455,15 @@ The tray checks each program before it starts it with administrator rights: a co
 8. After a "Yes" or a valid catalog, the tray writes the fingerprint to `approved.txt`.
 
 Thus, in an MSI installation, a `signedZip` item or a `.cdpisignedpack` with a catalog starts without a question. A component from an `archive` or a `WIN32application` download needs the approval of the user after each change of its code files.
+
+## Update control data
+
+The Store checks the main catalog while it holds the files and their parent directories open. It reads the root `CDPIUI/update-manifest.json` through the same file handle. Format 1 identifies `product` as `CDPIUI`, declares `version` and lists `dependencies` in increasing version order. Each entry supplies an HTTPS URL, a version and the SHA-256 of its catalog. The Store skips installed versions and verifies each remaining dependency. The manifest limit is 1 MiB.
+
+For each layer, Windows computes catalog hashes from the open files. The Store compares the names and hashes of all files, including those in subfolders, with the signed catalog. Only the root `catalog.cat` is excluded from that comparison.
+
+The reader uses Json.NET syntax and requires the exact fields for format 1. It rejects duplicate or unknown fields and comments. An invalid manifest stops the update.
+
+When the manifest is absent, the Store reads the legacy outer `requirements.json`. The catalog signature does not cover that document. The Store checks all URLs before the first download, skips old and inapplicable versions and sorts the selected layers by version. A legacy dependency with a manifest stops the update even if its outer version would skip that layer.
+
+The Store writes the verified files to a temporary archive beside `patch.cdpipatch`. It replaces the existing package only when the archive is complete. A failed write preserves the previous package. Release builds continue to produce the legacy format. A switch to publishing signed manifests requires separate qualification.
