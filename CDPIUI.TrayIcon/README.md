@@ -30,7 +30,7 @@ The pipe protocol is in [CDPIUI.Shared/Pipe/README.md](../CDPIUI.Shared/Pipe/REA
 
 1. If the command line includes `--uninstall-cleanup`, the tray exits before normal startup. It first runs `UninstallHelper.Cleanup` only if SYSTEM supplied that argument alone.
 2. It gets the mutex `Global\CDPIUI_TrayInstance`. It waits up to 10 seconds. If another tray has the mutex, it exits. An abandoned mutex is accepted.
-3. At startup, `PackageStaging.CleanUp` removes unused protected stages under `.staging`. It keeps a pending portable update seal or an installer stage marked with `.installer-pending`. Active consumers hold their files open without delete sharing.
+3. At startup, `PackageStaging.CleanUp` removes unused protected stages under `.staging`. It keeps pending portable update seals and unresolved installer reservations. Active consumers hold their files open without delete sharing.
 4. It restores a proxy backup that a previous tray left (`RegeditHelper.RestoreLeftoverSnapshot`).
 5. It deletes the session file `.session\pipe.key` of an earlier start (`PipeSessionWriter`). Then it starts the pipe server. The pipe server makes a random pipe name, creates the pipe, and then writes the name and the new pipe key to `.session\pipe.key` (see [Pipe](../CDPIUI.Shared/Pipe/README.md#session-file)).
 6. If a toast notification started the process, it creates `TrayApplicationContext`, handles the toast and does not do steps 7–11.
@@ -166,14 +166,14 @@ The tray processes one Store installer at a time. `MSIInstallation/Begin` queues
 
 1. `TrustedPaths.IsAllowed` must accept the path. The file must be under `Store\Items\<store_id>` in an allowed application directory.
 2. `StoreInstallerPublisherPolicy` selects the approved file and signer pairs by Store ID and extension. ProxiFyre (`ASPEWK002`) uses the Windows Packet Filter MSI and the Microsoft Visual C++ Redistributable EXE. Direct downloads and `install_msi` use the same check.
-3. `PackageStaging.Stage` copies the file to `<tray directory>\.staging\<GUID>\`. The tray holds the copy open for reading. Its SHA-256 must match an approved file. The SHA-256 of the signer certificate from the successful `WinVerifyTrust` check must match the same pair. The tray does not request a certificate revocation check.
+3. `PackageStaging.Stage` copies the file to `<tray directory>\.staging\<GUID>\`. It reads the selected file through an open handle and holds its parent directories during the copy. A link in the path stops staging. The tray holds the copy open for reading. Its SHA-256 must match an approved file. The SHA-256 of the signer certificate from the successful `WinVerifyTrust` check must match the same pair. The tray does not request a certificate revocation check.
 4. The tray refuses launch if the policy is missing, Windows cannot verify the signature or either hash differs. Check the tray notification and installer log.
 5. The tray creates `.installer-pending` before launch. It runs `msiexec.exe /i "<copy>" /passive /norestart` for `.msi` and `<copy> /install /passive /norestart` for `.exe`.
 6. For an uninterrupted operation, exit codes 0 and 1638 give `Complete`. Exit codes 3010 and 1641 give `CompleteRestartRequest`. Other codes give `ExceptionHappens`.
 
 `MSIInstallation/Kill` removes a queued request. A cancellation accepted during verification prevents launch. After launch, the tray requests termination and keeps the copy open while it waits for the process to exit.
 
-If the wait fails, the tray waits up to 30 more seconds for the same process and reports the error. After confirmed exit it can remove the staging directory. If exit remains uncertain, it closes the handles and retains the marked directory. See the [Store guide](../CDPIUI.Core/Store/README.md#installers-in-the-tray) for recovery and publisher rotation.
+If the launch call throws, the tray retains the marked copy and logs its path. Check whether installation started before you retry. If the wait fails, the tray waits up to 30 more seconds for the same process and reports the error. After confirmed exit it can remove the staging directory. If exit remains uncertain, it closes the handles and retains the marked directory. See the [Store guide](../CDPIUI.Core/Store/README.md#installers-in-the-tray) for recovery and publisher rotation.
 
 ### Application update
 
@@ -184,7 +184,7 @@ If the wait fails, the tray waits up to 30 more seconds for the same process and
 3. For an `.msi` package, the copy must have an Authenticode signature of a certificate from `Secret.TrustedCertificates` (`PackageStaging.HasPinnedSignature`). The release workflow signs `Setup.msi` with the catalog certificate. This certificate is self-signed. Thus the tray accepts a chain to an untrusted root, but it does not accept a changed file or another signer. Then the tray runs `msiexec.exe /i "<copy>" /qn+`, closes the GUI and exits.
 4. For a ZIP package, the tray checks the limits of `ArchivePaths` (number of entries, total size, compression ratio) and rejects links. Then it extracts the package and verifies the `catalog.cat` of each layer with `CatalogVerifier` and `Secret.TrustedCertificates`. If any layer contains `update-manifest.json`, the tray checks all layers against the signed plan for the installed `CDPIUI.exe` version. The tray checks the file permissions and holds the file open while it reads that version. An invalid manifest or mixed formats stop the update. Only after these checks does the tray seal the open archive for one use. Then it runs `Update.exe --directory-to-zip "<copy>" --destination-directory "<tray directory>"`.
 
-If verification fails or the launcher returns no process, the tray closes the handles and removes the unused copy. If it cannot hold the path or determine whether the process started, it leaves the copy in place. Check the update log and make sure the installer or updater has exited before removing any retained files. The tray does not wait for the update to finish.
+Before an application MSI launch, the tray reserves the staging directory with `.installer-pending`. It records the returned MSI client process ID there. At startup, the tray keeps the directory while this ID is in use. Reuse of the ID can delay cleanup. A missing client record in the marker, an incomplete record or a process lookup error keeps the reservation in place. the tray closes the handles and removes the unused copy. If it cannot hold the path or determine whether the process started, it leaves the copy in place. Check the update log and make sure the installer or updater has exited before removing any retained files. The tray does not wait for the update to finish.
 
 ## Elevated start of a program
 

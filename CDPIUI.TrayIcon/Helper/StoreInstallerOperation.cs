@@ -72,10 +72,18 @@ internal sealed class StoreInstallerOperation(
                     return new(verification);
 
                 PackageStaging.MarkInstallerPending(stagedPath);
-                process = Path.GetExtension(stagedPath).Equals(".msi", StringComparison.OrdinalIgnoreCase)
-                    ? start(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedPath}\" /passive /norestart")
-                    : start(stagedPath, "/install /passive /norestart");
+                // Dispatch can succeed even if the caller never receives the process handle.
                 mayRelease = false;
+                try
+                {
+                    process = Path.GetExtension(stagedPath).Equals(".msi", StringComparison.OrdinalIgnoreCase)
+                        ? start(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedPath}\" /passive /norestart")
+                        : start(stagedPath, "/install /passive /norestart");
+                }
+                catch (Exception error)
+                {
+                    throw new IOException($"Installer start is unconfirmed. Retained staged input: {stagedPath}", error);
+                }
                 _process = process;
             }
 

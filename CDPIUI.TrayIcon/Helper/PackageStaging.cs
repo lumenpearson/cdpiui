@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -71,7 +72,7 @@ public static class PackageStaging
             if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory))
                 throw new UnauthorizedAccessException("The update staging directory is not protected.");
 
-            File.Copy(sourcePath, stagedPath);
+            CopyPackageSource(sourcePath, stagedPath);
             if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, stagedPath))
                 throw new UnauthorizedAccessException("The staged update package is not protected.");
             return stagedPath;
@@ -81,6 +82,14 @@ public static class PackageStaging
             Release(stagedPath);
             throw;
         }
+    }
+
+    internal static void CopyPackageSource(string sourcePath, string stagedPath)
+    {
+        using var parents = ExecutableLease.CreateEmpty();
+        using FileStream source = parents.OpenReadWithHeldParents(Path.GetFullPath(sourcePath));
+        using FileStream target = File.Open(stagedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        source.CopyTo(target);
     }
 
     internal static FileStream OpenForInstallerRead(string stagedPath) =>
@@ -109,16 +118,66 @@ public static class PackageStaging
         using var created = File.Open(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
     }
 
-    private static bool HasPendingInstaller(string directory)
+    // The application Tray exits for an MSI upgrade. Only the returned MSI client's
+    // disappearance can clear its reservation. An empty marker has no known owner.
+    internal static void RecordMsiClient(string stagedPath, Process client)
     {
         try
         {
-            _ = File.GetAttributes(Path.Combine(directory, PendingInstallerMarker));
-            return true;
+            int pid = client.Id;
+            Span<byte> record = stackalloc byte[16];
+            "msi-pid:"u8.CopyTo(record);
+            BinaryPrimitives.WriteInt32LittleEndian(record[8..], pid);
+            BinaryPrimitives.WriteInt32LittleEndian(record[12..], ~pid);
+            string marker = Path.Combine(Path.GetDirectoryName(stagedPath)!, PendingInstallerMarker);
+            using var stream = File.Open(marker, FileMode.Open, FileAccess.Write, FileShare.None);
+            stream.Write(record);
+            stream.Flush(flushToDisk: true);
+        }
+        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            // Dispatch already succeeded. Never retry it because tracking failed.
+            Logger.Instance.CreateWarningLog(nameof(PackageStaging),
+                $"Cannot record the installer client for {stagedPath}: {error.Message}");
+        }
+    }
+
+    private static bool HasPendingInstaller(string directory)
+    {
+        string path = Path.Combine(directory, PendingInstallerMarker);
+        try
+        {
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                return true;
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
             return false;
+        }
+
+        using var parents = ExecutableLease.CreateEmpty();
+        using FileStream input = parents.OpenReadWithHeldParents(path);
+        Span<byte> record = stackalloc byte[16];
+        if (input.Length != record.Length)
+            return true;
+        input.ReadExactly(record);
+        int pid = BinaryPrimitives.ReadInt32LittleEndian(record[8..]);
+        if (!record[..8].SequenceEqual("msi-pid:"u8) || pid <= 0 ||
+            BinaryPrimitives.ReadInt32LittleEndian(record[12..]) != ~pid)
+            return true;
+        try
+        {
+            // A reused PID delays cleanup. It cannot authorize early removal.
+            using var client = Process.GetProcessById(pid);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return true;
         }
     }
 

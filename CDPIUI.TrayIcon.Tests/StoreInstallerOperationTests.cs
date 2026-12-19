@@ -208,7 +208,28 @@ public sealed class StoreInstallerOperationTests : IDisposable
         using var exclusive = File.Open(_stage!, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
-    private StoreInstallerOperation CreateOperation(Func<FileStream, string?> signer, bool differentBytes = false) =>
+    [Theory]
+    [InlineData("driver.msi")]
+    [InlineData("runtime.exe")]
+    public async Task UnknownStartRetainsTheMarkedCopyThroughCleanup(string fileName)
+    {
+        var failure = new IOException("The launcher lost contact after dispatch.");
+        var operation = CreateOperation(_ => _signer, launchError: failure);
+
+        var error = await Assert.ThrowsAsync<IOException>(() => operation.RunAsync(fileName, Policy, Installing));
+
+        Assert.Equal(1, _starts);
+        Assert.Equal(0, _installing);
+        Assert.Equal(0, _releases);
+        Assert.Same(failure, error.InnerException);
+        Assert.Contains(_stage!, error.Message);
+        PackageStaging.CleanUp(_root.FullName, _ => true);
+        Assert.Equal(_approved, File.ReadAllBytes(_stage!));
+        using var exclusive = File.Open(_stage!, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private StoreInstallerOperation CreateOperation(Func<FileStream, string?> signer, bool differentBytes = false,
+        Exception? launchError = null) =>
         new(source =>
         {
             _stage = Path.Combine(_root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName, source);
@@ -234,6 +255,8 @@ public sealed class StoreInstallerOperationTests : IDisposable
             _program = program;
             _arguments = arguments;
             AssertHeld();
+            if (launchError != null)
+                throw launchError;
             return _consumer;
         });
 
