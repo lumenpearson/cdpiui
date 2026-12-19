@@ -151,7 +151,8 @@ public enum NotificationsMessageIds
 public enum ApplicationMessageIds
 {
     HardRestart,
-    CloseApplicationUI
+    CloseApplicationUI,
+    CloseIdleGuiForUpgrade
 }
 
 public enum ConditionalLaunchMessageIds

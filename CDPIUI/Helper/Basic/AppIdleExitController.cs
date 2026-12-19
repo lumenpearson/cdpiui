@@ -52,6 +52,25 @@ internal sealed class AppIdleExitController
         }
     }
 
+    public void RequestUpgradeClose(Func<bool> isMainPage, Func<bool> hasDialog, Func<bool> requestCurrent, Action closeMain)
+    {
+        try
+        {
+            if (_windowCount() != 1 || !isMainPage() || hasDialog() ||
+                _migrationPending() || _storeWorking() || _goodCheckRunning() || !requestCurrent())
+            {
+                return;
+            }
+
+            // Only the normal Closed handler may exit after the window accepts the request.
+            closeMain();
+        }
+        catch (Exception exception)
+        {
+            _warn(exception);
+        }
+    }
+
     public void ExitIfIdle()
     {
         if (_migrationPending() && _windowCount() == 0)
