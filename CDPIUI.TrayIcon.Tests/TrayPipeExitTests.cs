@@ -70,6 +70,27 @@ public sealed class TrayPipeExitTests
     }
 
     [Fact]
+    public async Task SetupCanOnlyAskAnIdleGuiToCloseAndMustRespectARefusal()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        string name = $"Cdpiui.Tray.Upgrade.{Guid.NewGuid():N}";
+        using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await Task.WhenAll(server.WaitForConnectionAsync(deadline.Token), client.ConnectAsync(deadline.Token));
+        var fixture = new FixturePipeServer(server);
+
+        Task<bool> request = fixture.AskIdleGuiToCloseAsync(deadline.Token);
+        string packet = await new StreamString(client).ReadStringAsync(deadline.Token);
+        var message = Assert.IsType<ApplicationMessageModel>(PipeModelConvertor.ConvertBack(packet));
+        Assert.Equal(ApplicationMessageIds.CloseIdleGuiForUpgrade, message.MessageType);
+        Assert.False(request.IsCompleted);
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        Assert.True(server.IsConnected);
+    }
+
+    [Fact]
     public async Task DrainDoesNotStopListenerWhenPeerRemainsConnected()
     {
         var pendingConnection = new TaskCompletionSource<bool>();

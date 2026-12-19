@@ -44,7 +44,7 @@ NativeHandle OpenTestServer(HANDLE target)
     FILETIME created{}, exited{}, kernel{}, user{};
     Require(GetProcessTimes(target, &created, &exited, &kernel, &user), "Cannot read test process start time");
     const auto birth = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-    const auto name = L"\\\\.\\pipe\\CDPIUI.TrayUpgrade.v1." + std::to_wstring(GetProcessId(target)) +
+    const auto name = L"\\\\.\\pipe\\CDPIUI.TrayUpgrade.v2." + std::to_wstring(GetProcessId(target)) +
         L"." + std::to_wstring(birth);
     NativeHandle server(CreateNamedPipeW(name.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 64, 0, nullptr));

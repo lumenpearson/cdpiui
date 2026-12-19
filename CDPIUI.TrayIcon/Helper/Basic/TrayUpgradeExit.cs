@@ -5,20 +5,36 @@ using CDPIUI.Shared.Pipe;
 
 namespace CDPIUI.TrayIcon.Helper.Basic;
 
-// A setup request can only invoke the normal Exit action. The GUI command pipe is separate.
+// Setup has a dedicated endpoint. It cannot issue GUI commands or force an editor to exit.
 internal static class TrayUpgradeExit
 {
-    internal static async Task ListenAsync(Control owner, Action requestExit, CancellationToken stop)
+    internal static async Task ListenAsync(Control owner, PipeServer server, CancellationToken stop)
     {
         try
         {
             using var self = Process.GetCurrentProcess();
             string name = FormattableString.Invariant(
-                $"CDPIUI.TrayUpgrade.v1.{self.Id}.{self.StartTime.ToFileTimeUtc()}");
-            await WaitForRequestAsync(name, Path.Combine(Environment.SystemDirectory, "msiexec.exe"), stop)
-                .ConfigureAwait(false);
-            if (!stop.IsCancellationRequested)
-                owner.BeginInvoke(requestExit);
+                $"CDPIUI.TrayUpgrade.v2.{self.Id}.{self.StartTime.ToFileTimeUtc()}");
+            string installer = Path.Combine(Environment.SystemDirectory, "msiexec.exe");
+            while (!stop.IsCancellationRequested)
+            {
+                await WaitForRequestAsync(name, installer, stop).ConfigureAwait(false);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                deadline.CancelAfter(TimeSpan.FromSeconds(8));
+                try
+                {
+                    if (!await server.AskIdleGuiToCloseAsync(deadline.Token).ConfigureAwait(false))
+                        continue;
+                    stop.ThrowIfCancellationRequested();
+                    owner.BeginInvoke(new Action(Application.Exit));
+                    return;
+                }
+                catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+                {
+                    // A busy GUI keeps its connection and can accept a later upgrade attempt.
+                    Logger.Instance.CreateWarningLog(nameof(TrayUpgradeExit), "The GUI did not close for Setup.");
+                }
+            }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception ex)

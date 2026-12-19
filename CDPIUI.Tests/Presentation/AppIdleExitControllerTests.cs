@@ -13,6 +13,48 @@ public class AppIdleExitControllerTests
     }
 
     [Theory]
+    [InlineData(0, true, false, false, false, false, false)]
+    [InlineData(2, true, false, false, false, false, false)]
+    [InlineData(1, false, false, false, false, false, false)]
+    [InlineData(1, true, true, false, false, false, false)]
+    [InlineData(1, true, false, true, false, false, false)]
+    [InlineData(1, true, false, false, true, false, false)]
+    [InlineData(1, true, false, false, false, true, false)]
+    [InlineData(1, true, false, false, false, false, true)]
+    public void UpgradeRequestsNormalCloseOnlyForAnIdleMainPage(int windows, bool mainPage,
+        bool dialog, bool migration, bool store, bool good, bool expectedClose)
+    {
+        var f = new Fixture { Windows = windows, Migration = migration, Store = store, Good = good };
+        int requests = 0;
+        // A canceled close leaves the window open. The installer cannot override that decision.
+        f.Owner.RequestUpgradeClose(() => mainPage, () => dialog, () => requests++);
+
+        Assert.Equal(expectedClose ? 1 : 0, requests);
+        Assert.DoesNotContain("exit", f.Calls);
+        Assert.DoesNotContain("close", f.Calls);
+        Assert.DoesNotContain("create", f.Calls);
+        Assert.Empty(f.Warnings);
+    }
+
+    [Theory]
+    [InlineData("store")]
+    [InlineData("dialog")]
+    [InlineData("closeMain")]
+    public void UpgradeRefusesOnFailureWithoutRetryOrExit(string failing)
+    {
+        var f = new Fixture { Windows = 1 };
+        var error = new IOException(failing);
+        f.OnStep = step => { if (step == failing) throw error; };
+        int requests = 0;
+        f.Owner.RequestUpgradeClose(() => true, () => failing == "dialog" ? throw error : false,
+            () => { requests++; throw error; });
+
+        Assert.Same(error, Assert.Single(f.Warnings));
+        Assert.Equal(failing == "closeMain" ? 1 : 0, requests);
+        Assert.DoesNotContain("exit", f.Calls);
+    }
+
+    [Theory]
     [InlineData(0, true, false, false, "migration,count")]
     [InlineData(1, true, false, false, "migration,count,count")]
     [InlineData(1, false, false, false, "migration,count")]

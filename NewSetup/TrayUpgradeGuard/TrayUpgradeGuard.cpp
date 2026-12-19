@@ -166,7 +166,7 @@ bool RequestExit(HANDLE process)
         return false;
 
     const auto birth = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-    const auto name = L"\\\\.\\pipe\\CDPIUI.TrayUpgrade.v1." + std::to_wstring(pid) + L"." + std::to_wstring(birth);
+    const auto name = L"\\\\.\\pipe\\CDPIUI.TrayUpgrade.v2." + std::to_wstring(pid) + L"." + std::to_wstring(birth);
     NativeHandle pipe(CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
         SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr));
     ULONG server = 0;

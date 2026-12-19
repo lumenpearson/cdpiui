@@ -11,7 +11,10 @@ using CDPIUI.Helper.Basic;
 using CDPIUI.Helper.Database;
 using CDPIUI.Helper.WindowHelper;
 using CDPIUI.Shared.Migration;
+using CDPIUI.Shared.Pipe.Models;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using WinRT.Interop;
 using WinUI3Localizer;
 using LaunchActivatedEventArgs = Microsoft.UI.Xaml.LaunchActivatedEventArgs;
 
@@ -103,6 +106,11 @@ public partial class App : Application
 
     private void PipeConnected()
     {
+        // Only a verified tray connection that received AuthOK can request an upgrade close.
+        // Protocol links and --direct: activations never reach this subscriber.
+        PipeClientService.Instance.MessageReceived += HandleUpgradeClose;
+        PipeClientService.Instance.Disconnected += () => PipeClientService.Instance.MessageReceived -= HandleUpgradeClose;
+
         SettingsManager.Instance.GetValue<bool>("NOTIFICATIONS", "procState");
         SettingsManager.Instance.GetValue<bool>("NOTIFICATIONS", "trayHide");
         SettingsManager.Instance.GetValue<bool>("NOTIFICATIONS", "appUpdates");
@@ -115,6 +123,25 @@ public partial class App : Application
         _ = PipeConnectedActions();
 
         PipeClientService.Instance.Connected -= PipeConnected;
+    }
+
+    private void HandleUpgradeClose(IPipeMessage message)
+    {
+        if (message is not ApplicationMessageModel { MessageType: ApplicationMessageIds.CloseIdleGuiForUpgrade })
+            return;
+
+        _uiDispatcher.TryEnqueue(() =>
+        {
+            if (!PipeClientService.Instance.IsConnected || OpenWindows.FirstOrDefault() is not ModernMainWindow main)
+                return;
+
+            _idleExitController.RequestUpgradeClose(
+                () => main.MainFrame?.Content is Views.MainPage or Views.ModernMainPage,
+                () => !Win32WindowApi.IsWindowEnabled(WindowNative.GetWindowHandle(main)) ||
+                    main.Content?.XamlRoot is not { } root ||
+                    VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count != 0,
+                main.Close);
+        });
     }
 
     // Windows read their strings from the localizer, so they are created only after it is built.

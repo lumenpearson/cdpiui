@@ -187,7 +187,7 @@ class Programm
             _trayForm.AddIcon(notify: true);
             UninstallHelper.ListenForShutdown(_trayForm, Application.Exit);
             if (Utils.IsInstalledByMsi())
-                _ = TrayUpgradeExit.ListenAsync(_trayForm, _trayForm.RequestExit, _startupCancellation.Token);
+                _ = TrayUpgradeExit.ListenAsync(_trayForm, PipeServer.Instance, _startupCancellation.Token);
             try
             {
                 ConditionalLaunchEngine.Instance.Start(_trayForm);

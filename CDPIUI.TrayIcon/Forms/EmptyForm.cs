@@ -166,9 +166,7 @@ public partial class EmptyForm : Form
         }
     }
 
-    private void Menu_ExitRequested(object? sender, EventArgs e) => RequestExit();
-
-    internal async void RequestExit()
+    private async void Menu_ExitRequested(object? sender, EventArgs e)
     {
         if (!_trayExit.TryRequest())
             return;
