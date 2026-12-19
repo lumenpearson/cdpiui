@@ -280,8 +280,9 @@ def signal_event(*associated):
 
 
 class WorkflowSignalTests(unittest.TestCase):
-    def run_signal(self, event, pr_reads=(), candidates=(), issue=None, summary=None, fail_post=False):
+    def run_signal(self, event, pr_reads=(), candidates=(), issue_reads=(), summary=None, fail_post=False):
         pr_reads = iter(pr_reads)
+        issue_reads = iter(issue_reads)
         writes = []
         paths = []
 
@@ -301,7 +302,7 @@ class WorkflowSignalTests(unittest.TestCase):
             elif path == "pulls/10":
                 value = next(pr_reads)
             elif path == "issues/42":
-                value = valid_issue() if issue is None else issue
+                value = next(issue_reads, valid_issue())
             else:
                 self.fail(f"Unexpected API read: {req.full_url}")
             return io.BytesIO(json.dumps(value).encode())
@@ -366,16 +367,41 @@ class WorkflowSignalTests(unittest.TestCase):
             with self.subTest(current=current):
                 self.assertEqual((0, ["pulls/10"], []), self.run_signal(signal_event(pr), [current]))
 
-    def test_changed_metadata_or_head_before_write_is_rechecked_only_by_a_fresh_run(self):
+    def test_superseded_signal_never_writes_to_the_replacement(self):
         pr = signal_pr()
-        for latest in (dict(pr, assignees=[]), dict(pr, base={"ref": "other", "repo": {"id": 9}}),
+        for latest in (dict(pr, state="closed"), dict(pr, base={"ref": "other", "repo": {"id": 9}}),
                        dict(pr, head={"sha": "b" * 40, "ref": "dev/a+b", "repo": {"id": 9}})):
             with self.subTest(latest=latest):
-                result, _, writes = self.run_signal(signal_event(pr), [pr, latest])
-                self.assertEqual((1, []), (result, writes))
-        corrected = dict(pr, title="ci: verify current contribution metadata")
-        result, _, writes = self.run_signal(signal_event(pr), [corrected, corrected])
-        self.assertEqual((0, ["success"]), (result, [data["state"] for _, data in writes]))
+                result, _, writes = self.run_signal(signal_event(pr), [pr, latest, latest])
+                self.assertEqual((0, []), (result, writes))
+
+    def test_signal_rechecks_all_metadata_before_posting_one_stable_decision(self):
+        pr = signal_pr()
+        missing = dict(pr, assignees=[])
+        for old, current, expected in [(pr, missing, "failure"), (missing, pr, "success")]:
+            with self.subTest(expected=expected):
+                result, paths, writes = self.run_signal(signal_event(pr), [old, current, current, current])
+                self.assertEqual(0, result)
+                self.assertEqual(4, paths.count("pulls/10"))
+                self.assertEqual(4, paths.count("issues/42"))
+                self.assertEqual([("statuses/" + "a" * 40, expected)],
+                                 [(path, data["state"]) for path, data in writes])
+
+    def test_signal_does_not_reuse_the_first_issue_after_a_change(self):
+        pr = signal_pr()
+        closed = dict(valid_issue(), state="closed")
+        issues = [valid_issue(), closed, closed, closed]
+        result, paths, writes = self.run_signal(signal_event(pr), [pr, pr, pr], issue_reads=issues)
+        self.assertEqual(0, result)
+        self.assertEqual(4, paths.count("issues/42"))
+        self.assertEqual(["failure"], [data["state"] for _, data in writes])
+
+    def test_second_conflict_fails_without_a_status_or_an_unbounded_retry(self):
+        pr = signal_pr()
+        changed = dict(pr, assignees=[])
+        result, paths, writes = self.run_signal(signal_event(pr), [pr, changed, changed, pr])
+        self.assertEqual(4, paths.count("pulls/10"))
+        self.assertEqual((1, []), (result, writes))
 
     def test_invalid_fresh_metadata_posts_failure_on_exact_head(self):
         pr = signal_pr()

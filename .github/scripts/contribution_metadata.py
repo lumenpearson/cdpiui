@@ -190,17 +190,8 @@ def report_decision(number, sha, state, errors):
                 print("\nAllowed areas: " + ", ".join(sorted(AREA_LABELS)) + ".\n", file=output)
 
 
-def check_pull_request(request, repository, number, expected_identity=None, *, automatic=False):
-    pr = request(f"pulls/{number}")
-    if expected_identity is not None and pull_request_identity(pr) != expected_identity:
-        print("The current pull request does not match the signal. No status is published.")
-        return 0
-    if pr["state"] != "open":
-        print("The pull request is closed. No delivery state is inferred.")
-        return 0
-    sha = pr["head"]["sha"]
-    if expected_identity is None:
-        request(f"statuses/{sha}", {"state": "pending", "context": "Contribution metadata", "description": "Read current issue, label, owner and milestone data."})
+def validate_snapshot(request, repository, number, pr, expected_identity):
+    """Return policy errors, or None if the inputs changed during validation."""
     known = {}
     for issue_number in referenced_issues(pr.get("body"), repository):
         try:
@@ -214,12 +205,36 @@ def check_pull_request(request, repository, number, expected_identity=None, *, a
     for issue_number, issue in known.items():
         current = request(f"issues/{issue_number}")
         if "pull_request" in current or required_metadata(issue) != required_metadata(current):
-            print("A linked task changed during validation. Do not publish stale success.")
-            return 1
+            print("A linked task changed during validation. Discard the result.")
+            return None
     latest = request(f"pulls/{number}")
     if ((expected_identity is not None and pull_request_identity(latest) != expected_identity)
             or required_metadata(pr) != required_metadata(latest)):
-        print("Metadata or HEAD changed during validation. The new event or a manual run must validate it.")
+        print("Metadata or HEAD changed during validation. Discard the result.")
+        return None
+    return errors
+
+
+def check_pull_request(request, repository, number, expected_identity=None, *, automatic=False):
+    # Only a PR signal pins the identity and HEAD across a fresh set of reads.
+    attempts = 2 if expected_identity is not None else 1
+    for _ in range(attempts):
+        pr = request(f"pulls/{number}")
+        if expected_identity is not None and pull_request_identity(pr) != expected_identity:
+            print("The current pull request does not match the signal. No status is published.")
+            return 0
+        if pr["state"] != "open":
+            print("The pull request is closed. No delivery state is inferred.")
+            return 0
+        sha = pr["head"]["sha"]
+        if expected_identity is None:
+            request(f"statuses/{sha}", {"state": "pending", "context": "Contribution metadata",
+                                       "description": "Read current issue, label, owner and milestone data."})
+        errors = validate_snapshot(request, repository, number, pr, expected_identity)
+        if errors is not None:
+            break
+    else:
+        print("No stable result. Check the next event or run manual validation.")
         return 1
     state = "failure" if errors else "success"
     run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
