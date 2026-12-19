@@ -87,7 +87,7 @@ public sealed class StoreV2ArchiveDownloadTests : IDisposable
     private string CreateStage() => _scratch.CreateSubdirectory("stage").FullName;
 
     private DownloadWorker CreateWorker(HttpClient client) => new("test", CancellationToken.None, DownloadDirectory,
-        new RequestWorker(client, useStoreProxy: false), new LoggerBase(null, LogSelevirity.DEBG), client);
+        new RequestWorker(client, useStoreProxy: false), new LoggerBase(null, LogSelevirity.DEBG), verifiedArchiveClient: client);
 
     private static StoreV2AssetVerification.AssetPin Pin(byte[] archive) =>
         new("TEST01", "primary", Source, archive.Length, Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant());

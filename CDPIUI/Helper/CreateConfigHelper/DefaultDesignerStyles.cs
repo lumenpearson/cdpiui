@@ -90,7 +90,8 @@ public static class TextControlBoxDesigns
         lineHighlighterColor: Color.FromArgb(50, 200, 200, 200),
         lineNumberColor: Color.FromArgb(255, 180, 180, 180),
         lineNumberBackground: Color.FromArgb(0, 0, 0, 0),
-        searchHighlightColor: Color.FromArgb(100, 200, 120, 0)
+        searchHighlightColor: Color.FromArgb(100, 200, 120, 0),
+        invisibleCharacterColor: Color.FromArgb(255, 160, 160, 160)
         );
     public static TextControlBoxDesign DefaultDarkDesign = new(
         background: new SolidColorBrush(Color.FromArgb(0, 30, 30, 30)),
@@ -100,6 +101,7 @@ public static class TextControlBoxDesigns
         lineHighlighterColor: Color.FromArgb(50, 100, 100, 100),
         lineNumberColor: Color.FromArgb(255, 100, 100, 100),
         lineNumberBackground: Color.FromArgb(0, 0, 0, 0),
-        searchHighlightColor: Color.FromArgb(100, 160, 80, 0)
+        searchHighlightColor: Color.FromArgb(100, 160, 80, 0),
+        invisibleCharacterColor: Color.FromArgb(255, 100, 100, 100)
         );
 }
