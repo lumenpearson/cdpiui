@@ -1,3 +1,4 @@
+using CDPIUI.Core.System;
 using CDPIUI.Shared.Secrets;
 using CDPIUI.Shared.Security;
 
@@ -14,12 +15,17 @@ public enum CatalogCheckResult
 
 public class CertificateCheck
 {
-    public static async Task<CatalogCheckResult> CheckCatalog(string catalogFile, string compareDirectory)
+    public static Task<CatalogCheckResult> CheckCatalog(string catalogFile, string compareDirectory) =>
+        CheckAsync(() => CatalogVerifier.VerifyAsync(catalogFile, compareDirectory, Secret.TrustedCertificates));
+
+    internal static Task<CatalogCheckResult> CheckHeldCatalog(VerifiedArchiveSource source) =>
+        CheckAsync(() => source.VerifyCatalogAsync(Secret.TrustedCertificates));
+
+    private static async Task<CatalogCheckResult> CheckAsync(Func<Task<CatalogVerification>> verify)
     {
         try
         {
-            CatalogVerification verification = await CatalogVerifier.VerifyAsync(
-                catalogFile, compareDirectory, Secret.TrustedCertificates);
+            CatalogVerification verification = await verify();
 
             return verification switch
             {

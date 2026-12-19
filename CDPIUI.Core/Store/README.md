@@ -281,7 +281,7 @@ The extension column gives the extension that the release asset must have and th
 
 | Type | Extension | Processing | Checks |
 |---|---|---|---|
-| `signedZip` | `.cdpisignedpack` | Extracted into `<item folder>.verify-<GUID>`. The files move into the item folder only when the catalog is valid. Existing files are replaced. | Archive limits, catalog signature |
+| `signedZip` | `.cdpisignedpack` | Extracted into `<item folder>.verify-<GUID>`. The Store verifies the held files and publishes them from a sealed temporary archive. Existing files are replaced. | Archive limits, catalog signature and membership |
 | `archive` | `.zip` | Extracted directly into the item folder. `.txt` files are merged. | Archive limits |
 | `configPack` | `.cdpiconfigpack` | The same as `archive` | Archive limits |
 | `WIN32application` | `.exe` | Copied into the item folder | None in the GUI. The tray checks the program when it starts it (see [Elevated start](#elevated-start)). |
@@ -312,14 +312,14 @@ If an `msi` or `elmsi` installation fails, the client deletes the copied install
 
 ### Catalog signature
 
-The catalog check (`ZipService.VerifyCatalog`, `CatalogVerifier.VerifyAsync`) has these steps:
+The signed ZIP catalog check (`ZipService.VerifyCatalog`, `CatalogVerifier.VerifyHeldFilesAsync`) has these steps:
 
 1. The file `catalog.cat` must be in the extraction root. If it is missing, the result is `NoSignature`.
 2. Each signer certificate of the catalog must be in `Secret.TrustedCertificates` (SHA-1 thumbprints). The signature must be valid. The chain is not built.
-3. `Test-FileCatalog` (Windows PowerShell) must give `Valid` for the extracted folder. Only `catalog.cat` is skipped. The time limit is 2 minutes.
+3. Windows PowerShell reads the catalog member list within two minutes. The Store computes Windows catalog hashes from the open member handles and requires the complete signed file set. The root `catalog.cat` is excluded from that comparison.
 
 If one step fails, the extraction folder is deleted and the installation fails. No file reaches the item folder.
-`catalog.cat` moves into the item folder with the other files. `ExecutableTrust` uses it later.
+`catalog.cat` is published with the other files. On Windows, the Store finishes each temporary file and moves that same open file into place while its parent directories are held. `ExecutableTrust` uses the catalog later for its separate launch decision.
 
 ### Archive limits
 
@@ -364,7 +364,9 @@ The GUI accepts local packs from a file activation (`App.ProcessFiles`) and from
 | `.cdpisignedpack` | Yes | Yes | None | Used |
 | `.cdpiconfigpack` and all other extensions | No | No | See below | Ignored |
 
-`LocalItemsInstallerHelper` compares the extension with `.cdpisignedpack` case-sensitively. A file with the extension `.CDPISIGNEDPACK` is processed as a pack that is not signed.
+`LocalItemsInstallerHelper` recognizes `.cdpisignedpack` without regard to case. The dialog keeps the verified snapshot from preview until confirmation. It queues that snapshot once, even if the original file changes. The final pack reader checks the item ID in `init.json` and publishes files from that same snapshot. Closing the preview releases an unconfirmed snapshot. The queue releases it on refusal, removal or completion. Cancel applies only to the operation created by the dialog.
+
+For a signed local pack, the Store checks the replacement tree against the snapshot before promotion. It opens and checks the published files again before discarding the previous item or carrying on with registration. If the second check fails, the Store reports failure, retains the rejected tree, and tries to restore the previous item. The log gives the recovery paths if restoration fails.
 
 A pack that is not signed cannot bring files with these extensions (`UnsignedPackSkippedFiles`):
 `.exe`, `.dll`, `.sys`, `.msi`, `.com`, `.scr`, `.cpl`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.vbe`, `.js`, `.jse`, `.wsf`, `.hta`, `.lnk`, `.url`.
@@ -375,7 +377,8 @@ The client processes a local pack in this sequence:
 1. It extracts the full archive into `TempFiles\Offline\<temporary name>`. A signed pack goes through a `.verify-<GUID>` folder and the catalog check.
 2. The file `init.json` must be in the archive root. Else the error is `ERR_LOCAL_ITEM_UNSUPPORTED`.
 3. `StoreId` must agree with `^[A-Za-z0-9_-]{1,64}$`. It must not be `CDPIUIAppSt` or `LocalUserStorage`.
-4. The queue moves the extracted folder to `Store\Items\<StoreId>`. The old folder moves to `<folder>.previous-<GUID>` and comes back if the move fails.
+4. The queue checks cancellation immediately before it moves the extracted folder to `Store\Items\<StoreId>`. After this point, the queue declines cancellation and finishes registration or recovery.
+   The previous folder stays at `<folder>.previous-<GUID>` until the database accepts the item. On an earlier failure, the Store restores the previous folder and retains the rejected replacement as `<folder>.unverified-<GUID>`. If recovery fails, inspect the paths in the warning log. A failure after the database write does not restore an older folder.
 5. The client registers the item with `filetype` `localPack` and `version_control` `local`. The update check skips it.
 
 The archive limits apply to all local packs. The preview accepts a relative `$DYNAMICIMAGE(...)` file in the pack with the extension `.png`, `.jpg`, `.jpeg`, `.ico`, `.bmp` or `.gif`. It also accepts a bundled image under the app's `Assets` directory. If the declared image is missing or unsupported, the dialog shows the bundled empty icon.

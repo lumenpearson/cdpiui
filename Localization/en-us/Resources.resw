@@ -1587,6 +1587,12 @@ Some features may work not as planned — don't worry. Just say about it to deve
   <data name="InstallButton.Content" xml:space="preserve">
     <value>Install</value>
   </data>
+  <data name="LocalPackCancelled" xml:space="preserve">
+    <value>Package installation was cancelled.</value>
+  </data>
+  <data name="LocalPackAlreadyQueued" xml:space="preserve">
+    <value>This item is already in the installation queue. Wait for that operation to finish, then open the package again.</value>
+  </data>
   <data name="ItemAlreadyInstalledWarn" xml:space="preserve">
     <value>The latest version of this item is currently installed. To roll back the version, first uninstall that item in Store.&#32;
 ERR_STORE_LATEST_VERSION_ALREADY_INSTALLED</value>
