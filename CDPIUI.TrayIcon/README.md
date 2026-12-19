@@ -30,7 +30,7 @@ The pipe protocol is in [CDPIUI.Shared/Pipe/README.md](../CDPIUI.Shared/Pipe/REA
 
 1. If the arguments contain `--uninstall-cleanup`, it runs `UninstallHelper.Cleanup` and exits.
 2. It gets the mutex `Global\CDPIUI_TrayInstance`. It waits up to 10 seconds. If another tray has the mutex, it exits. An abandoned mutex is accepted.
-3. It deletes the `.staging` directory (`PackageStaging.CleanUp`).
+3. At startup, `PackageStaging.CleanUp` skips installer directories marked with `.installer-pending` when it removes old package stages under `.staging`.
 4. It restores a proxy backup that a previous tray left (`RegeditHelper.RestoreLeftoverSnapshot`).
 5. It deletes the session file `.session\pipe.key` of an earlier start (`PipeSessionWriter`). Then it starts the pipe server. The pipe server makes a random pipe name, creates the pipe, and then writes the name and the new pipe key to `.session\pipe.key` (see [Pipe](../CDPIUI.Shared/Pipe/README.md#session-file)).
 6. If a toast notification started the process, it creates `TrayApplicationContext`, handles the toast and does not do steps 7–11.
@@ -160,16 +160,18 @@ Component start and stop notifications show only if `NOTIFICATIONS/procState` is
 
 ### MSI and EXE packages
 
-`MsiInstallerHelper` installs packages one at a time from a queue (`MSIInstallation/Begin`):
+The tray processes one Store installer at a time. `MSIInstallation/Begin` queues the request in `MsiInstallerHelper`.
 
-1. The path must be accepted by `TrustedPaths.IsAllowed`.
-2. `PackageStaging.Stage` copies the file to `<tray directory>\.staging\<GUID>\`.
-3. The copy must have a valid Authenticode signature (`WinVerifyTrust`, no revocation check).
-4. The tray runs `msiexec.exe /i "<copy>" /passive /norestart` for `.msi`. For other files, it runs `<copy> /install /passive /norestart`.
-5. Exit codes 0 and 1638 give `Complete`. Exit codes 3010 and 1641 give `CompleteRestartRequest`. Other codes give `ExceptionHappens`.
-6. The tray deletes the staging directory.
+1. `TrustedPaths.IsAllowed` must accept the path. The file must be under `Store\Items\<store_id>` in an allowed application directory.
+2. `StoreInstallerPublisherPolicy` selects the approved file and signer pairs by Store ID and extension. ProxiFyre (`ASPEWK002`) uses the Windows Packet Filter MSI and the Microsoft Visual C++ Redistributable EXE. Direct downloads and `install_msi` use the same check.
+3. `PackageStaging.Stage` copies the file to `<tray directory>\.staging\<GUID>\`. The tray holds the copy open for reading. Its SHA-256 must match an approved file. The SHA-256 of the signer certificate from the successful `WinVerifyTrust` check must match the same pair. The tray does not request a certificate revocation check.
+4. The tray refuses launch if the policy is missing, Windows cannot verify the signature or either hash differs. Check the tray notification and installer log.
+5. The tray creates `.installer-pending` before launch. It runs `msiexec.exe /i "<copy>" /passive /norestart` for `.msi` and `<copy> /install /passive /norestart` for `.exe`.
+6. For an uninterrupted operation, exit codes 0 and 1638 give `Complete`. Exit codes 3010 and 1641 give `CompleteRestartRequest`. Other codes give `ExceptionHappens`.
 
-`MSIInstallation/Kill` stops the running installer or removes the operation from the queue.
+`MSIInstallation/Kill` removes a queued request. A cancellation accepted during verification prevents launch. After launch, the tray requests termination and keeps the copy open while it waits for the process to exit.
+
+If the wait fails, the tray waits up to 30 more seconds for the same process and reports the error. After confirmed exit it can remove the staging directory. If exit remains uncertain, it closes the handles and retains the marked directory. See the [Store guide](../CDPIUI.Core/Store/README.md#installers-in-the-tray) for recovery and publisher rotation.
 
 ### Application update
 
@@ -286,7 +288,7 @@ The tray is elevated, and the GUI is not. Treat each pipe message as data from a
   - `TrustedPathValidator` rejects a path that has a symbolic link or a junction below the root.
 - Accept only a named `StoreAccessTargetIds` value in `GrantAccessRequest`. Resolve its application or desktop-profile root in the tray. Reject either root if its resolved path overlaps the registered MSI directory. Open every Store path component through retained no-follow handles. Open the final directory exclusively and grant inheritable Modify and Synchronize access through that handle. Existing child ACLs stay intact. New files and folders inherit the granted access.
 - Copy a package to `.staging` before you check it. Check and run the copy, not the original file.
-- Use only signed packages: Authenticode for installers, an Authenticode signature with a pinned thumbprint for `Setup.msi`, catalogs with pinned thumbprints for application updates.
+- Require the approved file and signer pair for each Store installer. Keep the pinned Authenticode certificate check for `Setup.msi` and pinned catalog checks for application patches.
 - Start a program only through `ExecutableTrust.AcquireAsync`, and check its arguments with `FileWritingOptions` (see [Elevated start of a program](#elevated-start-of-a-program)).
 - Limit an archive with `ArchivePaths` before you extract it.
 - Use full paths for system tools (`msiexec.exe`, `sc.exe`, `powershell.exe`, `explorer.exe`, `notepad.exe`).
