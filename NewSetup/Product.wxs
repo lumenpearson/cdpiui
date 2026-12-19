@@ -54,7 +54,10 @@
     <!-- Closes the tray so it stops the components and restores the proxy settings, then ends the remaining
          application processes and removes the WinDivert driver and the autorun task created by the application. -->
     <CustomAction Id="UninstallCleanup" FileRef="TrayIconExe" ExeCommand="--uninstall-cleanup" Execute="deferred" Impersonate="no" Return="ignore" />
+    <Binary Id="TrayUpgradeGuard" SourceFile="..\artifacts\tools\installer\TrayUpgradeGuard.dll" />
+    <CustomAction Id="CheckPriorTray" BinaryRef="TrayUpgradeGuard" DllEntry="CheckPriorTray" Execute="immediate" Return="check" />
     <InstallExecuteSequence>
+      <Custom Action="CheckPriorTray" Before="InstallValidate" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE" />
       <Custom Action="LaunchApp" After="InstallFinalize" Condition="NOT Installed AND NOT REMOVE AND UILevel &gt;= 4" />
       <Custom Action="UninstallCleanup" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

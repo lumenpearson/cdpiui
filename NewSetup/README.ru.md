@@ -110,6 +110,7 @@ D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)
 
 | Действие | Последовательность и условие | Функция |
 |--------|------------------------|----------|
+| `CheckPriorTray` | Перед `InstallValidate`. Только при `WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE`. | Запрашивает выход трея и останавливает обновление, если завершение не подтверждено. |
 | `LaunchApp` | После `InstallFinalize`. Условие: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Выполняет `"[WindowsFolder]explorer.exe" "[INSTALLLOCATION]CDPIUI.exe"` с `asyncNoWait`. |
 | `UninstallCleanup` | Перед `RemoveFiles`. Условие: `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`. | Выполняет `CDPIUI_TrayIcon.exe --uninstall-cleanup`. Отложенное, без олицетворения (выполняется от имени SYSTEM), `Return="ignore"`. |
 
@@ -131,7 +132,25 @@ D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)
 6. Выполняет `EditHostFile.exe /remove`.
 7. Удаляет файлы времени выполнения, о которых MSI не знает: `Logs`, `.update-staging`, `.update-backup`, `.old`, `.staging`, `.trust`, `.session`, `update.log`, `.update-manifest`.
 
+## Обновление при работающем трее
+
+Перед проверкой занятых файлов `CheckPriorTray` находит установленный трей по коду продукта и
+регистрации компонента MSI на компьютере. Если трей работает в том же сеансе Windows, установщик
+проверяет путь образа, идентификатор процесса, время запуска и владельца именованного канала.
+Совместимый трей получает запрос **Выход** и просит GUI закрыться через обычный защищённый канал.
+Установщик ждёт завершения процесса до 20 секунд и повторяет проверку. Он не завершает процессы
+принудительно и не запускает очистку для удаления приложения.
+
+Если старая версия не поддерживает запрос или трей работает в другом сеансе, установщик даёт
+процессу 5 секунд на самостоятельный выход. Если трей продолжает работать, выберите **Выход**
+в его меню в исходном сеансе и повторите установку. Если проверить предыдущую установку невозможно,
+проверьте её файлы и восстановите её перед повторной попыткой. При тихой установке смотрите журнал MSI.
+После проверки приложение может запуститься снова. Дождитесь окончания обновления.
+
 ## Сборка
+
+Скрипт `build_portable.ps1` собирает DLL проверки в `artifacts/tools/installer` средствами C++ для x64.
+WiX включает её в MSI. В портативную версию DLL не входит.
 
 Выполните эти команды из корня репозитория:
 
@@ -139,6 +158,7 @@ D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)
 pwsh .github/scripts/build_portable.ps1
 pwsh .github/scripts/check_setup_files.ps1
 dotnet build NewSetup/NewSetup.wixproj -c Release -p:Platform=x64
+pwsh .github/scripts/tests/test_msi_tray_upgrade.ps1
 ```
 
 MSI помещается в `NewSetup/bin/`. Его выходное имя — `NewSetup`. Релизный workflow копирует его

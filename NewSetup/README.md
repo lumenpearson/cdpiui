@@ -110,6 +110,7 @@ operates as a portable installation and downloads patch updates.
 
 | Action | Sequence and condition | Function |
 |--------|------------------------|----------|
+| `CheckPriorTray` | Before `InstallValidate` when `WIX_UPGRADE_DETECTED AND NOT Installed AND NOT REMOVE`. | Requests Tray exit and stops the upgrade if it cannot confirm shutdown. |
 | `LaunchApp` | After `InstallFinalize`. Condition: `NOT Installed AND NOT REMOVE AND UILevel >= 4`. | Runs `"[WindowsFolder]explorer.exe" "[INSTALLLOCATION]CDPIUI.exe"` with `asyncNoWait`. |
 | `UninstallCleanup` | Before `RemoveFiles`. Condition: `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE`. | Runs `CDPIUI_TrayIcon.exe --uninstall-cleanup`. Deferred, not impersonated (runs as SYSTEM), `Return="ignore"`. |
 
@@ -131,7 +132,25 @@ Notes on `UninstallCleanup`:
 6. Run `EditHostFile.exe /remove`.
 7. Delete the runtime files that the MSI does not know: `Logs`, `.update-staging`, `.update-backup`, `.old`, `.staging`, `.trust`, `.session`, `update.log`, `.update-manifest`.
 
+## Upgrade with the Tray running
+
+Before Windows Installer checks for files in use, `CheckPriorTray` finds the previous Tray through
+the related product and its machine component registration. For a Tray in the same Windows session,
+Setup checks the image path, process ID, start time and pipe server identity. A compatible Tray
+receives an **Exit** request and asks the GUI to close over its normal authenticated pipe.
+Setup waits up to 20 seconds for the process to exit and scans again. It never forces termination
+or runs uninstall cleanup during this check.
+
+If the previous version lacks this endpoint or runs in a different session, Setup allows 5 seconds
+for an exit already in progress. If the Tray stays open, choose **Exit** in its original session and
+run Setup again. If Setup cannot verify the previous installation, check its files and repair it
+before you retry. For silent installations, see the MSI log. The check cannot prevent a new start
+after the scan. Wait until the upgrade finishes before you start the application.
+
 ## Build
+
+The `build_portable.ps1` script builds the guard DLL in `artifacts/tools/installer` with the x64
+C++ build tools. WiX embeds the DLL in the MSI. The portable ZIP does not contain it.
 
 Run these commands from the repository root:
 
@@ -139,6 +158,7 @@ Run these commands from the repository root:
 pwsh .github/scripts/build_portable.ps1
 pwsh .github/scripts/check_setup_files.ps1
 dotnet build NewSetup/NewSetup.wixproj -c Release -p:Platform=x64
+pwsh .github/scripts/tests/test_msi_tray_upgrade.ps1
 ```
 
 The MSI goes into `NewSetup/bin/`. Its output name is `NewSetup`. The release workflow copies it
