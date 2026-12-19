@@ -682,18 +682,18 @@ Status bar
 
 ## 25. Локализация
 
-Основные строки находятся в этих файлах:
+Исходные файлы основных строк интерфейса:
 
 ```text
-CDPIUI/Strings/ru/Resources.resw
-CDPIUI/Strings/en-us/Resources.resw
+Localization/ru/Resources.resw
+Localization/en-us/Resources.resw
 ```
 
 Русскому слову «Пресеты» в английском соответствует «Configs». Новые элементы UI должны получать текст через `l:Uids.Uid` или `ILocalizer`. Не переводите технические ID, коды проблем, ключи отчёта и ID стратегий.
 
 ## 26. Тесты
 
-В решении нет отдельного тестового проекта для BlockCheck2. В `CDPIUI.Tests` сейчас нет тестов BlockCheck2. Ядро не использует WinUI или трей. Поэтому тесты могут использовать поддельные реализации `IBlockCheckStrategyRunner`, `IBlockCheckProbeRunner` и `ICommandExecutor`. `CDPIUI.AddOns` открывает `CDPIUI.Tests` доступ к внутренним типам через `InternalsVisibleTo`.
+В решении нет отдельного тестового проекта для BlockCheck2. В `CDPIUI.Tests` есть тесты [логики дополнения](../../CDPIUI.Tests/AddOns) и [логики представления](../../CDPIUI.Tests/Presentation) BlockCheck2. Ядро не использует WinUI или трей. Поэтому тесты могут использовать поддельные реализации `IBlockCheckStrategyRunner`, `IBlockCheckProbeRunner` и `ICommandExecutor`. `CDPIUI.AddOns` открывает `CDPIUI.Tests` доступ к внутренним типам через `InternalsVisibleTo`.
 
 ## 27. Известные ограничения
 

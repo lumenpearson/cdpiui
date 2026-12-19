@@ -33,23 +33,24 @@ internal sealed class StoreFirstInstallStage(string itemFolder) : IDisposable
         return itemFolder;
     }
 
-    public bool PublishUnlessCancelled(CancellationToken cancellationToken)
+    public bool PublishUnlessCancelled(CancellationToken cancellationToken, Action? authorizeMove = null)
     {
         if (cancellationToken.IsCancellationRequested)
             return false;
 
         if (_directory != null)
         {
-            MoveToCanonicalFolder(_directory);
+            MoveToCanonicalFolder(_directory, authorizeMove);
             IsPublished = true;
         }
         return true;
     }
 
-    private void MoveToCanonicalFolder(string stagingDirectory)
+    private void MoveToCanonicalFolder(string stagingDirectory, Action? authorizeMove = null)
     {
         Directory.CreateDirectory(_itemsDirectory);
         // Move fails if another producer made the target.
+        authorizeMove?.Invoke();
         Directory.Move(stagingDirectory, itemFolder);
         _directory = null;
         CanUseExistingFailureCleanup = true;
