@@ -63,6 +63,52 @@ public static class CatalogVerifier
     }
 
     /// <summary>
+    /// Authenticates a catalog in a held archive and checks the exact member handles the caller will publish.
+    /// The caller retains every stream and keeps the catalog path stable until verification ends.
+    /// </summary>
+    public static async Task<CatalogVerification> VerifyHeldFilesAsync(
+        string directory,
+        IReadOnlyCollection<(string RelativePath, FileStream Stream)> files,
+        IEnumerable<string> trustedThumbprints)
+    {
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            return CatalogVerification.Failure;
+
+        const string catalogName = "catalog.cat";
+        FileStream? catalog = files.FirstOrDefault(file =>
+            string.Equals(file.RelativePath, catalogName, StringComparison.OrdinalIgnoreCase)).Stream;
+        if (catalog == null)
+            return CatalogVerification.NoSignature;
+        if (catalog.Length > 64L * 1024 * 1024)
+            return CatalogVerification.Failure;
+
+        catalog.Position = 0;
+        using var bytes = new BinaryReader(catalog, Encoding.UTF8, leaveOpen: true);
+        CatalogVerification signature = VerifySignature(bytes.ReadBytes(checked((int)catalog.Length)), trustedThumbprints);
+        if (signature != CatalogVerification.Success)
+            return signature;
+
+        ProcessStartInfo startInfo = CreateCatalogToolStartInfo(
+            "$ErrorActionPreference='Stop'; " +
+            "$path = $env:CDPIUI_CATALOG; " +
+            "$c = Microsoft.PowerShell.Security\\Test-FileCatalog -CatalogFilePath $path " +
+            "-Path ([System.Management.Automation.WildcardPattern]::Escape($path)) " +
+            "-FilesToSkip ([System.Management.Automation.WildcardPattern]::Escape([IO.Path]::GetFileName($path))) -Detailed; " +
+            "'CDPIUI-CATALOG-V1'; $c.HashAlgorithm; " +
+            "foreach($e in $c.CatalogItems.GetEnumerator()) { " +
+            "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($e.Key)) + ':' + $e.Value }");
+        startInfo.Environment["CDPIUI_CATALOG"] = Path.GetFullPath(Path.Combine(directory, catalogName));
+        string? output = await RunCatalogToolAsync(startInfo,
+            (stdout, stderr, exited, stop) => CatalogProcessOutput.ReadOutputAsync(
+                stdout, stderr, exited, stop, FileCheckTimeout, FileCheckCleanupWait,
+                CatalogManifest.MaximumOutputCharacters), failedResult: null).ConfigureAwait(false);
+        CatalogManifest? manifest = output == null ? null : CatalogManifest.Parse(output);
+        return manifest != null && manifest.Matches(files, catalogName)
+            ? CatalogVerification.Success
+            : CatalogVerification.FilesDoNotMatch;
+    }
+
+    /// <summary>
     /// Checks that the catalog is signed and that every signature is valid and made by a trusted certificate.
     /// The certificates are pinned and self-signed, so the chain is not built.
     /// </summary>
@@ -110,7 +156,22 @@ public static class CatalogVerifier
     private static string NormalizeThumbprint(string thumbprint) =>
         new string(thumbprint.Where(Uri.IsHexDigit).ToArray());
 
-    private static async Task<bool> VerifyFilesAsync(string catalogFile, string directory, IEnumerable<string> filesToSkip)
+    private static Task<bool> VerifyFilesAsync(string catalogFile, string directory, IEnumerable<string> filesToSkip)
+    {
+        ProcessStartInfo startInfo = CreateCatalogToolStartInfo(
+            "(Microsoft.PowerShell.Security\\Test-FileCatalog -CatalogFilePath $env:CDPIUI_CATALOG -Path $env:CDPIUI_CATALOG_DIRECTORY -FilesToSkip ($env:CDPIUI_CATALOG_SKIP -split '\\|')).ToString()");
+        startInfo.Environment["CDPIUI_CATALOG"] = Path.GetFullPath(catalogFile);
+        startInfo.Environment["CDPIUI_CATALOG_DIRECTORY"] = Path.GetFullPath(directory);
+        // A file name cannot contain "|". Wildcard characters in names are escaped, because
+        // -FilesToSkip treats them as patterns.
+        startInfo.Environment["CDPIUI_CATALOG_SKIP"] = string.Join("|",
+            new[] { "catalog.cat" }.Concat(filesToSkip.Select(EscapeWildcards)));
+        return RunCatalogToolAsync(startInfo,
+            (stdout, stderr, exited, stop) => CatalogProcessOutput.ReadResultAsync(
+                stdout, stderr, exited, stop, FileCheckTimeout, FileCheckCleanupWait), failedResult: false);
+    }
+
+    private static ProcessStartInfo CreateCatalogToolStartInfo(string command)
     {
         // A full path: the elevated tray would otherwise also look in its own, possibly writable, directory.
         string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
@@ -125,32 +186,31 @@ public static class CatalogVerifier
         startInfo.ArgumentList.Add("-NoProfile");
         startInfo.ArgumentList.Add("-NonInteractive");
         startInfo.ArgumentList.Add("-Command");
-        startInfo.ArgumentList.Add(
-            "(Microsoft.PowerShell.Security\\Test-FileCatalog -CatalogFilePath $env:CDPIUI_CATALOG -Path $env:CDPIUI_CATALOG_DIRECTORY -FilesToSkip ($env:CDPIUI_CATALOG_SKIP -split '\\|')).ToString()");
+        startInfo.ArgumentList.Add(command);
         // Use modules from the Windows PowerShell installation that runs this command.
         startInfo.Environment["PSModulePath"] = Path.Combine(Path.GetDirectoryName(powershell)!, "Modules");
-        startInfo.Environment["CDPIUI_CATALOG"] = Path.GetFullPath(catalogFile);
-        startInfo.Environment["CDPIUI_CATALOG_DIRECTORY"] = Path.GetFullPath(directory);
-        // A file name cannot contain "|". Wildcard characters in names are escaped, because
-        // -FilesToSkip treats them as patterns.
-        startInfo.Environment["CDPIUI_CATALOG_SKIP"] = string.Join("|",
-            new[] { "catalog.cat" }.Concat(filesToSkip.Select(EscapeWildcards)));
+        return startInfo;
+    }
 
+    private static async Task<T> RunCatalogToolAsync<T>(
+        ProcessStartInfo startInfo,
+        Func<StreamReader, StreamReader, Task, Action, Task<T>> read,
+        T failedResult)
+    {
         using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnExit(object? sender, EventArgs args) => exited.TrySetResult(true);
         process.Exited += OnExit;
 
         if (!process.Start())
-            return false;
+            return failedResult;
 
         try
         {
             using StreamReader output = process.StandardOutput;
             using StreamReader errors = process.StandardError;
-            return await CatalogProcessOutput.ReadResultAsync(
-                output, errors, exited.Task, () => StopVerifier(process),
-                FileCheckTimeout, FileCheckCleanupWait).ConfigureAwait(false);
+            T result = await read(output, errors, exited.Task, () => StopVerifier(process)).ConfigureAwait(false);
+            return process.HasExited && process.ExitCode == 0 ? result : failedResult;
         }
         finally
         {

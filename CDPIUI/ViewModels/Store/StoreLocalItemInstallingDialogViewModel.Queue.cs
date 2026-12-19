@@ -1,6 +1,5 @@
 using System;
 using CDPIUI.Core.Store;
-using CDPIUI.Core.Store.Database;
 using CDPIUI.Helper.Parsers;
 using CDPIUI.Shared.PrettyErrorConversionService;
 
@@ -13,17 +12,17 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
     private Action<Tuple<string, double>> _itemDownloadSpeedChangedHandler;
     private Action<Tuple<string, TimeSpan>> _itemTimeRemainingChangedHandler;
     private Action<Tuple<string, ErrorModel>> _itemInstallingErrorHappensHandler;
-    private Action<string> _itemActionsStoppedHandler;
+    private Action<string> _localPackInstalledHandler;
 
     private Action<Tuple<string, T>> ForCurrentOperation<T>(Action<Tuple<string, T>> action)
     {
         return data =>
         {
-            if (StoreHelper.Instance.GetItemIdFromOperationId(data.Item1) != _storeId)
+            if (data.Item1 != _operationId)
                 return;
             _dispatcherQueue.TryEnqueue(() =>
             {
-                if (!_isClosed)
+                if (!_isClosed && data.Item1 == _operationId)
                     action(data);
             });
         };
@@ -37,6 +36,13 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
 
             if (_isErrorHappens)
                 return;
+
+            if (stage == "CANC")
+            {
+                _operationId = null;
+                ShowError(_localizer.GetLocalizedString("LocalPackCancelled"));
+                return;
+            }
 
             ShowDownloadState();
 
@@ -77,6 +83,7 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
         {
             string errorCode = data.Item2.ErrorCode;
 
+            _operationId = null;
             _isErrorHappens = true;
 
             IsDescriptionVisible = false;
@@ -89,17 +96,20 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
         });
         StoreHelper.Instance.ItemInstallingErrorHappens += _itemInstallingErrorHappensHandler;
 
-        _itemActionsStoppedHandler = (id) =>
+        _localPackInstalledHandler = operationId =>
         {
-            if (id != _storeId)
+            if (operationId != _operationId)
                 return;
             _dispatcherQueue.TryEnqueue(() =>
             {
-                if (!_isClosed && !_isErrorHappens && DatabaseHelper.Instance.IsItemInstalled(_storeId))
+                if (!_isClosed && !_isErrorHappens && operationId == _operationId)
+                {
+                    _operationId = null;
                     ShowItemAfterInstallActions();
+                }
             });
         };
-        StoreHelper.Instance.ItemActionsStopped += _itemActionsStoppedHandler;
+        StoreHelper.Instance.LocalPackInstalled += _localPackInstalledHandler;
     }
 
     private void DisconnectHandlers()
@@ -119,7 +129,7 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
         if (_itemDownloadSpeedChangedHandler != null)
             StoreHelper.Instance.ItemDownloadSpeedChanged -= _itemDownloadSpeedChangedHandler;
 
-        if (_itemActionsStoppedHandler != null)
-            StoreHelper.Instance.ItemActionsStopped -= _itemActionsStoppedHandler;
+        if (_localPackInstalledHandler != null)
+            StoreHelper.Instance.LocalPackInstalled -= _localPackInstalledHandler;
     }
 }
