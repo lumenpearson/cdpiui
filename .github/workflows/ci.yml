@@ -135,6 +135,17 @@ jobs:
       - name: Build Setup.msi
         run: dotnet build NewSetup/NewSetup.wixproj -c Release -p:Platform=x64
 
+      - name: Check the MSI Tray upgrade actions
+        shell: pwsh
+        run: ./.github/scripts/tests/test_msi_tray_upgrade.ps1
+
+      - name: Test the Tray upgrade guard with isolated processes
+        shell: pwsh
+        run: |
+          msbuild NewSetup/TrayUpgradeGuard.Tests/TrayUpgradeGuard.Tests.vcxproj /p:Configuration=Release /p:Platform=x64 /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./NewSetup/TrayUpgradeGuard.Tests/bin/x64/Release/TrayUpgradeGuard.Tests.exe
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: setup-msi
