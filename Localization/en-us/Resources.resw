@@ -1587,6 +1587,12 @@ Some features may work not as planned — don't worry. Just say about it to deve
   <data name="InstallButton.Content" xml:space="preserve">
     <value>Install</value>
   </data>
+  <data name="LocalPackCancelled" xml:space="preserve">
+    <value>Package installation was cancelled.</value>
+  </data>
+  <data name="LocalPackAlreadyQueued" xml:space="preserve">
+    <value>This item is already in the installation queue. Wait for that operation to finish, then open the package again.</value>
+  </data>
   <data name="ItemAlreadyInstalledWarn" xml:space="preserve">
     <value>The latest version of this item is currently installed. To roll back the version, first uninstall that item in Store.&#32;
 ERR_STORE_LATEST_VERSION_ALREADY_INSTALLED</value>
@@ -5924,9 +5930,6 @@ Select [Classic] to use GoodbyeDPI-UI style markup</value>
   <data name="ComponentDropFilesOnly" xml:space="preserve">
     <value>Drop files, not folders.</value>
   </data>
-  <data name="ConfigShareAlwaysAskDrop.Content" xml:space="preserve">
-    <value>Always ask</value>
-  </data>
   <data name="DropFilesTextBlock.Text" xml:space="preserve">
     <value>Drop your files here for import to application</value>
   </data>
@@ -6251,6 +6254,9 @@ By enabling this setting, you acknowledge that you have read this information.</
   </data>
   <data name="ConfigImportIssue_IMPORT_FAILED" xml:space="preserve">
     <value>The Config could not be imported: {0}</value>
+  </data>
+  <data name="ConfigImportIssue_INPUT_LIMIT_EXCEEDED" xml:space="preserve">
+    <value>The selected configuration inputs exceed the preview limit. Select fewer files or choose a smaller configuration and related files.</value>
   </data>
   <data name="ConfigImportIssue_EXECUTABLE_LAUNCH_NOT_FOUND" xml:space="preserve">
     <value>The command file does not contain a supported launch of the component executable.</value>

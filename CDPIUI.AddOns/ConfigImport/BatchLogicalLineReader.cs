@@ -8,9 +8,9 @@ namespace CDPIUI.AddOns.ConfigImport;
 /// </summary>
 internal static class BatchLogicalLineReader
 {
-    public static IReadOnlyList<BatchLogicalLine> Read(string filePath)
+    public static IReadOnlyList<BatchLogicalLine> Read(string text)
     {
-        string[] physicalLines = CDPIUI.Core.System.BatchFileEncoding.ReadAllLines(filePath);
+        string[] physicalLines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
         var result = new List<BatchLogicalLine>();
         var current = new StringBuilder();
         int currentLineNumber = 0;
