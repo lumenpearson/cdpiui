@@ -314,17 +314,7 @@ public sealed partial class ConditionalLaunchViewModel : ObservableObject, IDisp
 
         try
         {
-            var imported = ConditionalTaskFileService.Load(fileName);
-            if (Tasks.Any(item => string.Equals(
-                item.Task.Id,
-                imported.Id,
-                StringComparison.OrdinalIgnoreCase)))
-            {
-                imported.Id = Guid.NewGuid().ToString("D");
-            }
-
-            imported.FilePath = null;
-            imported.IsEnabled = false;
+            var imported = ConditionalTaskFileService.LoadForImport(fileName);
             await _view.OpenImportedTaskEditorAsync(imported, _tasksDirectory);
         }
         catch (Exception ex)
