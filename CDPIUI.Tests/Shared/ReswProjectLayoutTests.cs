@@ -45,6 +45,27 @@ public class ReswProjectLayoutTests
     }
 
     [Fact]
+    public void SiteListModeSelectorCanGrowWithTheLocalizedSelection()
+    {
+        var page = XDocument.Load(Path.Combine(RepositoryRoot, "CDPIUI", "Views", "BlockCheck2", "MainPage.xaml"));
+        XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace localizer = "using:WinUI3Localizer";
+        var selector = Assert.Single(page.Descendants(ui + "ComboBox"),
+            item => (string?)item.Attribute("SelectedIndex") == "{x:Bind ProcessingModeIndex, Mode=TwoWay}");
+
+        var modes = selector.Elements(ui + "ComboBoxItem")
+            .Select(item => (string?)item.Attribute(localizer + "Uids.Uid"));
+        Assert.Equal(["BlockCheck2WholeListModeItem", "BlockCheck2EachSiteModeItem"], modes);
+
+        // A fixed width clips the selected translation even when the row has space.
+        Assert.Null(selector.Attribute("Width"));
+        Assert.Null(selector.Attribute("MaxWidth"));
+        var columns = selector.Parent!.Element(ui + "Grid.ColumnDefinitions")!;
+        var column = columns.Elements(ui + "ColumnDefinition").ElementAt((int)selector.Attribute("Grid.Column")!);
+        Assert.Equal("Auto", (string?)column.Attribute("Width"));
+    }
+
+    [Fact]
     public void SharedAndStandaloneManifestNamesMatchCatalogContract()
     {
         foreach (string projectName in new[] { "CDPIUI.Shared", "Update", "EditHostFile" })
