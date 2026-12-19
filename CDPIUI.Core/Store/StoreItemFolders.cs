@@ -204,7 +204,7 @@ internal static class StoreItemFolders
         DeletePreviousItemFolder(MoveItemFolderIntoPlace(itemFolder, packFilePath));
 
     // The previous version is restored when the new folder cannot be moved in.
-    private static string? MoveItemFolderIntoPlace(string itemFolder, string packFilePath)
+    internal static string? MoveItemFolderIntoPlace(string itemFolder, string packFilePath)
     {
         string? previous = null;
         if (Directory.Exists(itemFolder))
@@ -218,8 +218,18 @@ internal static class StoreItemFolders
         }
         catch
         {
-            if (previous != null && !Directory.Exists(itemFolder))
-                Directory.Move(previous, itemFolder);
+            if (previous != null)
+            {
+                try
+                {
+                    Directory.Move(previous, itemFolder);
+                }
+                catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+                {
+                    Logger.Instance.CreateWarningLog(nameof(StoreHelper),
+                        $"Cannot restore '{itemFolder}'. The previous item remains at '{previous}'. {restoreError.Message}");
+                }
+            }
             throw;
         }
 

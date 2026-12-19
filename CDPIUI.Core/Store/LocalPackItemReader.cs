@@ -45,7 +45,8 @@ internal static class LocalPackItemReader
                 string initFilePath = Path.Combine(packFilePath, "init.json");
                 manifest = File.Exists(initFilePath) ? ReadInitFile(initFilePath) : null;
             }
-            if (manifest == null)
+            if (manifest == null || ((verifiedPack != null || qi.OwnsPreviewFolder) &&
+                (!StoreItemIds.IsOrdinaryItem(id) || !string.Equals(id, manifest.StoreId, StringComparison.Ordinal))))
                 return OperationResultModel<Tuple<string?, string?, RepoItemModel>>
                     .FailureResult(StoreInstallErrors.FromCode(PrettyErrorCode.PACK_NOT_SUPPORTED_TYPE));
 

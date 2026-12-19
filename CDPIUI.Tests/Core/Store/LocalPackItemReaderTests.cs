@@ -77,6 +77,99 @@ public sealed class LocalPackItemReaderTests : IDisposable
     }
 
     [Fact]
+    public void CancelOnlyRemovesTheSelectedWaitingPack()
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "selected")).FullName;
+        File.WriteAllText(Path.Combine(source, "init.json"), """{"StoreId":"ITEM01"}""");
+        using VerifiedArchiveSource files = VerifiedArchiveSource.Open(source);
+        using VerifiedArchiveSnapshot snapshot = files.Seal(Path.Combine(_directory, "selected.snapshot"));
+        using var preview = new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, source, snapshot);
+        var queue = new QueueManagerService();
+        queue.AddItemToQueue("OTHER");
+        Assert.True(preview.TryEnqueue(queue, CancellationToken.None));
+        Assert.False(queue.RemoveItemFromQueue("ITEM01", "another operation"));
+        Assert.Equal(preview.OperationId, Assert.Single(queue.GetQueue()).OperationId);
+        Assert.True(queue.RemoveItemFromQueue("ITEM01", preview.OperationId));
+        Assert.Empty(queue.GetQueue());
+        Assert.Throws<ObjectDisposedException>(() => snapshot.ReadText("init.json"));
+        Assert.Equal("OTHER", queue.CurrentDownloadingItem?.ItemId);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AbandonedOrCancelledSelectionReleasesItsSnapshot(bool cancel)
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "selected")).FullName;
+        File.WriteAllText(Path.Combine(source, "init.json"), """{"StoreId":"ITEM01"}""");
+        using VerifiedArchiveSource files = VerifiedArchiveSource.Open(source);
+        using VerifiedArchiveSnapshot snapshot = files.Seal(Path.Combine(_directory, "selected.snapshot"));
+        using var preview = new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, source, snapshot);
+        var queue = new QueueManagerService();
+        if (cancel)
+            Assert.False(preview.TryEnqueue(queue, new CancellationToken(canceled: true)));
+        else
+            preview.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => snapshot.ReadText("init.json"));
+        Assert.False(preview.TryEnqueue(queue, CancellationToken.None));
+        Assert.Null(queue.CurrentDownloadingItem);
+    }
+
+    [Fact]
+    public void UnsignedPreviewOwnsOnlyItsScratchFolderAndCarriesNoInstallPrivileges()
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "unsigned")).FullName;
+        File.WriteAllText(Path.Combine(source, "init.json"),
+            """{"StoreId":"ITEM01","ExecutableFile":"ignored.exe","BeforeInstallActions":"ignored"}""");
+        var queue = new QueueManagerService();
+        using var preview = new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, source, null);
+        Assert.True(preview.TryEnqueue(queue, CancellationToken.None));
+        preview.Dispose();
+        var request = Assert.IsType<QueueItemModel>(queue.CurrentDownloadingItem);
+        Assert.Null(request.VerifiedPack);
+        var result = LocalPackItemReader.Prepare(request, _ => null, Path.Combine(_directory, "items"));
+        Assert.True(result.Success);
+        Assert.Null(result.Result.Item3.target_executable_file);
+        Assert.Null(result.Result.Item3.before_install_actions);
+        Assert.False(Directory.Exists(source));
+        string abandoned = Directory.CreateDirectory(Path.Combine(_directory, "abandoned")).FullName;
+        using (new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, abandoned, null)) { }
+        Assert.False(Directory.Exists(abandoned));
+    }
+
+    [Fact]
+    public void FailedPromotionRestoresThePreviousItem()
+    {
+        string item = Directory.CreateDirectory(Path.Combine(_directory, "installed")).FullName;
+        File.WriteAllText(Path.Combine(item, "settings.txt"), "previous settings");
+
+        Assert.ThrowsAny<IOException>(() =>
+            StoreItemFolders.MoveItemFolderIntoPlace(item, Path.Combine(_directory, "absent")));
+
+        Assert.Equal("previous settings", File.ReadAllText(Path.Combine(item, "settings.txt")));
+        Assert.Equal(item, Assert.Single(Directory.EnumerateDirectories(_directory)));
+    }
+
+    [Fact]
+    public void SignedSelectionCannotPublishAnotherItemsManifest()
+    {
+        string source = Directory.CreateDirectory(Path.Combine(_directory, "selection")).FullName;
+        string items = Directory.CreateDirectory(Path.Combine(_directory, "Items")).FullName;
+        string original = Directory.CreateDirectory(Path.Combine(items, "PREVIEW01")).FullName;
+        File.WriteAllText(Path.Combine(original, "settings.txt"), "existing settings");
+        File.WriteAllText(Path.Combine(source, "init.json"), """{"StoreId":"OTHER02","Name":"Different package"}""");
+        using VerifiedArchiveSource files = VerifiedArchiveSource.Open(source);
+        using VerifiedArchiveSnapshot snapshot = files.Seal(Path.Combine(_directory, "selection.snapshot"));
+        var request = new QueueItemModel("PREVIEW01", "selected") { VerifiedPack = snapshot };
+
+        var result = LocalPackItemReader.Prepare(request, _ => null, items);
+
+        Assert.False(result.Success);
+        Assert.Equal("existing settings", File.ReadAllText(Path.Combine(original, "settings.txt")));
+        Assert.Equal(original, Assert.Single(Directory.EnumerateDirectories(items)));
+    }
+
+    [Fact]
     public void VerifiedSourceHoldsManifestDuringCatalogCheck()
     {
         if (!OperatingSystem.IsWindows())
@@ -102,7 +195,7 @@ public sealed class LocalPackItemReaderTests : IDisposable
         Directory.CreateDirectory(incoming);
         File.WriteAllText(
             Path.Combine(incoming, "init.json"),
-            """{"Name":"Verified settings","Version":"1.2.3","ExecutableFile":"bin/verified.exe","BeforeInstallActions":"before","AfterInstallActions":"after"}""");
+            """{"StoreId":"ITEM01","Name":"Verified settings","Version":"1.2.3","ExecutableFile":"bin/verified.exe","BeforeInstallActions":"before","AfterInstallActions":"after"}""");
         File.WriteAllText(Path.Combine(incoming, "settings.txt"), "verified settings");
 
         VerifiedArchiveSnapshot snapshot;
@@ -138,7 +231,7 @@ public sealed class LocalPackItemReaderTests : IDisposable
     {
         string incoming = Path.Combine(_directory, "ordinary-source");
         Directory.CreateDirectory(incoming);
-        File.WriteAllText(Path.Combine(incoming, "init.json"), """{"Name":"Ordinary settings","Version":"1.0"}""");
+        File.WriteAllText(Path.Combine(incoming, "init.json"), """{"StoreId":"ITEM01","Name":"Ordinary settings","Version":"1.0"}""");
         File.WriteAllText(Path.Combine(incoming, "settings.txt"), "ordinary text");
 
         using VerifiedArchiveSource source = VerifiedArchiveSource.Open(incoming);
@@ -236,7 +329,8 @@ public sealed class LocalPackItemReaderTests : IDisposable
         string operation = queue.GetCurrentQueueOperationId();
         int beforeDuplicate = notifications;
 
-        queue.AddVerifiedPackToQueue("ITEM01", duplicate);
+        using var preview = new LocalPackPreview(new LocalItemInitModel { StoreId = "ITEM01" }, string.Empty, duplicate);
+        Assert.False(preview.TryEnqueue(queue, CancellationToken.None));
 
         Assert.Equal(operation, queue.GetCurrentQueueOperationId());
         Assert.Equal(beforeDuplicate, notifications);

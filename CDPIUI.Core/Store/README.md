@@ -364,7 +364,7 @@ The GUI accepts local packs from a file activation (`App.ProcessFiles`) and from
 | `.cdpisignedpack` | Yes | Yes | None | Used |
 | `.cdpiconfigpack` and all other extensions | No | No | See below | Ignored |
 
-`LocalItemsInstallerHelper` recognizes `.cdpisignedpack` without regard to case. Installation verifies the selected archive again and queues the sealed snapshot. The final pack reader parses `init.json` and publishes files from that same snapshot. The queued operation releases the snapshot on completion or removal.
+`LocalItemsInstallerHelper` recognizes `.cdpisignedpack` without regard to case. The dialog keeps the verified snapshot from preview until confirmation. It queues that snapshot once, even if the original file changes. The final pack reader checks the item ID in `init.json` and publishes files from that same snapshot. Closing the preview releases an unconfirmed snapshot. The queue releases it on refusal, removal or completion. Cancel applies only to the operation created by the dialog.
 
 For a signed local pack, the Store checks the replacement tree against the snapshot before promotion. It opens and checks the published files again before discarding the previous item or carrying on with registration. If the second check fails, the Store reports failure, retains the rejected tree, and tries to restore the previous item. The log gives the recovery paths if restoration fails.
 

@@ -1,3 +1,4 @@
+using CDPIUI.Core.System;
 using CDPIUI.Shared.Secrets;
 using CDPIUI.Shared.Security;
 
@@ -17,9 +18,8 @@ public class CertificateCheck
     public static Task<CatalogCheckResult> CheckCatalog(string catalogFile, string compareDirectory) =>
         CheckAsync(() => CatalogVerifier.VerifyAsync(catalogFile, compareDirectory, Secret.TrustedCertificates));
 
-    internal static Task<CatalogCheckResult> CheckHeldCatalog(
-        string directory, IReadOnlyCollection<(string RelativePath, FileStream Stream)> files) =>
-        CheckAsync(() => CatalogVerifier.VerifyHeldFilesAsync(directory, files, Secret.TrustedCertificates));
+    internal static Task<CatalogCheckResult> CheckHeldCatalog(VerifiedArchiveSource source) =>
+        CheckAsync(() => source.VerifyCatalogAsync(Secret.TrustedCertificates));
 
     private static async Task<CatalogCheckResult> CheckAsync(Func<Task<CatalogVerification>> verify)
     {

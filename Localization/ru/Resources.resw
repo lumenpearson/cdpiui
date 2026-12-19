@@ -1590,6 +1590,9 @@
   <data name="InstallButton.Content" xml:space="preserve">
     <value>Установить</value>
   </data>
+  <data name="LocalPackAlreadyQueued" xml:space="preserve">
+    <value>Этот элемент уже в очереди на установку. Дождитесь окончания операции и откройте пакет снова.</value>
+  </data>
   <data name="ItemAlreadyInstalledWarn" xml:space="preserve">
     <value>Последняя версия этого элемента уже установлена. Чтобы произвести откат удалите этот элемент через Магазин вручную, после чего повторите попытку.&#32;
 ERR_STORE_LATEST_VERSION_ALREADY_INSTALLED</value>

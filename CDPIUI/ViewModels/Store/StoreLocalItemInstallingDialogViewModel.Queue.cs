@@ -19,7 +19,7 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
     {
         return data =>
         {
-            if (StoreHelper.Instance.GetItemIdFromOperationId(data.Item1) != _storeId)
+            if (data.Item1 != _operationId)
                 return;
             _dispatcherQueue.TryEnqueue(() =>
             {
@@ -91,7 +91,8 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel
 
         _itemActionsStoppedHandler = (id) =>
         {
-            if (id != _storeId)
+            if (id != _storeId || _operationId == null ||
+                StoreHelper.Instance.GetOperationIdFromItemId(id) != _operationId)
                 return;
             _dispatcherQueue.TryEnqueue(() =>
             {

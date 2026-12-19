@@ -1,7 +1,6 @@
 using CDPIUI.Core.Basic;
 using CDPIUI.Core.JSON;
 using CDPIUI.Core.System;
-using CDPIUI.Shared;
 using CDPIUI.Shared.Basic.Filesystem;
 using Newtonsoft.Json;
 
@@ -66,12 +65,19 @@ public class LocalItemsInstallerHelper
 
     public async Task<LocalItemInitModel?> ImportStoreItemPackFile(string itemPackFile, Action<string>? onError = null)
     {
-        string tempFolderName = FileSystemService.GetNewTempFileName("ap");
+        using LocalPackPreview? preview = await PreviewLocalPackAsync(itemPackFile, onError);
+        return preview?.Item;
+    }
+
+    public async Task<LocalPackPreview?> PreviewLocalPackAsync(string itemPackFile, Action<string>? onError = null)
+    {
+        string tempFolderName = $"preview-{Guid.NewGuid():N}";
         string tempDestination = Path.Combine(_tempDirectory, tempFolderName);
 
         bool isCatalogCheckRequired = string.Equals(Path.GetExtension(itemPackFile), ".cdpisignedpack", StringComparison.OrdinalIgnoreCase);
         List<string> filesToSkip = isCatalogCheckRequired ? [] : UnsignedPackSkippedFiles;
         VerifiedArchiveSnapshot? verifiedPack = null;
+        bool keepPreviewFolder = false;
 
         try
         {
@@ -93,7 +99,6 @@ public class LocalItemsInstallerHelper
             // An empty init.json or "null" is not a pack either.
             if (localItemInitModel == null)
             {
-                TryDeleteDirectory(tempDestination);
                 string error = "ERR_LOCAL_ITEM_UNSUPPORTED";
                 (onError ?? ErrorHappens)?.Invoke(error);
                 return null;
@@ -117,20 +122,13 @@ public class LocalItemsInstallerHelper
                 }
             }
 
-            if (localItemInitModel.StoreId == SharedConstants.ApplicationStoreId || localItemInitModel.StoreId == SharedConstants.LocalUserItemsId)
-            {
-                throw new AccessViolationException("StoreId is protected by security policy");
-            }
-            if (!StoreItemIds.IsValid(localItemInitModel.StoreId))
-            {
-                throw new InvalidDataException("StoreId is not a valid identifier");
-            }
-
-            Directory.Delete(tempDestination, recursive: true);
-
             if (!isCatalogCheckRequired)
                 localItemInitModel.ExecutableFile = null;
-            return localItemInitModel;
+
+            var preview = new LocalPackPreview(localItemInitModel, tempDestination, verifiedPack);
+            keepPreviewFolder = verifiedPack == null;
+            verifiedPack = null;
+            return preview;
         }
         catch (Exception ex)
         {
@@ -141,80 +139,31 @@ public class LocalItemsInstallerHelper
         finally
         {
             verifiedPack?.Dispose();
+            if (!keepPreviewFolder)
+                TryDeleteDirectory(tempDestination);
         }
     }
 
     public async Task BeginLocalItemInstalling(string itemPackFile, Action<string>? onError = null, CancellationToken cancellationToken = default)
     {
-        string tempFolderName = FileSystemService.GetNewTempFileName("ap");
-        string tempDestination = Path.Combine(_tempDirectory, tempFolderName);
-
-        bool isCatalogCheckRequired = string.Equals(Path.GetExtension(itemPackFile), ".cdpisignedpack", StringComparison.OrdinalIgnoreCase);
-        List<string> filesToSkip = isCatalogCheckRequired ? [] : UnsignedPackSkippedFiles;
-        VerifiedArchiveSnapshot? verifiedPack = null;
+        using LocalPackPreview? preview = await PreviewLocalPackAsync(itemPackFile, onError);
+        if (preview == null || cancellationToken.IsCancellationRequested)
+            return;
 
         try
         {
-            LocalItemInitModel? localItemInitModel;
-            if (isCatalogCheckRequired)
-            {
-                verifiedPack = await ZipService.ExtractVerifiedZip(itemPackFile, "/", tempDestination);
-                localItemInitModel = ReadInitFile(verifiedPack);
-            }
-            else
-            {
-                await ZipService.ExtractZip(itemPackFile, "/", tempDestination, filesToSkip: filesToSkip);
-                string initFilePath = Path.Combine(tempDestination, "init.json");
-                localItemInitModel = File.Exists(initFilePath)
-                    ? JSONConvertor.LoadJson<LocalItemInitModel>(initFilePath)
-                    : null;
-            }
-
-            // An empty init.json or "null" is not a pack either.
-            if (localItemInitModel == null)
-            {
-                TryDeleteDirectory(tempDestination);
-                string error = "ERR_LOCAL_ITEM_UNSUPPORTED";
-                (onError ?? ErrorHappens)?.Invoke(error);
-                return;
-            }
-            if (!StoreItemIds.IsValid(localItemInitModel.StoreId) ||
-                localItemInitModel.StoreId == SharedConstants.ApplicationStoreId ||
-                localItemInitModel.StoreId == SharedConstants.LocalUserItemsId)
-            {
-                throw new InvalidDataException("StoreId is not allowed for a local pack");
-            }
-
-            if (cancellationToken.IsCancellationRequested)
-                return;
-            if (verifiedPack != null)
-            {
-                VerifiedArchiveSnapshot ownedPack = verifiedPack;
-                verifiedPack = null;
-                StoreHelper.Instance.AddVerifiedPackToQueue(localItemInitModel.StoreId!, ownedPack);
-            }
-            else
-            {
-                StoreHelper.Instance.AddItemToQueue(localItemInitModel.StoreId!, packFile: tempDestination);
-            }
-            return;
+            StoreHelper.Instance.QueueLocalPack(preview, cancellationToken);
         }
         catch (Exception ex)
         {
-            string error = HandleError(ex);
-            (onError ?? ErrorHappens)?.Invoke(error);
-            return;
-        }
-        finally
-        {
-            verifiedPack?.Dispose();
+            (onError ?? ErrorHappens)?.Invoke(HandleError(ex));
         }
     }
 
-    private static LocalItemInitModel? ReadInitFile(VerifiedArchiveSnapshot snapshot) =>
+    internal static LocalItemInitModel? ReadInitFile(VerifiedArchiveSnapshot snapshot) =>
         JSONConvertor.DeserializeObject<LocalItemInitModel>(snapshot.ReadText("init.json"));
 
-    private static void TryDeleteDirectory(string path)
+    internal static void TryDeleteDirectory(string path)
     {
         try
         {

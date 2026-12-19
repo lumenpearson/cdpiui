@@ -321,7 +321,7 @@ internal class ZipService
 
     private static async Task VerifyCatalog(VerifiedArchiveSource source)
     {
-        CatalogCheckResult catalogCheckResult = await source.VerifyCatalogAsync();
+        CatalogCheckResult catalogCheckResult = await CertificateCheck.CheckHeldCatalog(source);
         switch (catalogCheckResult)
         {
             case CatalogCheckResult.Success:

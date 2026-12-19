@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
+using CDPIUI.Core.Store;
+using CDPIUI.Core.Store.Queue;
+using CDPIUI.Core.System;
 using CDPIUI.Shared.Security;
 
 namespace CDPIUI.Tests.Shared;
@@ -116,10 +119,13 @@ public class CatalogVerifierTests
         if (!OperatingSystem.IsWindows())
             return;
 
-        DirectoryInfo directory = Directory.CreateTempSubdirectory("cdpiui-held-catalog-");
+        DirectoryInfo scratch = Directory.CreateTempSubdirectory("cdpiui-held-catalog-");
         try
         {
+            DirectoryInfo directory = scratch.CreateSubdirectory("selected");
             string catalog = Path.Combine(directory.FullName, "catalog.cat");
+            string manifest = Path.Combine(directory.FullName, "init.json");
+            File.WriteAllText(manifest, """{"StoreId":"ITEM01","Name":"Previewed settings","Version":"1.0"}""");
             string settings = Path.Combine(directory.FullName, "settings[1].txt");
             string empty = Path.Combine(directory.FullName, "empty.txt");
             string nested = directory.CreateSubdirectory("nested").FullName;
@@ -160,22 +166,46 @@ public class CatalogVerifierTests
             Assert.Equal(CatalogVerification.Success,
                 await CatalogVerifier.VerifyAsync(catalog, directory.FullName, [certificate.Thumbprint]));
 
-            using var parents = ExecutableLease.CreateEmpty();
-            using FileStream heldCatalog = parents.OpenReadWithHeldParents(catalog);
-            using FileStream heldSettings = parents.OpenReadWithHeldParents(settings);
-            using FileStream heldEmpty = parents.OpenReadWithHeldParents(empty);
-            using FileStream heldAssembly = parents.OpenReadWithHeldParents(assembly);
-            (string, FileStream)[] held = [
-                ("catalog.cat", heldCatalog), ("settings[1].txt", heldSettings),
-                ("empty.txt", heldEmpty), ("nested/fixture.dll", heldAssembly),
-            ];
+            string snapshotPath = Path.Combine(scratch.FullName, "selected.snapshot");
+            VerifiedArchiveSnapshot snapshot;
+            using (var source = VerifiedArchiveSource.Open(directory.FullName))
+            {
+                Assert.Equal(CatalogVerification.NotTrustedSignature, await source.VerifyCatalogAsync([]));
+                Assert.Equal(CatalogVerification.Success, await source.VerifyCatalogAsync([certificate.Thumbprint]));
+                snapshot = source.Seal(snapshotPath);
+            }
 
-            Assert.Equal(CatalogVerification.Success,
-                await CatalogVerifier.VerifyHeldFilesAsync(directory.FullName, held, [certificate.Thumbprint]));
+            using (snapshot)
+            {
+                var model = Assert.IsType<LocalItemInitModel>(LocalItemsInstallerHelper.ReadInitFile(snapshot));
+                using var preview = new LocalPackPreview(model, directory.FullName, snapshot);
+                File.WriteAllText(manifest, """{"StoreId":"ITEM01","Name":"Another version","Version":"2.0"}""");
+                File.WriteAllText(settings, "other settings");
+                File.WriteAllText(Path.Combine(directory.FullName, "later.txt"), "added after preview");
+
+                var queue = new QueueManagerService();
+                Assert.True(preview.TryEnqueue(queue, CancellationToken.None));
+                Assert.False(preview.TryEnqueue(queue, CancellationToken.None));
+                preview.Dispose();
+                var selected = Assert.IsType<QueueItemModel>(queue.CurrentDownloadingItem);
+                Assert.Equal(preview.OperationId, selected.OperationId);
+                Assert.Same(snapshot, selected.VerifiedPack);
+                string items = Path.Combine(scratch.FullName, "items");
+                var published = LocalPackItemReader.Prepare(selected, _ => null, items);
+                Assert.True(published.Success);
+                Assert.Equal("1.0", published.Result.Item1);
+                Assert.Equal("Previewed settings", published.Result.Item3.name);
+                string result = Path.Combine(items, "ITEM01");
+                Assert.Equal("ordinary settings", File.ReadAllText(Path.Combine(result, "settings[1].txt")));
+                Assert.False(File.Exists(Path.Combine(result, "later.txt")));
+                Assert.Empty(File.ReadAllBytes(Path.Combine(result, "empty.txt")));
+                Assert.Equal(File.ReadAllBytes(assembly), File.ReadAllBytes(Path.Combine(result, "nested", "fixture.dll")));
+            }
+            Assert.False(File.Exists(snapshotPath));
         }
         finally
         {
-            directory.Delete(recursive: true);
+            scratch.Delete(recursive: true);
         }
     }
 

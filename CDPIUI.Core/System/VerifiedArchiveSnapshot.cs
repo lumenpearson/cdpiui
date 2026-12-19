@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using CDPIUI.Core.Security;
 using CDPIUI.Shared.Basic.Filesystem;
 using CDPIUI.Shared.Security;
 
@@ -137,7 +136,8 @@ internal sealed class VerifiedArchiveSource : IDisposable
         }
     }
 
-    public Task<CatalogCheckResult> VerifyCatalogAsync() => CertificateCheck.CheckHeldCatalog(_root, _files);
+    internal Task<CatalogVerification> VerifyCatalogAsync(IEnumerable<string> trustedThumbprints) =>
+        CatalogVerifier.VerifyHeldFilesAsync(_root, _files, trustedThumbprints);
 
     internal void RequireMatch(ZipArchive archive)
     {
