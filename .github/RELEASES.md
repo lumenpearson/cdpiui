@@ -6,11 +6,11 @@ Project documentation: [index](../docs/README.md) · [engineering process](../do
 # CI and releases
 
 The workflows are in `.github/workflows`. The scripts that they run are in `.github/scripts`.
-All jobs run on `windows-latest`. [CONTRIBUTING.md](CONTRIBUTING.md) tells how to build locally.
+The release jobs run on `windows-latest`. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build locally.
 
 ## CI (`workflows/ci.yml`)
 
-CI runs on pushes to `main`, `dev` and `fix/**`, and on pull requests. It has read-only
+CI runs on pushes to `main`, `dev`, `dev/**` and `fix/**`, and on pull requests. It has read-only
 `contents` permission. A new run for the same ref cancels the current run.
 
 | Job | Steps |
@@ -30,10 +30,13 @@ cannot. The comment after the SHA gives the version tag.
 
 A user starts this workflow manually (`workflow_dispatch`).
 
+Select `verify-previous` to check a previous release before starting a build. The read-only job downloads the archive to a temporary directory and verifies its SHA-256. It does not unpack the archive, use signing credentials, build files or upload artifacts. This mode requires a previous release, so it rejects `previous_tag=none`.
+
 ### Inputs
 
 | Input | Default | Meaning |
 |-------|---------|---------|
+| `operation` | `build` | Select `build` for the release steps below or `verify-previous` for the archive check alone. |
 | `version` | empty | The version for `requirements.json`. If empty, the workflow uses the first `FileVersion` in `CDPIUI/CDPIUI.csproj`. The value must match `^\d+(\.\d+){1,3}$`. |
 | `previous_repository` | `Storik4pro/cdpiui` | The GitHub.com repository in `OWNER/REPO` format whose release contains the previous `_portable.zip`. |
 | `previous_tag` | empty | The release tag of the previous `_portable.zip`. If empty, the workflow uses the latest release. With `none`, the workflow makes a full patch. |
@@ -63,12 +66,14 @@ rejects all signed catalogs, also its own patches.
 
 ### Steps
 
+Before SDK setup or signing, the workflow checks the selected repository, release tag and archive digest. If GitHub cannot find the release, check the repository, tag and read access. Only the exact lowercase value `previous_tag=none` selects a full patch and skips both lookups. Other spellings, including `None`, are release tags.
+
 1. Write `CDPIUI.Shared/Secrets/Secret.cs` with `create_release_secret.ps1 -Force` (step "Create Secret.cs").
 2. Build the portable layout (`build_portable.ps1`). The script keeps the `Secret.cs` file of step 1.
 3. Check the installer file list (`check_setup_files.ps1`).
 4. Build the MSI.
 5. Find the version.
-6. Read the release metadata from GitHub.com. Download its `_portable.zip` for the resolved tag and compare the SHA-256 with the published digest. The patch builder receives the file only after the comparison passes. If the digest is absent, provide a trusted SHA-256 obtained from an independent record for that exact tag, or set `previous_tag` to `none` for a full patch.
+6. Read the release metadata again. If the resolved tag or digest changed during the build, check the new release and start a new run. Otherwise, download `_portable.zip` for that tag and verify its SHA-256 before making the patch. A legacy archive without a published digest requires an exact tag and a trusted SHA-256 from an independent record.
 7. Make the patch with `make_patch.ps1`. With `previous_tag=none`, the workflow skips the release lookup and creates a full patch.
 8. Make the portable archive:
    1. Copy the publish folder.
