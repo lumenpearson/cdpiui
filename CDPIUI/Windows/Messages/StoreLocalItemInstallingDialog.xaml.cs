@@ -59,8 +59,8 @@ public sealed partial class StoreLocalItemInstallingDialog : TemplateWindow
 
     private void CancelButton_Click(object sender, RoutedEventArgs e)
     {
-        ViewModel.Cancel();
-        this.Close();
+        if (ViewModel.TryCancel())
+            this.Close();
     }
 
     private async void ViewInStoreButton_Click(object sender, RoutedEventArgs e)

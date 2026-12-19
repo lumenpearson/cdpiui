@@ -79,6 +79,18 @@ static class ArchivePaths
     {
         using Stream source = entry.Open();
         using var target = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
+        CopyEntryBounded(source, target, entry);
+    }
+
+    /// <summary>Extracts into a stream whose lifetime and publication are owned by the caller.</summary>
+    public static void ExtractToStreamBounded(ZipArchiveEntry entry, Stream target)
+    {
+        using Stream source = entry.Open();
+        CopyEntryBounded(source, target, entry);
+    }
+
+    private static void CopyEntryBounded(Stream source, Stream target, ZipArchiveEntry entry)
+    {
         byte[] buffer = new byte[81920];
         long written = 0;
         int read;
