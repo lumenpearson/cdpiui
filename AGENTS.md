@@ -12,10 +12,13 @@ This read does not require a checkout, merge or index change. Use the owner-cont
 1. Search open and closed issues for the same goal. Reuse the owning issue when its scope matches.
 2. Otherwise, create a detailed issue before implementation. Include investigation, documentation, verification and process work.
 3. Use all eight sections from the [task form](.github/ISSUE_TEMPLATE/00-task.yml). Give case-specific information and measurable acceptance criteria.
-4. Apply exactly one canonical `type:` label and the relevant canonical `area:` labels. Assign the owner and G1–G5 milestone.
-5. Add the issue to [Project 7](https://github.com/users/lumenpearson/projects/7). Set Status, Priority, Area and Risk.
-6. Read back the actual issue and Project fields. A classification paragraph is not proof that Project fields were set.
-7. Record the execution owner, branch, worktree, dependencies and verification plan. Use `dev/<purpose>` for a new branch.
+4. Set the native GitHub `Type` field when you create an issue or sub-issue.
+   Use `Bug` for unexpected behavior, `Feature` for new functionality and `Task` for other work.
+   If the tool omits the field, set it immediately after creation. Read back the saved type and correct any mismatch before starting work.
+5. Also apply exactly one canonical `type:` label and the relevant canonical `area:` labels. Assign the owner and G1–G5 milestone.
+6. Add the issue to [Project 7](https://github.com/users/lumenpearson/projects/7). Set Status, Priority, Area and Risk.
+7. Read back the actual issue and Project fields. A classification paragraph is not proof that Project fields were set.
+8. Record the execution owner, branch, worktree, dependencies and verification plan. Use `dev/<purpose>` for a new branch.
 
 Do not create a second issue for a status question or clarification within the same task.
 For a plan with independently accepted goals, create linked issues for those goals. Do not create one issue per commit.
