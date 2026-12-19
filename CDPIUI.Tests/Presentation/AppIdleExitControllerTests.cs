@@ -1,4 +1,5 @@
 using CDPIUI.Helper.Basic;
+using CDPIUI.Shared.Pipe.Models;
 
 namespace CDPIUI.Tests.Presentation;
 
@@ -10,6 +11,79 @@ public class AppIdleExitControllerTests
     {
         var f = new Fixture();
         Assert.Empty(f.Calls);
+    }
+
+    [Theory]
+    [InlineData(0, true, false, false, false, false, false)]
+    [InlineData(2, true, false, false, false, false, false)]
+    [InlineData(1, false, false, false, false, false, false)]
+    [InlineData(1, true, true, false, false, false, false)]
+    [InlineData(1, true, false, true, false, false, false)]
+    [InlineData(1, true, false, false, true, false, false)]
+    [InlineData(1, true, false, false, false, true, false)]
+    [InlineData(1, true, false, false, false, false, true)]
+    public void UpgradeRequestsNormalCloseOnlyForAnIdleMainPage(int windows, bool mainPage,
+        bool dialog, bool migration, bool store, bool good, bool expectedClose)
+    {
+        var f = new Fixture { Windows = windows, Migration = migration, Store = store, Good = good };
+        int requests = 0;
+        // A canceled close leaves the window open. The installer cannot override that decision.
+        f.Owner.RequestUpgradeClose(() => mainPage, () => dialog, () => true, () => requests++);
+
+        Assert.Equal(expectedClose ? 1 : 0, requests);
+        Assert.DoesNotContain("exit", f.Calls);
+        Assert.DoesNotContain("close", f.Calls);
+        Assert.DoesNotContain("create", f.Calls);
+        Assert.Empty(f.Warnings);
+    }
+
+    [Theory]
+    [InlineData(7999, true)]
+    [InlineData(8000, false)]
+    [InlineData(9000, false)]
+    public void UpgradeRechecksTheOriginalDeadlineAfterCheckingForWork(int elapsed, bool expectedClose)
+    {
+        var f = new Fixture { Windows = 1 };
+        long now = 123456;
+        var request = ApplicationMessageModel.CreateUpgradeClose(now);
+        f.OnStep = step => { if (step == "good") now += elapsed; };
+        bool closed = false;
+        f.Owner.RequestUpgradeClose(() => true, () => false,
+            () => request.IsCurrentUpgradeClose(now), () => closed = true);
+        Assert.Equal(expectedClose, closed);
+        Assert.DoesNotContain("exit", f.Calls);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("bad")]
+    [InlineData("-1")]
+    [InlineData("18001")]
+    [InlineData("9223372036854775808")]
+    public void UpgradeRejectsMissingInvalidOrUnboundedDeadline(string? value)
+    {
+        var message = new ApplicationMessageModel { MessageType = ApplicationMessageIds.CloseIdleGuiForUpgrade };
+        if (value != null)
+            message.MessageData = new() { { "deadlineTickCount64", value } };
+        Assert.False(message.IsCurrentUpgradeClose(10000));
+    }
+
+    [Theory]
+    [InlineData("store")]
+    [InlineData("dialog")]
+    [InlineData("closeMain")]
+    public void UpgradeRefusesOnFailureWithoutRetryOrExit(string failing)
+    {
+        var f = new Fixture { Windows = 1 };
+        var error = new IOException(failing);
+        f.OnStep = step => { if (step == failing) throw error; };
+        int requests = 0;
+        f.Owner.RequestUpgradeClose(() => true, () => failing == "dialog" ? throw error : false, () => true,
+            () => { requests++; throw error; });
+
+        Assert.Same(error, Assert.Single(f.Warnings));
+        Assert.Equal(failing == "closeMain" ? 1 : 0, requests);
+        Assert.DoesNotContain("exit", f.Calls);
     }
 
     [Theory]

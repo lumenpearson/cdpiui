@@ -9,6 +9,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
 using System.Threading.Tasks;
 using CDPIUI.AddOns.GoodCheck;
+using CDPIUI.Controls.Default;
 using CDPIUI.Core;
 using CDPIUI.Default;
 using CDPIUI.Messages;
@@ -75,13 +76,13 @@ public sealed partial class CreateConfigUtilWindow : TemplateWindow
         this.Activated -= CreateConfigUtilWindow_Activated;
     }
 
-    public void NavigateToPage<T>(object parameter = null)
+    public void NavigateToPage<T>(object parameter = null) where T : Page
     {
         this.Activate();
         if (ContentFrame.CurrentSourcePageType == typeof(MainPage))
         {
 
-            ContentFrame.Navigate(typeof(T), parameter);
+            ContentFrame.Navigate<T>(parameter);
             ContentFrame.BackStack.Clear();
         }
 
