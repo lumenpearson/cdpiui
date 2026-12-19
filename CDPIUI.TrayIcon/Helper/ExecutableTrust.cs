@@ -570,7 +570,7 @@ public static class ExecutableTrust
         var thread = new Thread(() =>
         {
             threadId = NativeMethods.GetCurrentThreadId();
-            // A top-most owner on this thread keeps the box in front of other windows. The box is
+            // Keep the owner and the question on this thread for timeout dismissal. The box is
             // not shown with DefaultDesktopOnly: Windows then creates it in a system process, so
             // the tray could not close it on the timeout and it stayed on screen after the start
             // had already been rejected.
@@ -585,13 +585,7 @@ public static class ExecutableTrust
             };
             owner.Show();
             owner.Activate();
-            answer = MessageBox.Show(
-                owner,
-                text,
-                title,
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2);
+            answer = ShowConsentQuestion(owner, title, text, MessageBox.Show);
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.IsBackground = true;
@@ -603,6 +597,18 @@ public static class ExecutableTrust
         NativeMethods.CloseThreadWindows(threadId);
         thread.Join(TimeSpan.FromSeconds(5));
         return false;
+    }
+
+    internal static DialogResult ShowConsentQuestion(
+        IWin32Window owner, string title, string text,
+        Func<IWin32Window, string, string, MessageBoxButtons, MessageBoxIcon,
+            MessageBoxDefaultButton, MessageBoxOptions, DialogResult> show)
+    {
+        // A topmost owner alone can leave the question behind the GUI. WinForms passes
+        // MB_TOPMOST through to MessageBoxW but does not name it in MessageBoxOptions.
+        const MessageBoxOptions topmost = (MessageBoxOptions)0x00040000;
+        return show(owner, text, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2, topmost);
     }
 
     private static Dictionary<string, string> LoadApprovals()
