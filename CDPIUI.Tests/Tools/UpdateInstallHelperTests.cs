@@ -164,6 +164,7 @@ public class UpdateInstallHelperTests : IDisposable
         WriteArchive(
             ("layers/0/update-manifest.json", "first descriptor"),
             ("layers/0/Assets/update-manifest.json", "application data"),
+            ("layers/1/./update-manifest.json", "normalized descriptor"),
             ("layers/1/UPDATE-MANIFEST.JSON", "main descriptor"),
             ("layers/1/CDPIUI.exe", "application"));
 

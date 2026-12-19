@@ -117,6 +117,28 @@ public sealed class ApplicationUpdateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task LegacySkipCannotHideADependencyManifest()
+    {
+        WriteLayer(_root, "main");
+        WriteRequirements(_root, "3.0", First);
+
+        foreach (string version in new[] { "1.0", "4.0" })
+        {
+            foreach (string? descriptor in new[] { Manifest("2.0"), "{", null })
+            {
+                await Assert.ThrowsAsync<InvalidDataException>(() => Prepare((_, target) =>
+                {
+                    string layer = WriteLayer(target, "unexpected", descriptor);
+                    if (descriptor == null)
+                        Directory.CreateDirectory(Path.Combine(layer, "UPDATE-MANIFEST.JSON"));
+                    WriteRequirements(target, version);
+                }));
+                Assert.Equal("prior package", File.ReadAllText(Output));
+            }
+        }
+    }
+
+    [Fact]
     public async Task InvalidLaterUrlPreventsAllDownloads()
     {
         WriteLayer(_root, "main", Manifest("3.0", Dependency(First, "1.1", "first"),

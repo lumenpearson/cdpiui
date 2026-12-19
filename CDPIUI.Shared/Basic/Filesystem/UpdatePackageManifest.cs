@@ -34,8 +34,8 @@ public sealed class UpdatePackageManifest
     public IReadOnlyList<UpdatePackageDependency> Dependencies { get; }
 
     /// <summary>
-    /// Reads the exact format emitted by make_patch.ps1. Unknown, missing or duplicate fields are
-    /// rejected so no parser alias can change authenticated update decisions.
+    /// Reads the version 1 descriptor with Json.NET syntax and an exact field schema.
+    /// The current release script still produces the legacy outer document.
     /// </summary>
     internal static UpdatePackageManifest Parse(string json)
     {

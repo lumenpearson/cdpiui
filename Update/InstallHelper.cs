@@ -435,6 +435,7 @@ public class InstallHelper
 
                 var staged = new List<string>();
                 var stagedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string manifestPath = Path.GetFullPath(Path.Combine(_targetFolder, UpdatePackageLayers.ManifestFileName));
                 int extracted = 0;
                 foreach (var (entry, relativePath) in fileEntries)
                 {
@@ -452,10 +453,7 @@ public class InstallHelper
                     // The catalog of a patch lists only the files of that patch. Copied into the
                     // application folder, it no longer matched the folder after the next patch.
                     bool isCatalog = string.Equals(fileName, "catalog.cat", StringComparison.OrdinalIgnoreCase);
-                    bool isManifest = string.Equals(
-                        relativePath.Replace('\\', '/'),
-                        UpdatePackageLayers.ManifestFileName,
-                        StringComparison.OrdinalIgnoreCase);
+                    bool isManifest = string.Equals(destPath, manifestPath, StringComparison.OrdinalIgnoreCase);
                     if (isCatalog || isManifest ||
                         (_skipFiles.Contains(fileName, StringComparer.OrdinalIgnoreCase) && File.Exists(destPath)))
                     {

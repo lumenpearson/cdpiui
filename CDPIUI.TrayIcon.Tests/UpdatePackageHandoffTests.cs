@@ -6,6 +6,22 @@ namespace CDPIUI.TrayIcon.Tests;
 public class UpdatePackageHandoffTests
 {
     [Fact]
+    public void WritableGuiCannotSelectTheSignedDependencySuffix()
+    {
+        string directory = Directory.CreateTempSubdirectory("cdpiui-version-source-").FullName;
+        try
+        {
+            // Only inspect the version resource of this test assembly. Do not start a program.
+            File.Copy(typeof(UpdatePackageHandoffTests).Assembly.Location, Path.Combine(directory, "CDPIUI.exe"));
+            Assert.Throws<UnauthorizedAccessException>(() => PackageStaging.ReadInstalledVersion(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void TryLaunch_ReleasesOnlyTheStagedCopyWhenNoProcessWasReturned()
     {
         string source = Path.GetTempFileName();

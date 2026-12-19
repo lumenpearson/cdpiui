@@ -191,12 +191,7 @@ public static class PackageStaging
 
             // Legacy packages have no version descriptor. Do not require a GUI version for them.
             if (metadata.Any(layer => layer.Manifest != null))
-            {
-                string gui = Path.Combine(Utils.GetDataDirectory(), "CDPIUI.exe");
-                if (!Version.TryParse(FileVersionInfo.GetVersionInfo(gui).FileVersion, out Version? installed))
-                    throw new InvalidDataException("Cannot determine the installed application version.");
-                UpdatePackageManifest.VerifyComposition(metadata, installed);
-            }
+                UpdatePackageManifest.VerifyComposition(metadata, ReadInstalledVersion(Utils.GetDataDirectory()));
             return true;
         }
         catch (Exception ex)
@@ -213,6 +208,18 @@ public static class PackageStaging
                 Logger.Instance.CreateWarningLog(nameof(PackageStaging), $"Cannot delete the verification folder: {ex.Message}");
             }
         }
+    }
+
+    internal static Version ReadInstalledVersion(string directory)
+    {
+        string gui = Path.Combine(directory, "CDPIUI.exe");
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(directory, gui))
+            throw new UnauthorizedAccessException("The installed application version source is not protected.");
+        using var parents = ExecutableLease.CreateEmpty();
+        using FileStream heldGui = parents.OpenReadWithHeldParents(gui);
+        if (!Version.TryParse(FileVersionInfo.GetVersionInfo(gui).FileVersion, out Version? installed))
+            throw new InvalidDataException("Cannot determine the installed application version.");
+        return installed;
     }
 
     /// <summary>

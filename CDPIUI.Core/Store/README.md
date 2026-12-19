@@ -439,6 +439,8 @@ Thus, in an MSI installation, a `signedZip` item or a `.cdpisignedpack` with a c
 
 The Store checks the main catalog while it holds the files and their parent directories open. It reads the root `CDPIUI/update-manifest.json` through the same file handle. Format 1 identifies `product` as `CDPIUI`, declares `version` and lists `dependencies` in increasing version order. Each entry supplies an HTTPS URL, a version and the SHA-256 of its catalog. The Store skips installed versions and verifies each remaining dependency. The manifest limit is 1 MiB.
 
-When the manifest is absent, the Store reads the legacy outer `requirements.json`. The catalog signature does not cover that document. The Store checks all URLs before the first download, skips old and inapplicable versions and sorts the selected layers by version. The Store rejects an invalid manifest or a mixture of formats.
+The reader uses Json.NET syntax and requires the exact fields for format 1. It rejects duplicate or unknown fields and comments. An invalid manifest stops the update.
+
+When the manifest is absent, the Store reads the legacy outer `requirements.json`. The catalog signature does not cover that document. The Store checks all URLs before the first download, skips old and inapplicable versions and sorts the selected layers by version. A legacy dependency with a manifest stops the update even if its outer version would skip that layer.
 
 The Store writes the verified files to a temporary archive beside `patch.cdpipatch`. It replaces the existing package only when the archive is complete. A failed write preserves the previous package. Release builds continue to produce the legacy format. A switch to publishing signed manifests requires separate qualification.

@@ -85,6 +85,7 @@ internal class ApplicationUpdateService
             Version version;
             if (required == null)
             {
+                RejectManifestInLegacyDependency(target);
                 version = new Version(ReadLegacyRequirements(target).version!);
                 if (version <= currentVersion || version >= mainVersion)
                     continue;
@@ -108,6 +109,24 @@ internal class ApplicationUpdateService
         UpdatePackageManifest.VerifyComposition(layers.Select(layer => layer.Metadata).ToList(), currentVersion);
         Publish(layers, finalPatchFile);
         return true;
+    }
+
+    private static void RejectManifestInLegacyDependency(string directory)
+    {
+        string layer = Path.Combine(directory, "CDPIUI");
+        ArchivePaths.EnsureNoReparsePoints(directory, layer);
+        try
+        {
+            // A file or directory at the reserved name rules out legacy parsing, even if an
+            // outer version would otherwise skip the layer. Propagate access errors.
+            if (Directory.EnumerateFileSystemEntries(layer).Any(path =>
+                UpdatePackageManifest.FileName.Equals(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("A legacy plan cannot authorize a signed update layer.");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Skipped legacy dependencies can have only the outer version document.
+        }
     }
 
     private static PatchRequirementsModel ReadLegacyRequirements(string directory)
