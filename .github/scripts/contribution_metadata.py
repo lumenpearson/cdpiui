@@ -5,16 +5,17 @@ import os
 import re
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import NamedTuple
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from task_contract import validate_issue
+from task_contract import AREAS, TYPES, validate_issue
 
 
-TYPES = {"bug", "security", "audit", "refactor", "verification", "docs", "release", "process"}
-AREAS = {"security", "reliability", "architecture", "native-qa", "integration", "ux", "documentation", "release"}
+TYPE_LABELS = {"type:" + name for name in TYPES}
+AREA_LABELS = {"area:" + name for name in AREAS.values()}
 SECTIONS = ("Problem", "Changes", "Verification", "Risk and recovery", "Related work")
 SIGNAL_PATH = ".github/workflows/contribution-metadata-signal.yml"
 
@@ -144,10 +145,12 @@ def validate(pr, known_issues, repository):
     labels = {item.get("name", "") for item in pr.get("labels") or [] if isinstance(item, dict)}
     types = {label for label in labels if label.startswith("type:")}
     areas = {label for label in labels if label.startswith("area:")}
-    if len(types) != 1 or not types <= {f"type:{name}" for name in TYPES}:
+    if len(types) != 1 or not types <= TYPE_LABELS:
         errors.append("Set exactly one documented type: label.")
-    if not areas or not areas <= {f"area:{name}" for name in AREAS}:
+    if not areas:
         errors.append("Set at least one documented area: label.")
+    elif not areas <= AREA_LABELS:
+        errors.append("Remove unsupported area: labels. Keep only the areas listed in docs/delivery-gates.md.")
     if not pr.get("assignees"):
         errors.append("Assign a maintainer or the agreed implementation owner.")
     milestone = pr.get("milestone") or {}
@@ -171,7 +174,23 @@ def required_metadata(pr):
             milestone.get("number"), milestone.get("title"))
 
 
-def check_pull_request(request, repository, number, expected_identity=None):
+def report_decision(number, sha, state, errors):
+    """Only write fixed diagnostics. PR text and label values are untrusted."""
+    print(f"Metadata result: {state}; PR {number}; HEAD {sha}.")
+    for error in errors:
+        print(f"PR #{number}: {error}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as output:
+            print(f"### PR #{number} · Contribution metadata · {state}\n\n`{sha}`\n", file=output)
+            if errors:
+                print("Merge blocked. Correct the following fields to trigger a new check.\n", file=output)
+                for error in errors:
+                    print(f"- {error}", file=output)
+                print("\nAllowed areas: " + ", ".join(sorted(AREA_LABELS)) + ".\n", file=output)
+
+
+def check_pull_request(request, repository, number, expected_identity=None, *, automatic=False):
     pr = request(f"pulls/{number}")
     if expected_identity is not None and pull_request_identity(pr) != expected_identity:
         print("The current pull request does not match the signal. No status is published.")
@@ -205,12 +224,12 @@ def check_pull_request(request, repository, number, expected_identity=None):
     state = "failure" if errors else "success"
     run_url = f"{os.environ['GITHUB_SERVER_URL']}/{repository}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     request(f"statuses/{sha}", {"state": state, "context": "Contribution metadata",
-                              "description": "Complete the required PR fields; see the workflow log." if errors else "Issue, description, labels, owner and milestone are valid.",
+                              "description": errors[0] if errors else "Issue, description, labels, owner and milestone are valid.",
                               "target_url": run_url})
-    for error in errors:
-        print(f"ERROR: {error}")
-    print(f"Metadata result: {state}; PR {number}; HEAD {sha}.")
-    return 1 if errors else 0
+    report_decision(number, sha, state, errors)
+    # A delivered failure blocks the PR. Only manual dispatch also fails the
+    # diagnostic run for a policy rejection. API and freshness failures still fail.
+    return int(bool(errors) and not automatic)
 
 
 def affected_pull_requests(request, repository, issue_number):
@@ -240,7 +259,8 @@ def run_live():
         with urlopen(req, timeout=30) as response:
             return json.load(response)
 
-    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
+    event_name = os.environ.get("GITHUB_EVENT_NAME")
+    if event_name == "workflow_run":
         try:
             with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as payload:
                 event = json.load(payload)
@@ -252,7 +272,7 @@ def run_live():
         if identity is None:
             print("No unique pull request matches the workflow signal. Use manual dispatch if a recheck is needed.")
             return 0
-        return check_pull_request(request, repository, identity.number, expected_identity=identity)
+        return check_pull_request(request, repository, identity.number, expected_identity=identity, automatic=True)
     if os.environ.get("PR_NUMBER"):
         numbers = [int(os.environ["PR_NUMBER"])]
     else:
@@ -262,7 +282,7 @@ def run_live():
         numbers = affected_pull_requests(request, repository, issue_number)
     if any(number < 1 for number in numbers):
         raise ValueError("PR_NUMBER must be positive.")
-    results = [check_pull_request(request, repository, number) for number in numbers]
+    results = [check_pull_request(request, repository, number, automatic=event_name == "issues") for number in numbers]
     return int(any(results))
 
 

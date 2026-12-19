@@ -104,6 +104,13 @@ It reads current PR metadata through the GitHub API.
 It publishes the `Contribution metadata` status on the exact current PR HEAD.
 It never checks out or executes the proposed PR code with write permissions.
 
+Check the commit status on the PR before merging. An automatic run on `main` can succeed after it delivers a **failure** status to a PR.
+That status blocks the merge. Its description gives the first correction. Open **Details** for the complete list in the run summary.
+Use exactly one canonical `type:` label and one or more [documented areas](delivery-gates.md#project-fields).
+Remove unsupported `area:` labels even when a valid one is present. For example, keep `area:security` and remove `area:store` for a Store security fix.
+Correct the fields on the PR or its linked issue and verify the new status on the same HEAD.
+Manual validation also fails the run for an invalid submission. A failed API call or changed data during validation requires investigation.
+
 PR creation, commits, body edits, labels, assignment and milestone changes start the `Contribution metadata signal` workflow.
 The signal has no token permissions and runs one fixed command without a checkout.
 Its successful completion starts the trusted workflow, which requires an exact match to one open PR and its current HEAD.
