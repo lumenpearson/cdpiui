@@ -201,7 +201,7 @@ public sealed class StoreInstallerOperationTests : IDisposable
         Assert.Equal(0, _releases);
 
         string orphan = _root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
-        PackageStaging.CleanUp(_root.FullName);
+        PackageStaging.CleanUp(_root.FullName, _ => true);
         Assert.False(Directory.Exists(orphan));
         Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(_stage!)!, ".installer-pending")));
         Assert.Equal(_approved, File.ReadAllBytes(_stage!));
@@ -218,8 +218,15 @@ public sealed class StoreInstallerOperationTests : IDisposable
         {
             Assert.Equal(_stage, path);
             File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
-            PackageStaging.Release(path);
-            Assert.False(Directory.Exists(Path.GetDirectoryName(path)));
+            // The fixture uses an ordinary user-owned directory. The production release path
+            // only accepts a protected stage. Release just the files that this recorder owns.
+            string directory = Path.GetDirectoryName(path)!;
+            Assert.Equal(_root.FullName, Directory.GetParent(directory)!.FullName);
+            Assert.True(Guid.TryParseExact(Path.GetFileName(directory), "N", out _));
+            File.Delete(path);
+            File.Delete(Path.Combine(directory, ".installer-pending"));
+            Directory.Delete(directory);
+            Assert.False(Directory.Exists(directory));
             _releases++;
         }, signer, (program, arguments) =>
         {

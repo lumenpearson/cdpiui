@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using CDPIUI.Shared;
 using CDPIUI.Shared.Pipe.Models;
 using CDPIUI.Shared.Secrets;
+using CDPIUI.Shared.Security;
 using CDPIUI.TrayIcon.Helper.Basic;
 using Microsoft.Win32;
 
@@ -118,7 +119,21 @@ public class Utils
             return;
         }
 
-        // The installer runs from a copy the user cannot change, checked where possible.
+        if (!string.Equals(Path.GetExtension(targetFile), ".msi", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!await TryStartApplicationPatch(targetFile))
+                NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
+            return;
+        }
+
+        if (!PrivilegedPathTrust.IsProtectedApplicationDirectory(GetDataDirectory(), Environment.ProcessPath))
+        {
+            Logger.Instance.CreateErrorLog(nameof(Utils), "Cannot start the update because the elevated application path is not protected.");
+            NotifyHelper.ShowMessage("CDPI UI", LocaleHelper.GetLocaleString("UpdateFailure"), "UPDATE:OPEN_LOG");
+            return;
+        }
+
+        // The installer runs from the checked copy in the protected staging directory.
         string stagedFile;
         try
         {
@@ -131,17 +146,12 @@ public class Utils
             return;
         }
 
-        bool isMsi = string.Equals(Path.GetExtension(stagedFile), ".msi", StringComparison.OrdinalIgnoreCase);
         bool started;
         try
         {
             started = await UpdatePackageHandoff.TryLaunchVerifiedAsync(stagedFile,
-                path => isMsi
-                    ? Task.FromResult(PackageStaging.HasPinnedSignature(path, Secret.TrustedCertificates))
-                    : PackageStaging.VerifyUpdatePackageAsync(path),
-                path => isMsi
-                    ? RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{path}\" /qn+")
-                    : RunHelper.Run(Path.Combine(GetDataDirectory(), "Update.exe"), $"--directory-to-zip \"{path}\" --destination-directory \"{GetDataDirectory()}\" --language {LocaleHelper.GetLanguage()}"),
+                path => Task.FromResult(PackageStaging.HasPinnedSignature(path, Secret.TrustedCertificates)),
+                path => RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{path}\" /qn+"),
                 PackageStaging.Release);
         }
         catch (Exception ex)
@@ -158,11 +168,38 @@ public class Utils
             return;
         }
 
-        if (isMsi)
+        _ = PipeHelper.SendApplicationPacket(ApplicationMessageIds.CloseApplicationUI);
+        NotifyHelper.Instance.Dispose();
+        ExitApplication();
+    }
+
+    private static async Task<bool> TryStartApplicationPatch(string targetFile)
+    {
+        try
         {
-            _ = PipeHelper.SendApplicationPacket(ApplicationMessageIds.CloseApplicationUI);
-            NotifyHelper.Instance.Dispose();
-            ExitApplication();
+            string applicationDirectory = GetDataDirectory();
+            string updaterPath = Path.Combine(applicationDirectory, ApplicationUpdateLaunchPolicy.UpdaterFileName);
+            string stagedFile = PackageStaging.StageApplicationPatch(targetFile, applicationDirectory, updaterPath);
+
+            // The outer lease keeps the path fixed through launch. Seal the same stream we verified.
+            bool started = await UpdatePackageHandoff.TryLaunchVerifiedAsync(stagedFile,
+                async path =>
+                {
+                    using FileStream archive = PackageStaging.OpenForInstallerRead(path);
+                    return await PackageStaging.VerifyUpdatePackageAsync(archive) &&
+                        PackageStaging.SealVerifiedUpdatePackage(archive);
+                },
+                path => RunHelper.Run(updaterPath,
+                    $"--directory-to-zip \"{path}\" --destination-directory \"{applicationDirectory}\" --language {LocaleHelper.GetLanguage()}"),
+                PackageStaging.Release);
+            if (!started)
+                Logger.Instance.CreateErrorLog(nameof(Utils), "The application patch failed verification or the updater did not start.");
+            return started;
+        }
+        catch (Exception ex)
+        {
+            Logger.Instance.CreateErrorLog(nameof(Utils), $"Cannot prepare or start the application patch: {ex.Message}");
+            return false;
         }
     }
 
