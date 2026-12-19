@@ -150,6 +150,32 @@ public sealed class ApplicationUpdateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task HeldVerifierCanConsumeEveryMemberBeforeManifestParsingAndPublication()
+    {
+        string layer = WriteLayer(_root, "catalog content", Manifest("2.0"));
+        string nested = Directory.CreateDirectory(Path.Combine(layer, "Assets")).FullName;
+        File.WriteAllText(Path.Combine(nested, "item.txt"), "nested content");
+        using var reader = new UpdatePackageReader((directory, files) =>
+        {
+            Assert.Equal(layer, directory);
+            Assert.Contains(files, file => file.RelativePath == "Assets/item.txt");
+            foreach (var (_, stream) in files)
+                stream.CopyTo(Stream.Null);
+            return Task.FromResult(CatalogVerification.Success);
+        });
+
+        UpdatePackageLayer verified = await reader.ReadAsync(layer);
+        Assert.Equal(new Version("2.0"), verified.Metadata.Manifest?.Version);
+        string expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("catalog content")));
+        Assert.Equal(expected.ToLowerInvariant(), verified.Metadata.CatalogSha256);
+
+        ApplicationUpdateService.Publish([verified], Output);
+        using var archive = ZipFile.OpenRead(Output);
+        using var nestedReader = new StreamReader(archive.GetEntry("layers/0/Assets/item.txt")!.Open());
+        Assert.Equal("nested content", nestedReader.ReadToEnd());
+    }
+
+    [Fact]
     public async Task ChangedInventoryDuringCatalogComparisonIsRejected()
     {
         string layer = WriteLayer(_root, "main");
@@ -183,10 +209,10 @@ public sealed class ApplicationUpdateServiceTests : IDisposable
     }
 
     // Only the catalog check is substituted. No endpoint, certificate or installed copy is used.
-    private static UpdatePackageReader CreateReader() => new((catalog, directory) =>
+    private static UpdatePackageReader CreateReader() => new((directory, files) =>
     {
-        Assert.Equal(Path.Combine(directory, "catalog.cat"), catalog);
-        Assert.True(File.Exists(catalog));
+        Assert.True(File.Exists(Path.Combine(directory, "catalog.cat")));
+        Assert.Contains(files, file => file.RelativePath == "catalog.cat");
         return Task.FromResult(CatalogVerification.Success);
     });
 

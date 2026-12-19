@@ -18,15 +18,18 @@ namespace CDPIUI.Shared.Basic.Filesystem;
 /// </summary>
 public sealed class UpdatePackageReader : IDisposable
 {
+    internal delegate Task<CatalogVerification> VerifyLayer(
+        string directory, IReadOnlyCollection<(string RelativePath, FileStream Stream)> files);
+
     private readonly ExecutableLease _parents = ExecutableLease.CreateEmpty();
     private readonly List<FileStream> _files = new();
-    private readonly Func<string, string, Task<CatalogVerification>> _verify;
+    private readonly VerifyLayer _verify;
     private long _totalBytes;
 
     public UpdatePackageReader(IEnumerable<string> trustedCertificates)
-        : this((catalog, directory) => CatalogVerifier.VerifyAsync(catalog, directory, trustedCertificates)) { }
+        : this((directory, files) => CatalogVerifier.VerifyHeldFilesAsync(directory, files, trustedCertificates)) { }
 
-    internal UpdatePackageReader(Func<string, string, Task<CatalogVerification>> verify) => _verify = verify;
+    internal UpdatePackageReader(VerifyLayer verify) => _verify = verify;
 
     public async Task<UpdatePackageLayer> ReadAsync(string directory)
     {
@@ -48,8 +51,10 @@ public sealed class UpdatePackageReader : IDisposable
             _totalBytes += file.Length;
         }
 
+        // Catalog member names use slash separators. Verify the same handles used for assembly.
+        var files = members.Select(member => (member.Key.Replace('\\', '/'), member.Value)).ToArray();
         if (!members.TryGetValue("catalog.cat", out FileStream? catalog) ||
-            await _verify(Path.Combine(root, "catalog.cat"), root).ConfigureAwait(false) != CatalogVerification.Success)
+            await _verify(root, files).ConfigureAwait(false) != CatalogVerification.Success)
             throw new CatalogInvalid();
 
         // Do not admit a name that appeared during the catalog comparison.
@@ -61,12 +66,14 @@ public sealed class UpdatePackageReader : IDisposable
         {
             if (descriptor.Length > 1024 * 1024)
                 throw new InvalidDataException("The update manifest exceeds 1 MiB.");
+            descriptor.Position = 0;
             using var reader = new StreamReader(descriptor, new UTF8Encoding(false, true),
                 detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
             manifest = UpdatePackageManifest.Parse(reader.ReadToEnd());
         }
 
         using var sha = SHA256.Create();
+        catalog.Position = 0;
         string digest = BitConverter.ToString(sha.ComputeHash(catalog)).Replace("-", "").ToLowerInvariant();
         return new UpdatePackageLayer(new UpdateLayerMetadata(manifest, digest), members);
     }

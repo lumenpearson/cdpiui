@@ -18,12 +18,23 @@ internal static class CatalogProcessOutput
         Task exited,
         Action stop,
         TimeSpan timeout,
-        TimeSpan cleanupWait)
+        TimeSpan cleanupWait) =>
+        string.Equals((await ReadOutputAsync(output, errors, exited, stop, timeout, cleanupWait,
+            MaximumStatusCharacters).ConfigureAwait(false))?.Trim(), "Valid", StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task<string?> ReadOutputAsync(
+        TextReader output,
+        TextReader errors,
+        Task exited,
+        Action stop,
+        TimeSpan timeout,
+        TimeSpan cleanupWait,
+        int maximumCharacters)
     {
         using var budget = new CancellationTokenSource(timeout);
         Task deadline = Task.Delay(Timeout.Infinite, budget.Token);
-        Task<string?> status = DrainAsync(output, keepStatus: true, budget.Token);
-        Task diagnostics = DrainAsync(errors, keepStatus: false, budget.Token);
+        Task<string?> status = DrainAsync(output, maximumCharacters, budget.Token);
+        Task diagnostics = DrainAsync(errors, 0, budget.Token);
         Task completion = Task.WhenAll(exited, status, diagnostics);
 
         List<Task> pending = [status, diagnostics, exited, deadline];
@@ -39,18 +50,18 @@ internal static class CatalogProcessOutput
                 if (fault != null)
                     await fault.ConfigureAwait(false);
                 if (next == deadline || budget.IsCancellationRequested)
-                    return false;
+                    return null;
 
                 await next.ConfigureAwait(false);
                 pending.Remove(next);
             }
 
             finished = true;
-            return string.Equals(status.Result?.Trim(), "Valid", StringComparison.OrdinalIgnoreCase);
+            return status.Result;
         }
         catch (OperationCanceledException) when (budget.IsCancellationRequested)
         {
-            return false;
+            return null;
         }
         finally
         {
@@ -65,11 +76,11 @@ internal static class CatalogProcessOutput
 
     private static async Task<string?> DrainAsync(
         TextReader reader,
-        bool keepStatus,
+        int maximumCharacters,
         CancellationToken cancellationToken)
     {
         var buffer = new char[MaximumStatusCharacters];
-        StringBuilder? status = keepStatus ? new(MaximumStatusCharacters) : null;
+        StringBuilder? status = maximumCharacters > 0 ? new(MaximumStatusCharacters) : null;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -78,7 +89,7 @@ internal static class CatalogProcessOutput
                 return status?.ToString();
 
             // Keep draining after the status exceeds its limit, but never accept a partial status.
-            if (status != null && read <= MaximumStatusCharacters - status.Length)
+            if (status != null && read <= maximumCharacters - status.Length)
                 status.Append(buffer, 0, read);
             else
                 status = null;
