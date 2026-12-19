@@ -134,18 +134,20 @@ Notes on `UninstallCleanup`:
 
 ## Upgrade with the Tray running
 
-Before Windows Installer checks for files in use, `CheckPriorTray` finds the previous Tray through
-the related product and its machine component registration. For a Tray in the same Windows session,
-Setup checks the image path, process ID, start time and pipe server identity. A compatible Tray
-receives an **Exit** request and asks the GUI to close over its normal authenticated pipe.
-Setup waits up to 20 seconds for the process to exit and scans again. It never forces termination
-or runs uninstall cleanup during this check.
+Before file validation, `CheckPriorTray` verifies the previous GUI and Tray through the related
+machine product and its component registrations. Setup checks the image path, session, process ID,
+start time and pipe server before it sends a request. A compatible Tray asks the authenticated GUI
+to close its single idle home window. Editors, dialogs, popups, migration, Store activity and GoodCheck
+prevent this close. The request expires after 8 seconds.
 
-If the previous version lacks this endpoint or runs in a different session, Setup allows 5 seconds
-for an exit already in progress. If the Tray stays open, choose **Exit** in its original session and
-run Setup again. If Setup cannot verify the previous installation, check its files and repair it
-before you retry. For silent installations, see the MSI log. The check cannot prevent a new start
-after the scan. Wait until the upgrade finishes before you start the application.
+Setup allows 20 seconds for the Tray to exit after a request, or 5 seconds for a pending exit if
+the request cannot be sent. It also checks the registered GUI process independently and allows
+3 seconds for a pending GUI exit. It never forces termination or starts uninstall cleanup.
+
+For older builds, other sessions or a busy application, save your work and close all CDPI UI windows.
+If the Tray is still running, choose **Exit** in its original session. Then run Setup again.
+Repair missing or unverifiable installed files before retrying. For silent installations, see the MSI log.
+Wait until Setup finishes before you start the application. A new process can start after the scan.
 
 ## Build
 

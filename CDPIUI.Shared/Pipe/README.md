@@ -263,7 +263,7 @@ All messages go from the GUI to the tray. The tray shows a toast notification.
 |---|---|---|
 | `HardRestart` | GUI → tray | none. The tray closes the GUI, starts it again and exits. |
 | `CloseApplicationUI` | tray → GUI | none. The GUI stops its process. |
-| `CloseIdleGuiForUpgrade` | tray → GUI | none. After authentication, the GUI requests a normal close only when its sole window shows the home page and no dialog, popup, migration, Store operation or GoodCheck is active. A busy GUI or a canceled close leaves the window open. |
+| `CloseIdleGuiForUpgrade` | tray → GUI | `deadlineTickCount64` is a decimal deadline in milliseconds since Windows boot. Reject missing, expired or more than 8 seconds ahead. After authentication, the GUI requests a normal close only when its sole window shows the home page and no dialog, popup, migration, Store operation or GoodCheck is active. A busy GUI or a canceled close leaves the window open. |
 
 ### ConditionalLaunch
 

@@ -43,10 +43,10 @@ The pipe protocol is in [CDPIUI.Shared/Pipe/README.md](../CDPIUI.Shared/Pipe/REA
 
 If the pipe server cannot create the pipe or write the session file, it makes a new pipe name and tries again after 2 seconds. It never adds an instance to a pipe that another program created (`PipeOptions.FirstPipeInstance`).
 
-In an MSI installation the Tray also listens on a separate local pipe named for its PID and start time.
-It accepts only byte `1` from the system `msiexec.exe` and dispatches the menu **Exit** handler on
-the UI thread. The client has 2 seconds to send the byte. This pipe accepts no GUI commands.
-See [MSI upgrade](../NewSetup/README.md#upgrade-with-the-tray-running).
+In an MSI installation the Tray listens on a separate local v2 pipe named for its PID and start time.
+It accepts only byte `1` from the system `msiexec.exe` within 2 seconds. It sends an idle close
+request to the authenticated GUI. The request expires after 8 seconds. A refusal keeps the Tray
+running. The regular menu command is separate. See [MSI upgrade](../NewSetup/README.md#upgrade-with-the-tray-running).
 
 ### Command-line arguments
 
