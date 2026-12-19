@@ -13,7 +13,9 @@ public static class StoreItemIds
 
     public static bool IsValid(string? id) => id != null && ValidId.IsMatch(id);
 
-    internal static bool CanRemove(string? id) => IsValid(id) &&
+    internal static bool CanRemove(string? id) => IsOrdinaryItem(id);
+
+    internal static bool IsOrdinaryItem(string? id) => IsValid(id) &&
         !string.Equals(id, SharedConstants.ApplicationStoreId, StringComparison.OrdinalIgnoreCase) &&
         !string.Equals(id, SharedConstants.LocalUserItemsId, StringComparison.OrdinalIgnoreCase);
 

@@ -272,6 +272,12 @@ An unknown `%VARIABLE%` in the startup string or in the values goes to `commaVar
 
 The general analyzer does not make conditional `jparams`. The `jparams` and `variables` of such a config are empty.
 
+## Preview input limits
+
+The wizard uses one budget for the BAT, CMD, TXT and JSON files in a selection and the text or script files that they include. A file can use up to 1 MiB. The selection can use up to 8 MiB, 128 input file reads and 4,194,304 UTF-16 code units. Target detection and parsing reuse the same validated text for each source.
+
+If a limit is exceeded, the wizard returns to file selection. Select fewer files or choose a smaller configuration and related files. ConfigShare archives use their own limits.
+
 ## Zapret import
 
 `ZapretConfigImportService` does the static import for `winws` and `winws2`. In the code, the generations are `Winws1` and `Winws2`.
@@ -764,7 +770,13 @@ After a successful save, the UI calls `ReInitConfigs()` for the selected compone
 
 ### Step 1. Selection
 
-The file dialog permits a selection of several `.txt`, `.bat`, `.cmd`, `.json` and `.cdpiconfig` files. The user can also drop files on the component settings page (`ViewComponentSettingsPage`). The page then opens the import window with these files and the component ID. A single dropped `.cdpiconfig` file can go to the ConfigShare dialog instead. The default config name is the file name without the extension. For a `.cdpiconfig` package, the default name is the name from the manifest.
+The file picker accepts one or more `.txt`, `.bat`, `.cmd`, `.json` and `.cdpiconfig` files.
+You can also drop files on the component settings page (`ViewComponentSettingsPage`).
+
+- Drop one `.cdpiconfig` file to open the ConfigShare confirmation dialog. Review the preset and its arguments. Select **Add** to install the prepared package or **Cancel** to leave the preset unchanged. The old preference cannot skip confirmation.
+- Drop an ordinary configuration or several files to open the import wizard with the selected files and component ID. This includes mixed selections.
+
+The default preset name is the file name without the extension. A `.cdpiconfig` package uses the name in its manifest.
 
 ### Step 2. Analysis
 

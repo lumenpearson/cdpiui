@@ -1,9 +1,3 @@
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using CDPIUI.Shared.Pipe.Models;
 using CDPIUI.TrayIcon.Helper.Basic;
 
@@ -42,19 +36,19 @@ public class MsiInstallerHelper
     {
         public string OperationId { get; init; } = "";
         public string FilePath { get; init; } = "";
+        public StoreInstallerOperation Installer { get; } = new();
     }
 
     private readonly Queue<QueueItem> _queue = new Queue<QueueItem>();
     private readonly HashSet<string> _pendingOps = new HashSet<string>();
 
-    private string? _currentOperationId;
-    private Process? _currentProcess;
+    private QueueItem? _current;
 
     public void AddToQueue(string operationId, string fileName)
     {
         lock (SyncRoot)
         {
-            if (_pendingOps.Contains(operationId) || _currentOperationId == operationId)
+            if (_pendingOps.Contains(operationId) || _current?.OperationId == operationId)
                 return;
 
             var item = new QueueItem
@@ -76,16 +70,14 @@ public class MsiInstallerHelper
     public void RemoveFromQueue(string operationId)
     {
         bool removedFromWaiting = false;
-        bool wasRunning = false;
 
         lock (SyncRoot)
         {
-            if (_currentOperationId == operationId)
+            if (_current?.OperationId == operationId)
             {
-                wasRunning = true;
                 try
                 {
-                    _currentProcess?.Kill(entireProcessTree: true);
+                    _current.Installer.Cancel();
                 }
                 catch (Exception ex)
                 {
@@ -119,79 +111,48 @@ public class MsiInstallerHelper
                 .SendMsiInstallationPacket(MSIInstallationMessageIds.RemoveOperationId, operationId);
         }
 
-        if (wasRunning)
-        {
-            _ = PipeHelper
-                .SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.ExceptionHappens);
-            Logger.Instance?.CreateErrorLog(nameof(MsiInstallerHelper), $"Installation for {operationId} was cancelled by RemoveFromQueue.");
-        }
-
         TryStartNext();
     }
 
     private void TryStartNext()
     {
-        QueueItem? next = null;
-
+        QueueItem next;
         lock (SyncRoot)
         {
-            if (_currentOperationId != null)
-                return;
-
-            if (_queue.Count == 0)
+            if (_current != null || _queue.Count == 0)
                 return;
 
             next = _queue.Dequeue();
-            if (next != null)
-                _pendingOps.Remove(next.OperationId);
-
-            if (next != null)
-                _currentOperationId = next.OperationId;
+            _pendingOps.Remove(next.OperationId);
+            _current = next;
         }
 
-        if (next != null)
-        {
-            _ = ProcessMsi(next.OperationId, next.FilePath);
-        }
+        // The pipe reader cannot receive cancellation while synchronous staging or WinTrust runs.
+        // Claim the queue slot first, then let the reader process the next message.
+        _ = Task.Run(() => ProcessMsi(next));
     }
 
-
-    private async Task ProcessMsi(string operationId, string filePath)
+    private async Task ProcessMsi(QueueItem item)
     {
-        string? stagedPath = null;
+        string operationId = item.OperationId;
+        string filePath = item.FilePath;
         try
         {
-            if (!TrustedPaths.IsAllowed(filePath, "package installation"))
+            string sourcePath = Path.GetFullPath(filePath);
+            if (!TrustedPaths.IsAllowed(sourcePath, "package installation"))
                 throw new UnauthorizedAccessException("The package is outside the application directories.");
 
-            // Installers from the store (driver and runtime packages) are signed by their vendors.
-            // The copy is checked and run, so the user's copy cannot be swapped after the check.
-            stagedPath = PackageStaging.Stage(filePath);
-            using FileStream stagedPackage = PackageStaging.OpenForInstallerRead(stagedPath);
-            if (!PackageStaging.HasValidSignature(stagedPath))
-                throw new UnauthorizedAccessException("The package does not have a valid signature.");
-
-            _ = PipeHelper
-                .SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.Installing);
-
-            lock (SyncRoot)
+            StoreInstallerPublisherPolicy? policy = StoreInstallerPublisherPolicy.FindPolicy(sourcePath, TrustedPaths.AllowedRoots);
+            StoreInstallerResult result = await item.Installer.RunAsync(sourcePath, policy,
+                () => _ = PipeHelper.SendMsiInstallationPacket(
+                    MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.Installing)).ConfigureAwait(false);
+            if (result.Verification != StoreInstallerVerification.Approved)
             {
-                if (string.Equals(Path.GetExtension(stagedPath), ".msi", StringComparison.OrdinalIgnoreCase))
-                    _currentProcess = RunHelper.Run(Path.Combine(Environment.SystemDirectory, "msiexec.exe"), $"/i \"{stagedPath}\" /passive /norestart");
-                else
-                    _currentProcess = RunHelper.Run(stagedPath, $"/install /passive /norestart");
+                RejectPackage(operationId, result.Verification);
+                return;
             }
 
-            if (_currentProcess == null)
-            {
-                _ = PipeHelper.SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.ExceptionHappens);
-                Logger.Instance.CreateErrorLog(nameof(MsiInstallerHelper), "The installer process did not start.");
-                throw new InvalidOperationException("The installer process did not start.");
-            }
-
-            await _currentProcess.WaitForExitAsync().ConfigureAwait(false);
-            int exitCode = _currentProcess.ExitCode;
-
+            int? exitCode = result.ExitCode;
             if (exitCode == 3010 || exitCode == 1641)
             {
                 _ = PipeHelper.SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.CompleteRestartRequest);
@@ -212,6 +173,11 @@ public class MsiInstallerHelper
                 );
             }
         }
+        catch (OperationCanceledException)
+        {
+            _ = PipeHelper.SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.ExceptionHappens);
+            Logger.Instance.CreateWarningLog(nameof(MsiInstallerHelper), $"Installation for {operationId} was cancelled.");
+        }
         catch (Exception ex)
         {
             _ = PipeHelper.SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.ExceptionHappens);
@@ -226,20 +192,25 @@ public class MsiInstallerHelper
         finally
         {
             lock (SyncRoot)
-            {
-                try
-                { _currentProcess?.Dispose(); }
-                catch (Exception ex)
-                {
-                    Logger.Instance.CreateWarningLog(nameof(MsiInstallerHelper), $"Cannot release the installer process: {ex.Message}");
-                }
-                _currentProcess = null;
-                _currentOperationId = null;
-            }
-            if (stagedPath != null)
-                PackageStaging.Release(stagedPath);
+                _current = null;
 
             TryStartNext();
         }
     }
+
+    private static void RejectPackage(string operationId, StoreInstallerVerification verification)
+    {
+        _ = PipeHelper.SendMsiInstallationPacket(MSIInstallationMessageIds.SetOperationStatus, operationId, MsiState.ExceptionHappens);
+        Logger.Instance.CreateWarningLog(nameof(MsiInstallerHelper), $"Store installer rejected: {verification}.");
+        NotifyHelper.ShowMessage(LocaleHelper.GetLocaleString("MsiInstallerHelper"),
+            LocaleHelper.GetLocaleString(RefusalMessageKey(verification)), "LOGGER:OPEN_MSI_LOG");
+    }
+
+    internal static string RefusalMessageKey(StoreInstallerVerification verification) => verification switch
+    {
+        StoreInstallerVerification.NoPolicy => "StoreInstallerNoPublisherPolicy",
+        StoreInstallerVerification.FileMismatch => "StoreInstallerUnexpectedFile",
+        StoreInstallerVerification.PublisherMismatch => "StoreInstallerUnexpectedPublisher",
+        _ => "StoreInstallerSignatureUnavailable",
+    };
 }

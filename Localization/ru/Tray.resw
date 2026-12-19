@@ -59,6 +59,18 @@
   <data name="MsiInstallerHelperErr" xml:space="preserve">
     <value>Не удалось установить пакет приложения {0}. Код ошибки: {1}</value>
   </data>
+  <data name="StoreInstallerNoPublisherPolicy" xml:space="preserve">
+    <value>Для этого установщика из Магазина нет утверждённой политики издателя. Проверьте обновления приложения и Магазина или сообщите, какой элемент не удалось установить.</value>
+  </data>
+  <data name="StoreInstallerUnexpectedFile" xml:space="preserve">
+    <value>Файл установщика из Магазина отличается от утверждённой версии. Обновите данные Магазина и повторите попытку. Если ошибка повторится, сообщите, какой элемент не удалось установить.</value>
+  </data>
+  <data name="StoreInstallerSignatureUnavailable" xml:space="preserve">
+    <value>Windows не удалось проверить подпись установщика из Магазина. Сообщите, какой элемент не удалось установить, и приложите журнал установщика.</value>
+  </data>
+  <data name="StoreInstallerUnexpectedPublisher" xml:space="preserve">
+    <value>Подпись установщика из Магазина не соответствует утверждённому сертификату издателя. Сообщите, какой элемент не удалось установить, и приложите журнал установщика.</value>
+  </data>
   <data name="ProxySetupAsk" xml:space="preserve">
     <value>Компонент {0} требует дополнительной настройки перед началом работы.
 Нажмите или коснитесь здесь, чтобы настроить его.</value>

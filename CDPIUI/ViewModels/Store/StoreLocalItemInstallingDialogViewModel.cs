@@ -29,6 +29,8 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
     private string _storeId = string.Empty;
     private string _name = string.Empty;
     private string _packFilePath = string.Empty;
+    private LocalPackPreview? _preview;
+    private string? _operationId;
     private bool _isErrorHappens;
     private bool _isClosed;
 
@@ -200,9 +202,14 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
 
             _packFilePath = packFile;
             ConnectHandlers();
-            var model = await LocalItemsInstallerHelper.Instance.ImportStoreItemPackFile(_packFilePath, LocalItemsInstallerHelper_ErrorHappens);
+            var preview = await LocalItemsInstallerHelper.Instance.PreviewLocalPackAsync(_packFilePath, LocalItemsInstallerHelper_ErrorHappens);
             if (_isClosed)
+            {
+                preview?.Dispose();
                 return;
+            }
+            _preview = preview;
+            var model = preview?.Item;
 
             try
             {
@@ -260,22 +267,52 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
     }
 
     /// <summary>Installs the pack.</summary>
-    public async Task InstallAsync()
+    public Task InstallAsync()
     {
-        if (!IsGetEnabled)
-            return;
+        if (_isClosed || !IsGetEnabled || _preview is not { } preview)
+            return Task.CompletedTask;
+        _preview = null;
+        using (preview)
+        {
+            QueueSelection(preview);
+        }
+        return Task.CompletedTask;
+    }
+
+    private void QueueSelection(LocalPackPreview preview)
+    {
         IsGetEnabled = false;
         _isErrorHappens = false;
         ShowDownloadState();
         StatusText = _localizer.GetLocalizedString("GettingReady");
-        await LocalItemsInstallerHelper.Instance.BeginLocalItemInstalling(
-            _packFilePath, LocalItemsInstallerHelper_ErrorHappens, _installCancellation.Token);
+        // The queue can report progress synchronously during admission.
+        _operationId = preview.OperationId;
+        try
+        {
+            if (!StoreHelper.Instance.QueueLocalPack(preview, _installCancellation.Token))
+            {
+                _operationId = null;
+                if (!_isClosed)
+                    ShowError(_localizer.GetLocalizedString("LocalPackAlreadyQueued"));
+            }
+        }
+        catch (Exception ex)
+        {
+            _operationId = null;
+            ShowError(ErrorsHelper.Convertor.GetPrettyErrorCode("ERR_LOCAL_ITEM_INSTALLING", ex));
+        }
     }
 
-    /// <summary>Removes the item from the queue; called before the window closes.</summary>
-    public void Cancel()
+    /// <summary>Keep the dialog open when registration must finish after promotion.</summary>
+    public bool TryCancel()
     {
-        StoreHelper.Instance.RemoveItemFromQueue(_storeId);
+        _installCancellation.Cancel();
+        ReleasePreview();
+        if (_operationId is not { } operationId || StoreHelper.Instance.CancelLocalPack(_storeId, operationId))
+            return true;
+
+        StatusText = _localizer.GetLocalizedString("Finishing");
+        return false;
     }
 
     /// <summary>Cancels the install and stops the queue handlers; called when the window is closed.</summary>
@@ -283,7 +320,14 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
     {
         _isClosed = true;
         _installCancellation.Cancel();
+        ReleasePreview();
         DisconnectHandlers();
+    }
+
+    private void ReleasePreview()
+    {
+        _preview?.Dispose();
+        _preview = null;
     }
 
     private void SetLoadingMode(bool isLoading)
@@ -295,6 +339,7 @@ public sealed partial class StoreLocalItemInstallingDialogViewModel : Observable
 
     private void ShowError(string message)
     {
+        ReleasePreview();
         _isErrorHappens = true;
         SetLoadingMode(false);
         IsDescriptionVisible = false;

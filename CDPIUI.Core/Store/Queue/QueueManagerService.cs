@@ -6,36 +6,58 @@ internal class QueueManagerService : IQueueManagerService
     private readonly object _queueLock = new();
 
     public event Action? QueueUpdated;
-    public event Action? CurrentItemRemovedFromQueue;
+    public event Action<QueueItemModel>? ItemRemovedFromQueue;
     public event Action<QueueItemModel>? ProcessItem;
 
-    public QueueItemModel? CurrentDownloadingItem { get; set; }
+    public QueueItemModel? CurrentDownloadingItem { get; private set; }
 
     // Every access to Queue and CurrentDownloadingItem changes goes through _queueLock: the
     // queue is used from the UI thread, download callbacks and the install worker.
     // Events are raised outside the lock.
-    public void AddItemToQueue(string itemId, string? version = null, bool cleanDirectoryBeforeInstalling = false, string? packFile = null, bool isSignedPack = false) // PUBLIC
+    public void AddItemToQueue(string itemId, string? version = null, bool cleanDirectoryBeforeInstalling = false, string? packFile = null) =>
+        TryEnqueue(new QueueItemModel(itemId, Guid.NewGuid().ToString(), version, cleanDirectoryBeforeInstalling, packFile));
+
+    // Takes ownership even when an item with this id is already queued.
+    internal bool TryEnqueue(QueueItemModel item)
     {
-        RemoveItemFromDownloadFailureList(itemId);
-
-        lock (_queueLock)
+        bool packOwnedByQueue = false;
+        try
         {
-            if (GetOperationIdFromItemId(itemId) != null)
-                return;
+            RemoveItemFromDownloadFailureList(item.ItemId);
 
-            var opId = Guid.NewGuid().ToString();
-            _queue.Enqueue(new QueueItemModel(itemId, opId, version, cleanDirectoryBeforeInstalling, packFilePath: packFile, isSignedPack: isSignedPack));
+            lock (_queueLock)
+            {
+                if (GetOperationIdFromItemId(item.ItemId) != null)
+                    return false;
+
+                _queue.Enqueue(item);
+                packOwnedByQueue = true;
+            }
+            TryProcessNext();
+            return true;
         }
-        TryProcessNext();
+        finally
+        {
+            if (!packOwnedByQueue)
+                item.ReleasePendingPack();
+        }
     }
 
-    public bool RemoveItemFromQueue(string itemId)
+    public bool RemoveItemFromQueue(string itemId) => RemoveItemFromQueue(itemId, operationId: null);
+
+    internal bool RemoveItemFromQueue(string itemId, string? operationId)
     {
+        bool Matches(QueueItemModel item) =>
+            item.ItemId == itemId && (operationId == null || operationId == item.OperationId);
         bool removed;
+        QueueItemModel? currentItem;
+        List<QueueItemModel> removedItems;
         lock (_queueLock)
         {
+            currentItem = CurrentDownloadingItem;
             var items = _queue.ToList();
-            removed = items.RemoveAll(i => i.ItemId == itemId) > 0;
+            removedItems = items.Where(Matches).ToList();
+            removed = items.RemoveAll(Matches) > 0;
             if (removed)
             {
                 _queue.Clear();
@@ -43,20 +65,21 @@ internal class QueueManagerService : IQueueManagerService
                     _queue.Enqueue(i);
             }
         }
+        foreach (QueueItemModel item in removedItems)
+        {
+            item.TryCancel();
+            item.ReleasePendingPack();
+            ItemRemovedFromQueue?.Invoke(item);
+        }
         if (removed)
             QueueUpdated?.Invoke();
 
-        var currentItem = CurrentDownloadingItem;
-        if (currentItem != null && currentItem.ItemId == itemId)
+        if (currentItem != null && Matches(currentItem))
         {
-            if (currentItem.Status != "CANC")
-            {
-                // A cancellation callback can finish this item and advance the queue.
-                currentItem.Status = "CANC";
-                currentItem.DownloadStage = "CANC";
-                CurrentItemRemovedFromQueue?.Invoke();
-                QueueUpdated?.Invoke();
-            }
+            if (!currentItem.TryCancel())
+                return removed;
+            ItemRemovedFromQueue?.Invoke(currentItem);
+            QueueUpdated?.Invoke();
             return true;
         }
         return removed;
@@ -104,23 +127,39 @@ internal class QueueManagerService : IQueueManagerService
         }
     }
 
-    public void TryProcessNext()
+    internal void CompleteCurrent(QueueItemModel item)
     {
-        QueueItemModel? next = null;
+        item.CompleteWork();
         lock (_queueLock)
         {
-            if (CurrentDownloadingItem == null && _queue.Count > 0)
-            {
-                next = _queue.Dequeue();
-                CurrentDownloadingItem = next;
-            }
+            if (ReferenceEquals(CurrentDownloadingItem, item))
+                CurrentDownloadingItem = null;
         }
+    }
 
-        QueueUpdated?.Invoke();
-        if (next != null)
+    public void TryProcessNext()
+    {
+        while (true)
         {
-            ProcessItem?.Invoke(next);
+            QueueItemModel? next = null;
+            lock (_queueLock)
+            {
+                if (CurrentDownloadingItem == null && _queue.Count > 0)
+                    CurrentDownloadingItem = next = _queue.Dequeue();
+            }
+
             QueueUpdated?.Invoke();
+            if (next == null)
+                return;
+            if (next.TryStartWork())
+            {
+                ProcessItem?.Invoke(next);
+                QueueUpdated?.Invoke();
+                return;
+            }
+
+            // A subscriber cancelled the announced operation before the worker could start.
+            CompleteCurrent(next);
         }
     }
 
