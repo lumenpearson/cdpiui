@@ -24,6 +24,9 @@ jobs:
           fetch-depth: 2
       - name: Test contribution validation
         run: python -m unittest discover -s .github/scripts/tests -v
+      - name: Check patch manifest generation
+        shell: pwsh
+        run: ./.github/scripts/tests/test_patch_manifest.ps1
       - name: Check documentation links and governance data
         run: python .github/scripts/check_governance.py
       - name: Check whitespace errors

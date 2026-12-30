@@ -35,7 +35,6 @@ public sealed class UpdatePackageManifest
 
     /// <summary>
     /// Reads the version 1 descriptor with Json.NET syntax and an exact field schema.
-    /// The current release script still produces the legacy outer document.
     /// </summary>
     internal static UpdatePackageManifest Parse(string json)
     {
