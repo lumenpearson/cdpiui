@@ -162,28 +162,24 @@ public class InstallHelper
             applied = ApplyStaged(stagedFiles);
         }
 
-        if (FinishStatus is InstallError.RecoveryRequired or InstallError.UnsafeUpdatePath)
+        if (FinishStatus is InstallError.RecoveryRequired or InstallError.UnsafeUpdatePath or InstallError.NoOldVersion)
         {
+            if (FinishStatus == InstallError.NoOldVersion)
+                Log("Update was not applied. Recovery files were retained after incomplete rollback.");
             InstallationStateChanged?.Invoke(InstallState.Error);
             return;
         }
 
+        if (stagedFiles == null)
+            CleanupWorkingDirectories();
+        DeleteObsoleteManifest();
         if (applied)
         {
-            InstallationStateChanged?.Invoke(InstallState.Finalize);
-            Cleanup();
             LaunchAndExit(afterFailedUpdate: false, "Update applied successfully and application launched.");
-        }
-        else if (FinishStatus == InstallError.NoOldVersion)
-        {
-            // Keep the recovery material until the installation is restored.
-            Log("Update was not applied. Recovery files were retained after incomplete rollback.");
-            InstallationStateChanged?.Invoke(InstallState.Error);
         }
         else
         {
             Log("Update was not applied. The previous version is kept.");
-            Cleanup();
             LaunchAndExit(afterFailedUpdate: true, successMessage: null);
         }
     }
@@ -379,11 +375,17 @@ public class InstallHelper
         return ReportRecoveryRequired(backup);
     }
 
-    private bool ReportRecoveryRequired(string path)
+    private bool ReportRecoveryRequired(string path, string markerPath = null)
     {
         FinishStatus = InstallError.RecoveryRequired;
         Log($"Update stopped with recovery files at {path}.");
-        ErrorOccurred?.Invoke(FinishStatus, string.Format(Strings.RecoveryRequired, path));
+        string message = string.Format(Strings.RecoveryRequired, path);
+        if (markerPath != null)
+        {
+            Log($"The update apply marker was retained at {markerPath}.");
+            message += Environment.NewLine + markerPath;
+        }
+        ErrorOccurred?.Invoke(FinishStatus, message);
         return false;
     }
 
@@ -550,7 +552,18 @@ public class InstallHelper
         try
         {
             bool applied = ApplyStagedWithMarker(stagedFiles, ref marker);
-            if (marker != null && FinishStatus != InstallError.NoOldVersion && !TryCompleteApplyMarker(marker))
+            if (FinishStatus is InstallError.RecoveryRequired or InstallError.UnsafeUpdatePath or InstallError.NoOldVersion)
+                return false;
+
+            if (applied)
+                InstallationStateChanged?.Invoke(InstallState.Finalize);
+
+            string retainedDirectory = CleanupWorkingDirectories();
+            if (retainedDirectory != null)
+                return ReportRecoveryRequired(Path.GetFullPath(retainedDirectory), marker == null ? null : ApplyMarkerPath);
+
+            // The next run needs the marker whenever cleanup does not complete.
+            if (marker != null && !TryCompleteApplyMarker(marker))
                 return false;
 
             return applied;
@@ -715,7 +728,8 @@ public class InstallHelper
 
     private string GetCheckedDestination(string root, string relativePath)
     {
-        string path = ArchivePaths.GetDestinationOrThrow(root, relativePath);
+        if (!ArchivePaths.TryGetDestination(root, relativePath, out string path))
+            throw new UnsafeUpdatePathException(relativePath);
         EnsureUpdatePath(path);
         return path;
     }
@@ -758,13 +772,18 @@ public class InstallHelper
         return restored;
     }
 
-    private void Cleanup()
+    private string CleanupWorkingDirectories()
     {
-        // Remove only the backup used by this apply or its completed rollback.
-        if (_ownsBackup)
-            DeleteDirectory(BackupFolder);
-        if (_ownsStaging)
-            DeleteDirectory(StagingFolder);
+        // Keep the backup for manual recovery if staging cleanup fails.
+        if (_ownsStaging && !TryDeleteDirectory(StagingFolder))
+            return StagingFolder;
+        if (_ownsBackup && !TryDeleteDirectory(BackupFolder))
+            return BackupFolder;
+        return null;
+    }
+
+    private void DeleteObsoleteManifest()
+    {
         try
         {
             EnsureUpdatePath(ObsoleteManifestPath);
@@ -777,15 +796,17 @@ public class InstallHelper
         }
     }
 
-    private void DeleteDirectory(string path)
+    private bool TryDeleteDirectory(string path)
     {
         try
         {
             DeleteWorkingDirectory(path);
+            return true;
         }
         catch (Exception ex)
         {
             Log($"Failed to delete {path}: {ex.Message}");
+            return false;
         }
     }
 
