@@ -106,7 +106,7 @@ public class XMLSettingsService
         SettingsFileStore.KeepDamagedCopy(SettingsFilePath);
 
         if (HasUnrecoverableLoadError)
-            SettingsFileStore.WriteRecoveryNotice(RecoveryNoticePath, LoadError);
+            SettingsFileStore.KeepRecoveryNotice(RecoveryNoticePath);
 
         SaveSettings(keepBackup: false);
     }

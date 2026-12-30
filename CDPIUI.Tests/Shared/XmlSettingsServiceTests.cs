@@ -196,6 +196,25 @@ public class XmlSettingsServiceTests : IDisposable
         Assert.Equal(expectedBackup, File.ReadAllBytes(backupPath));
     }
 
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "Earlier recovery notice")]
+    public void RecoveryCreatesAnEmptyNoticeOrPreservesAnExistingNotice(bool existingNotice, string expectedContent)
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(SettingsPath, "<Settings>");
+        string noticePath = SettingsPath + ".recovery-notice";
+        if (existingNotice)
+            File.WriteAllText(noticePath, expectedContent);
+
+        var settings = new XMLSettingsService(SettingsPath);
+
+        Assert.True(settings.HasUnrecoverableLoadError);
+        Assert.False(string.IsNullOrEmpty(settings.LoadError));
+        Assert.Equal(expectedContent, File.ReadAllText(noticePath));
+        Assert.False(new XMLSettingsService(SettingsPath).HasUnrecoverableLoadError);
+    }
+
     [Fact]
     public void ListItemsWithSeparatorsRoundTrip()
     {
