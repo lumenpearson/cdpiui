@@ -357,11 +357,85 @@ public class UpdateInstallHelperTests : IDisposable
         Assert.All(markerDuringApply, present => Assert.Equal(OperatingSystem.IsWindows(), present));
         Assert.False(File.Exists(ApplyMarker));
         Assert.False(Directory.Exists(ApplyMarker));
+        Assert.False(Directory.Exists(Path.Combine(_target, ".update-staging")));
+        Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));
         Assert.Equal(rollBack ? "original" : "replacement", File.ReadAllText(first));
         if (rollBack)
             Assert.True(Directory.Exists(second));
         else
             Assert.Equal("addition", File.ReadAllText(second));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedStagingCleanupRetainsRecoveryState(bool rollBack)
+    {
+        string first = Path.Combine(_target, "first.txt");
+        string second = Path.Combine(_target, "second.txt");
+        string staging = Path.Combine(_target, ".update-staging");
+        string backup = Path.Combine(_target, ".update-backup", "first.txt");
+        File.WriteAllText(first, "original");
+        if (rollBack)
+            Directory.CreateDirectory(second);
+        WriteArchive(("CDPIUI/first.txt", "replacement"), ("CDPIUI/second.txt", "addition"));
+
+        bool applyFinished = false;
+        bool? markerDuringCleanup = null;
+        var helper = new InstallHelper(enforceProtectedPaths: false, isProtectedWorkingTree: path =>
+        {
+            if (!applyFinished || path != staging)
+                return true;
+
+            markerDuringCleanup = File.Exists(ApplyMarker);
+            return false;
+        });
+        helper.Init(_archive, _target, "CDPIUI_TrayIcon.exe");
+        List<string> staged = await helper.StageAsync();
+        string? reportedRecovery = null;
+        helper.ErrorOccurred = (_, message) => reportedRecovery = message;
+        helper.ProgressChanged = progress => applyFinished |= progress == 1.0;
+        helper.CurrentFileChanged = change => applyFinished |= change == "Restored first.txt";
+
+        Assert.False(helper.ApplyStaged(staged));
+
+        Assert.Equal(InstallError.RecoveryRequired, helper.FinishStatus);
+        Assert.Equal(OperatingSystem.IsWindows(), markerDuringCleanup);
+        Assert.Equal(OperatingSystem.IsWindows(), File.Exists(ApplyMarker));
+        Assert.Contains(staging, reportedRecovery);
+        Assert.True(Directory.Exists(staging));
+        Assert.Equal(rollBack ? "original" : "replacement", File.ReadAllText(first));
+        if (!rollBack)
+            Assert.Equal("original", File.ReadAllText(backup));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Contains(ApplyMarker, reportedRecovery);
+            var nextRun = CreateHelper();
+            await nextRun.RunInstallAsync(() => throw new InvalidOperationException("Recovery must precede application shutdown."));
+            Assert.Equal(InstallError.RecoveryRequired, nextRun.FinishStatus);
+        }
+    }
+
+    [Fact]
+    public async Task FailedStagingCleanupRequiresRecoveryWhenNoFilesAreApplied()
+    {
+        string staging = Path.Combine(_target, ".update-staging");
+        WriteArchive(("CDPIUI/catalog.cat", "catalog is skipped during extraction"));
+        bool finalizing = false;
+        string? reportedRecovery = null;
+        var helper = new InstallHelper(enforceProtectedPaths: false,
+            isProtectedWorkingTree: path => !finalizing || path != staging);
+        helper.Init(_archive, _target, "CDPIUI_TrayIcon.exe");
+        helper.InstallationStateChanged = state => finalizing |= state == InstallState.Finalize;
+        helper.ErrorOccurred = (_, message) => reportedRecovery = message;
+
+        await helper.RunInstallAsync(() => true);
+
+        Assert.Equal(InstallError.RecoveryRequired, helper.FinishStatus);
+        Assert.Contains(staging, reportedRecovery);
+        Assert.True(Directory.Exists(staging));
+        Assert.False(File.Exists(ApplyMarker));
     }
 
     [Fact]
@@ -374,12 +448,18 @@ public class UpdateInstallHelperTests : IDisposable
 
         var helper = CreateHelper();
         List<string> staged = await helper.StageAsync();
+        string? backupBeforeCleanup = null;
+        helper.InstallationStateChanged = state =>
+        {
+            if (state == InstallState.Finalize)
+                backupBeforeCleanup = File.ReadAllText(Path.Combine(_target, ".update-backup", "CDPIUI.exe"));
+        };
         Assert.True(helper.ApplyStaged(staged));
 
         Assert.Equal("new exe", File.ReadAllText(Path.Combine(_target, "CDPIUI.exe")));
         Assert.Equal("new", File.ReadAllText(Path.Combine(_target, "Assets", "new.png")));
         Assert.Equal("kept", File.ReadAllText(Path.Combine(_target, "Assets", "kept.png")));
-        Assert.Equal("old exe", File.ReadAllText(Path.Combine(_target, ".update-backup", "CDPIUI.exe")));
+        Assert.Equal("old exe", backupBeforeCleanup);
     }
 
     [Fact]
@@ -413,6 +493,7 @@ public class UpdateInstallHelperTests : IDisposable
 
         Assert.False(helper.ApplyStaged(staged));
 
+        Assert.Equal(InstallError.UnsafeUpdatePath, helper.FinishStatus);
         Assert.Equal("old report", File.ReadAllText(path));
         Assert.Equal("new report", File.ReadAllText(Staged("report.txt")));
         Assert.False(Directory.Exists(Path.Combine(_target, ".update-backup")));

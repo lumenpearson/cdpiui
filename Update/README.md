@@ -94,8 +94,8 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
    - The error message tells the user to install the application again and lists the marker, backup and staging paths. The tool preserves the marker, both folders and any old update manifest for manual recovery.
    - The tool does not start the application. The window closes after the user closes the error message.
 5. **Finish the update.**
-   - The tool clears its own apply marker after a successful apply or a complete rollback.
-   - The tool deletes the staging folder. It deletes the backup used by this update after applying the files or finishing a complete rollback.
+   - After a successful apply or a complete rollback, the tool deletes the staging folder and then deletes the backup used by this update.
+   - The tool clears its own apply marker after both folders are gone. If cleanup fails, the tool reports the folder and any retained marker, and keeps the remaining recovery files.
    - The tool deletes the `<install>\.update-manifest` file, if it exists. Earlier versions of the tool wrote this file.
    - The tool starts the tray.
 
@@ -106,7 +106,7 @@ Before stopping the application, the tool checks `<install>\.update-in-progress`
 
 ## Manual recovery after an interrupted apply
 
-Close the updater and preserve the marker, backup, staging and old manifest in a recovery folder outside the installation directory. Restore a working installation or install into a clean directory. A repair in the same directory can leave the marker in place. After verifying that the repaired application works, move the retained marker out of that installation directory before trying another update. Keep the recovery files until the installation is verified.
+Close the updater and preserve the marker and any remaining backup, staging files and old manifest in a recovery folder outside the installation directory. Restore a working installation or install into a clean directory. A repair in the same directory can leave the marker in place. After verifying that the repaired application works, move the retained marker out of that installation directory before trying another update. Keep the recovery files until the installation is verified.
 
 ## Tray restart
 
