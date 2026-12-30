@@ -13,7 +13,7 @@ on:
           - build
           - verify-previous
       version:
-        description: 'Version for requirements.json (empty: FileVersion of CDPIUI.csproj)'
+        description: 'Patch version (empty: FileVersion of CDPIUI.csproj)'
         required: false
         default: ''
       previous_repository:
@@ -29,7 +29,16 @@ on:
         required: false
         default: ''
       patch_urls:
-        description: 'Patches that must be installed first, separated by spaces (requirements.json patch_urls)'
+        description: 'Legacy patch URLs separated by spaces (leave empty for a signed manifest)'
+        required: false
+        default: ''
+      signed_manifest:
+        description: 'Include authenticated update requirements in the patch catalog'
+        type: boolean
+        required: false
+        default: false
+      patch_dependencies:
+        description: 'Signed dependency JSON array with url, version, catalog_sha256 (empty: no dependencies)'
         required: false
         default: ''
 
@@ -157,6 +166,8 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
           PATCH_URLS: ${{ inputs.patch_urls }}
+          SIGNED_MANIFEST: ${{ inputs.signed_manifest }}
+          PATCH_DEPENDENCIES_JSON: ${{ inputs.patch_dependencies }}
           PREVIOUS_PORTABLE: ${{ steps.previous_portable.outputs.path }}
           CATALOG_CERTIFICATE: ${{ secrets.CATALOG_CERTIFICATE_PFX_BASE64 }}
           CATALOG_CERTIFICATE_PASSWORD: ${{ secrets.CATALOG_CERTIFICATE_PASSWORD }}
@@ -174,6 +185,7 @@ jobs:
             $urls = @($env:PATCH_URLS -split '\s+' | Where-Object { $_ })
             ./.github/scripts/make_patch.ps1 -CurrentDir $publish -PreviousZip $env:PREVIOUS_PORTABLE -Version $env:VERSION `
               -PatchUrls $urls -OutPatch "out/$($env:VERSION)_patch.cdpipatch" `
+              -SignedManifest:($env:SIGNED_MANIFEST -ceq 'true') -PatchDependenciesJson $env:PATCH_DEPENDENCIES_JSON `
               -CertificatePath $certPath -CertificatePassword $env:CATALOG_CERTIFICATE_PASSWORD
 
             # The portable build ships the updater as _Update.exe like the published one,

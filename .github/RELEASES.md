@@ -37,11 +37,13 @@ Select `verify-previous` to check a previous release before starting a build. Th
 | Input | Default | Meaning |
 |-------|---------|---------|
 | `operation` | `build` | Select `build` for the release steps below or `verify-previous` for the archive check alone. |
-| `version` | empty | The version for `requirements.json`. If empty, the workflow uses the first `FileVersion` in `CDPIUI/CDPIUI.csproj`. The value must match `^\d+(\.\d+){1,3}$`. |
+| `version` | empty | The patch version. If empty, the workflow uses the first `FileVersion` in `CDPIUI/CDPIUI.csproj`. Use two to four numeric parts. For a signed manifest, use the canonical form with no leading zeroes in any part. |
 | `previous_repository` | `Storik4pro/cdpiui` | The GitHub.com repository in `OWNER/REPO` format whose release contains the previous `_portable.zip`. |
 | `previous_tag` | empty | The release tag of the previous `_portable.zip`. If empty, the workflow uses the latest release. With `none`, the workflow makes a full patch. |
 | `previous_sha256` | empty | A trusted 64-character SHA-256 for an older asset with no GitHub digest. Use it with an exact `previous_tag`. A supplied value must agree with any published digest. |
-| `patch_urls` | empty | Patches that the application must install first, separated by spaces. The workflow writes them to `patch_urls`. |
+| `patch_urls` | empty | In legacy mode, prerequisite patch URLs separated by spaces. |
+| `signed_manifest` | `false` | Select `true` to include format 1 authenticated requirements in the patch. Use a configured catalog certificate. |
+| `patch_dependencies` | empty | In signed manifest mode, an array of approved dependency identities. Empty means the patch has no dependencies. |
 
 ### Secrets
 
@@ -168,20 +170,30 @@ the updater does not read these names as folders.
 |-----------|----------|---------|
 | `-CurrentDir` | Yes | The publish folder of the new build. |
 | `-PreviousZip` | No | The previous `_portable.zip`. If empty, the patch contains all files. |
-| `-Version` | Yes | The version for `requirements.json`, from `1.2` to `1.2.3.4`. |
-| `-PatchUrls` | No | The `patch_urls` for `requirements.json`. |
+| `-Version` | Yes | The patch version, from `1.2` to `1.2.3.4`. |
+| `-PatchUrls` | No | The `patch_urls` for legacy mode. Leave this empty with `-SignedManifest`. |
 | `-OutPatch` | No | The output file. The default is `patch.cdpipatch`. |
 | `-CertificatePath`, `-CertificatePassword` | No | The PFX file that signs the catalog, and its password. |
 | `-TimestampServer` | No | The timestamp server for `Set-AuthenticodeSignature`. The workflow does not use it. |
+| `-SignedManifest` | No | Write the authenticated requirements and sign the catalog. This mode requires `-CertificatePath`. |
+| `-PatchDependenciesJson` | No | The dependencies for `-SignedManifest`. |
 
 Rules:
 
 - The patch contains a file if the previous build does not have it, or if its SHA-256 hash is different.
-- The script ignores `catalog.cat` in the current folder.
+- The script generates patch metadata from the release inputs and skips root `catalog.cat` and `update-manifest.json` from the publish folder.
 - The script stores and compares `Update.exe` as `_Update.exe`.
 - The script fails if no file changed.
 - The script fails if the signature step fails.
 - The script fails if `Test-FileCatalog` does not return `Valid` for the new catalog.
+
+For `patch_dependencies` or `-PatchDependenciesJson`, supply a JSON array with one object per
+required patch. Specify `url` as an absolute HTTPS URL, `version` as the version in the signed
+dependency manifest and `catalog_sha256` as the 64 lowercase hexadecimal characters of the
+dependency's signed `CDPIUI/catalog.cat` SHA-256. Use identities verified from approved artifacts.
+List at most 1024 dependencies in strictly increasing version order, all older than the main
+patch. Use each URL and catalog digest once. The writer uses the supplied identities without
+downloading dependencies. The Store and Tray verify the signed layers before installation.
 
 ## `.cdpipatch` format
 
@@ -190,11 +202,14 @@ A `.cdpipatch` file is a ZIP archive with this structure:
 ```
 requirements.json     {"patch_urls": [...], "version": "x.y.z.w"}
 CDPIUI/catalog.cat    signed catalog (version 2.0) of all other files in CDPIUI/
+CDPIUI/update-manifest.json  format 1 product, version and dependency identities (signed mode)
 CDPIUI/...            the changed files, at their installed paths
 ```
 
-`make_patch.ps1` writes `requirements.json` in UTF-8 without BOM. The application reads it into
-`PatchRequirementsModel` (`CDPIUI.Core/Store/Application/PatchRequirementsModel.cs`).
+`make_patch.ps1` writes both JSON documents in UTF-8 without BOM. In signed mode it adds the
+manifest to the layer before creating the catalog and derives the outer `requirements.json`
+from the same version and URLs for legacy readers. Keep the default release format until the
+supported-version migration is verified. [Issue #42](https://github.com/lumenpearson/cdpiui/issues/42)
 
 ## How the application applies a patch
 
@@ -202,12 +217,15 @@ CDPIUI/...            the changed files, at their installed paths
 
 `CDPIUI.Core/Store/Application/ApplicationUpdateService.cs` prepares the patch. For a portable
 installation (`State.IsApplicationBuildAsSingleFile`), the Store puts the patch at
-`<Store items>/<application id>/patch.cdpipatch`. `GetPatchReadyToInstall` then does these steps:
+`<Store items>/<application id>/patch.cdpipatch`. The Store verifies the main layer catalog
+before it reads the update requirements. If the layer contains a format 1 manifest, the Store
+uses the authenticated version and ordered dependency identities. See the [Store guide](../CDPIUI.Core/Store/README.md#update-control-data).
+If the layer has no manifest, `GetPatchReadyToInstall` uses the legacy requirements:
 
 1. Extract the patch to `Patches\<patch file name without extension>` in the same folder.
-2. Read `requirements.json`. An empty `version` causes an error.
-3. Reject the patch if the installed version is the same or newer.
-4. Verify `CDPIUI/catalog.cat` against the `CDPIUI/` folder.
+2. Verify `CDPIUI/catalog.cat` against the `CDPIUI/` folder.
+3. Read `requirements.json`. An empty `version` causes an error.
+4. Reject the patch if the installed version is the same or newer.
 5. Check that every nonblank entry of `patch_urls` is an absolute HTTPS URL before any required patch download. The service skips blank entries and then processes the remaining URLs.
    1. Download the required patch to `required/<index>` in the patch folder. The index is 0 for the first entry, 1 for the next entry, and so on.
    2. Extract the full archive.
