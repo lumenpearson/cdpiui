@@ -125,13 +125,16 @@ internal static class SettingsFileStore
         }
     }
 
-    public static void WriteRecoveryNotice(string noticePath, string? text)
+    public static void KeepRecoveryNotice(string noticePath)
     {
         try
-        { File.WriteAllText(noticePath, text); }
+        {
+            // The GUI and tray only check for the marker's presence. Leave any earlier notice intact.
+            using var notice = new FileStream(noticePath, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        }
         catch (Exception noticeError) when (IsReadFailure(noticeError))
         {
-            Trace.WriteLine($"[XMLSettingsService] Cannot write the recovery notice: {noticeError.Message}");
+            Trace.WriteLine($"[XMLSettingsService] Cannot create the recovery notice: {noticeError.Message}");
         }
     }
 }

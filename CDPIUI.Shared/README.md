@@ -57,7 +57,7 @@ Load:
 - DTD processing is prohibited, because the elevated tray reads a file that the user can change.
 - A missing file causes a new empty document, and the service saves it.
 - An unreadable file causes a load from `Settings.xml.bak`. The service keeps a copy of the bad file as `Settings.xml.corrupt-<GUID>`.
-- If the backup is also unreadable, `HasUnrecoverableLoadError` is `true` and the service writes `Settings.xml.recovery-notice`.
+- If the backup is also unreadable, `HasUnrecoverableLoadError` is `true` and the service creates an empty `Settings.xml.recovery-notice` when no notice exists. `LoadError` holds the error details.
 
 Read:
 
